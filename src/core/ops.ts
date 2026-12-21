@@ -1,0 +1,951 @@
+// Undoable document and layer operations: image size, canvas size, crop, rotate, flip,
+// merge, masks, and region edits (fills, filters and adjustments applied to pixels).
+import { adjustRegion } from './adjust';
+import { alphaBounds, cloneCanvas, createCanvas, readPixels } from './canvas';
+import type { RGB } from './color';
+import { flattenToCanvas, type Doc } from './doc';
+import { FnEntry } from './history';
+import { apply, boundsOfPoints, inflate, intersect, multiply, snapOut, union, type Mat, type Rect } from './geom';
+import {
+  blendOp,
+  createMask,
+  duplicateLayer,
+  isRaster,
+  maskOrigin,
+  RasterLayer,
+  type BlendMode,
+  type Layer,
+  type LayerMask,
+} from './layer';
+import { Selection } from './selection';
+import { svgFilter } from './svgfilters';
+import { renderText, textAnchor } from './text';
+
+export type Interp = 'nearest' | 'bilinear' | 'bicubic';
+
+/** Errors with a message meant for the user. */
+export class OpError extends Error {}
+
+const fail = (msg: string): never => {
+  throw new OpError(msg);
+};
+
+function smoothing(ctx: CanvasRenderingContext2D, interp: Interp | boolean) {
+  const on = interp === true || interp === 'bilinear' || interp === 'bicubic';
+  ctx.imageSmoothingEnabled = on;
+  if (on) ctx.imageSmoothingQuality = interp === 'bilinear' ? 'low' : 'high';
+}
+
+/** Draws `src` through matrix `m` (src pixels to doc coords) into a new canvas covering `r`. */
+function renderThrough(src: CanvasImageSource, m: Mat, r: Rect, interp: Interp | boolean): HTMLCanvasElement {
+  const c = createCanvas(r.w, r.h);
+  smoothing(c.ctx, interp);
+  c.ctx.setTransform(m[0], m[1], m[2], m[3], m[4] - r.x, m[5] - r.y);
+  c.ctx.drawImage(src, 0, 0);
+  return c.canvas;
+}
+
+/** Bounds of a w x h source drawn through m, snapped to whole pixels. */
+function boundsThrough(m: Mat, w: number, h: number): Rect {
+  return snapOut(
+    boundsOfPoints([apply(m, { x: 0, y: 0 }), apply(m, { x: w, y: 0 }), apply(m, { x: w, y: h }), apply(m, { x: 0, y: h })]),
+  );
+}
+
+const translate = (x: number, y: number): Mat => [1, 0, 0, 1, x, y];
+
+/** Transforms a layer mask the same way as its layer. Areas the old mask did not cover reveal. */
+function transformMask(mask: LayerMask, m: Mat, r: Rect, interp: Interp | boolean): LayerMask {
+  const c = createCanvas(r.w, r.h);
+  c.ctx.fillStyle = '#000';
+  c.ctx.fillRect(0, 0, r.w, r.h);
+  const cover = createCanvas(mask.canvas.width, mask.canvas.height);
+  cover.ctx.fillStyle = '#000';
+  cover.ctx.fillRect(0, 0, mask.canvas.width, mask.canvas.height);
+  c.ctx.globalCompositeOperation = 'destination-out';
+  c.ctx.drawImage(renderThrough(cover.canvas, m, r, interp), 0, 0);
+  c.ctx.globalCompositeOperation = 'source-over';
+  c.ctx.drawImage(renderThrough(mask.canvas, m, r, interp), 0, 0);
+  return { canvas: c.canvas, ctx: c.ctx, enabled: mask.enabled };
+}
+
+/** A doc-size mask (adjustment layers) moved by (dx, dy) onto a new w x h canvas; new areas reveal. */
+function shiftDocMask(mask: LayerMask, w: number, h: number, dx: number, dy: number): LayerMask {
+  const c = createCanvas(w, h);
+  c.ctx.fillStyle = '#000';
+  c.ctx.fillRect(0, 0, w, h);
+  c.ctx.clearRect(dx, dy, mask.canvas.width, mask.canvas.height);
+  c.ctx.drawImage(mask.canvas, dx, dy);
+  return { canvas: c.canvas, ctx: c.ctx, enabled: mask.enabled };
+}
+
+// ---------- whole-document transforms ----------
+
+/**
+ * Applies a matrix to every layer, mask and the selection, and sets the new document size.
+ * Type layers are re-rendered when the matrix is a uniform scale, otherwise turned into pixels.
+ */
+function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: number, h: number, interp: Interp | boolean) {
+  const oldSel = doc.selection.active ? doc.selection.canvas : null;
+  const uniform = Math.abs(m[1]) < 1e-12 && Math.abs(m[2]) < 1e-12 && m[0] > 0 && Math.abs(m[0] - m[3]) < 1e-9;
+  doc.structural(
+    label,
+    () => {
+      for (const l of doc.layers) {
+        if (isRaster(l)) {
+          if (l.kind === 'text' && l.text && uniform && !l.mask) {
+            const s = l.text;
+            const a = textAnchor(s, l.x, l.y);
+            const k = m[0];
+            const ns = { ...s, size: s.size * k, letterSpacing: s.letterSpacing * k, color: { ...s.color } };
+            const p = apply(m, a);
+            const r = renderText(ns, p.x, p.y);
+            l.text = ns;
+            l.setCanvas(r.canvas, r.x, r.y, null);
+            continue;
+          }
+          const ml = multiply(m, translate(l.x, l.y));
+          const r = boundsThrough(ml, l.canvas.width, l.canvas.height);
+          const mask = l.mask ? transformMask(l.mask, ml, r, interp) : null;
+          l.kind = 'raster';
+          l.text = null;
+          l.setCanvas(renderThrough(l.canvas, ml, r, interp), r.x, r.y, mask);
+        } else if (l.mask) {
+          l.mask = transformMask(l.mask, m, { x: 0, y: 0, w, h }, interp);
+          l.touch();
+        }
+      }
+      doc.setSize(w, h);
+      if (oldSel) {
+        const s = doc.selection;
+        smoothing(s.ctx, interp !== 'nearest' && interp !== false);
+        s.ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+        s.ctx.drawImage(oldSel, 0, 0);
+        s.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        s.recomputeBounds(null);
+      }
+    },
+    icon,
+  );
+}
+
+export function resizeImage(doc: Doc, w: number, h: number, interp: Interp) {
+  w = Math.max(1, Math.round(w));
+  h = Math.max(1, Math.round(h));
+  if (w === doc.width && h === doc.height) return;
+  if (w * h > 268_000_000) fail('That size is too large. Images can be up to about 268 megapixels.');
+  transformDocument(doc, 'Image Size', 'image', [w / doc.width, 0, 0, h / doc.height, 0, 0], w, h, interp);
+}
+
+/** Rotates the whole image. Multiples of 90° are lossless. */
+export function rotateDocument(doc: Doc, degrees: number) {
+  const d = ((degrees % 360) + 360) % 360;
+  if (d === 0) return;
+  const exact: Record<number, [number, number]> = { 90: [0, 1], 180: [-1, 0], 270: [0, -1] };
+  const t = (d * Math.PI) / 180;
+  const [c, s] = exact[d] ?? [Math.cos(t), Math.sin(t)];
+  const W = doc.width;
+  const H = doc.height;
+  const nw = Math.max(1, Math.round(Math.abs(W * c) + Math.abs(H * s)));
+  const nh = Math.max(1, Math.round(Math.abs(W * s) + Math.abs(H * c)));
+  // T(new centre) * R * T(-old centre)
+  let m: Mat = multiply(multiply(translate(nw / 2, nh / 2), [c, s, -s, c, 0, 0]), translate(-W / 2, -H / 2));
+  if (exact[d]) m = m.map((v) => Math.round(v)) as Mat;
+  const label = d === 180 ? 'Rotate 180°' : exact[d] ? `Rotate 90° ${d === 90 ? 'Clockwise' : 'Counter Clockwise'}` : 'Rotate Canvas';
+  transformDocument(doc, label, 'rotate-cw', m, nw, nh, exact[d] ? false : 'bicubic');
+}
+
+export function flipDocument(doc: Doc, axis: 'h' | 'v') {
+  const m: Mat = axis === 'h' ? [-1, 0, 0, 1, doc.width, 0] : [1, 0, 0, -1, 0, doc.height];
+  transformDocument(doc, axis === 'h' ? 'Flip Canvas Horizontal' : 'Flip Canvas Vertical', axis === 'h' ? 'flip-h' : 'flip-v', m, doc.width, doc.height, false);
+}
+
+/** Changes the canvas size. (ax, ay) in 0..1 anchors the old image; `fill` colours new areas of the bottom layer. */
+export function canvasSize(doc: Doc, w: number, h: number, ax: number, ay: number, fill: RGB | null) {
+  w = Math.max(1, Math.round(w));
+  h = Math.max(1, Math.round(h));
+  if (w === doc.width && h === doc.height) return;
+  if (w * h > 268_000_000) fail('That size is too large.');
+  const dx = Math.round((w - doc.width) * ax);
+  const dy = Math.round((h - doc.height) * ay);
+  const oldSel = doc.selection.active ? doc.selection.canvas : null;
+  const oldW = doc.width;
+  const oldH = doc.height;
+  doc.structural(
+    'Canvas Size',
+    () => {
+      doc.layers.forEach((l, i) => {
+        if (isRaster(l)) {
+          if (i === 0 && fill && l.kind === 'raster' && (w > oldW || h > oldH)) {
+            const lb = { x: l.x + dx, y: l.y + dy, w: l.canvas.width, h: l.canvas.height };
+            const nb = union(lb, { x: 0, y: 0, w, h })!;
+            const c = createCanvas(nb.w, nb.h);
+            c.ctx.fillStyle = `rgb(${fill.r},${fill.g},${fill.b})`;
+            c.ctx.fillRect(-nb.x, -nb.y, w, h);
+            c.ctx.clearRect(dx - nb.x, dy - nb.y, oldW, oldH);
+            c.ctx.drawImage(l.canvas, lb.x - nb.x, lb.y - nb.y);
+            let mask = l.mask;
+            if (mask) {
+              const mc = createCanvas(nb.w, nb.h);
+              mc.ctx.fillStyle = '#000';
+              mc.ctx.fillRect(0, 0, nb.w, nb.h);
+              mc.ctx.clearRect(lb.x - nb.x, lb.y - nb.y, lb.w, lb.h);
+              mc.ctx.drawImage(mask.canvas, lb.x - nb.x, lb.y - nb.y);
+              mask = { canvas: mc.canvas, ctx: mc.ctx, enabled: mask.enabled };
+            }
+            l.setCanvas(c.canvas, nb.x, nb.y, mask);
+          } else {
+            l.x += dx;
+            l.y += dy;
+            l.touch();
+          }
+        } else if (l.mask) {
+          l.mask = shiftDocMask(l.mask, w, h, dx, dy);
+          l.touch();
+        }
+      });
+      doc.setSize(w, h);
+      if (oldSel) {
+        doc.selection.ctx.drawImage(oldSel, dx, dy);
+        doc.selection.recomputeBounds(null);
+      }
+    },
+    'image',
+  );
+}
+
+/** Crops the document to rect r (doc coords; may extend past the edges). */
+export function cropDocument(doc: Doc, r: Rect, deletePixels = true, label = 'Crop') {
+  r = { x: Math.round(r.x), y: Math.round(r.y), w: Math.max(1, Math.round(r.w)), h: Math.max(1, Math.round(r.h)) };
+  if (r.w * r.h > 268_000_000) fail('That size is too large.');
+  const oldSel = doc.selection.active ? doc.selection.canvas : null;
+  doc.structural(
+    label,
+    () => {
+      for (const l of doc.layers) {
+        if (isRaster(l)) {
+          if (deletePixels && l.kind === 'raster') {
+            const keep = intersect(l.bounds(), r);
+            if (!keep) {
+              l.setCanvas(createCanvas(1, 1).canvas, 0, 0, l.mask ? createMask(1, 1, true) : null);
+              continue;
+            }
+            const c = createCanvas(keep.w, keep.h);
+            c.ctx.drawImage(l.canvas, l.x - keep.x, l.y - keep.y);
+            let mask = l.mask;
+            if (mask) {
+              const mc = createCanvas(keep.w, keep.h);
+              mc.ctx.drawImage(mask.canvas, l.x - keep.x, l.y - keep.y);
+              mask = { canvas: mc.canvas, ctx: mc.ctx, enabled: mask.enabled };
+            }
+            l.setCanvas(c.canvas, keep.x - r.x, keep.y - r.y, mask);
+          } else {
+            l.x -= r.x;
+            l.y -= r.y;
+            l.touch();
+          }
+        } else if (l.mask) {
+          l.mask = shiftDocMask(l.mask, r.w, r.h, -r.x, -r.y);
+          l.touch();
+        }
+      }
+      doc.setSize(r.w, r.h);
+      if (oldSel) {
+        doc.selection.ctx.drawImage(oldSel, -r.x, -r.y);
+        doc.selection.recomputeBounds(null);
+      }
+    },
+    'crop',
+  );
+}
+
+export function cropToSelection(doc: Doc) {
+  const b = doc.selection.bounds;
+  if (!b) fail('Make a selection first.');
+  cropDocument(doc, b!, true, 'Crop to Selection');
+}
+
+/** Crops away transparent edges, or edges matching the top-left / bottom-right pixel colour. */
+export function trimDocument(doc: Doc, basis: 'transparent' | 'top-left' | 'bottom-right') {
+  const flat = flattenToCanvas(doc);
+  const ctx = flat.getContext('2d', { willReadFrequently: true })!;
+  const img = ctx.getImageData(0, 0, doc.width, doc.height);
+  let b: Rect | null;
+  if (basis === 'transparent') b = alphaBounds(img, 0);
+  else {
+    const d = img.data;
+    const i0 = basis === 'top-left' ? 0 : (img.data.length >> 2) - 1;
+    const r0 = d[i0 * 4], g0 = d[i0 * 4 + 1], b0 = d[i0 * 4 + 2], a0 = d[i0 * 4 + 3];
+    // mark differing pixels as opaque, then reuse alphaBounds
+    const m = new ImageData(doc.width, doc.height);
+    for (let i = 0; i < d.length; i += 4) {
+      const same = Math.abs(d[i] - r0) <= 2 && Math.abs(d[i + 1] - g0) <= 2 && Math.abs(d[i + 2] - b0) <= 2 && Math.abs(d[i + 3] - a0) <= 2;
+      m.data[i + 3] = same ? 0 : 255;
+    }
+    b = alphaBounds(m, 0);
+  }
+  if (!b) fail('There is nothing to trim to: the image is empty.');
+  if (b!.x === 0 && b!.y === 0 && b!.w === doc.width && b!.h === doc.height) fail('There are no edges to trim.');
+  cropDocument(doc, b!, true, 'Trim');
+}
+
+// ---------- layer transforms ----------
+
+/**
+ * Transforms a layer, or only its selected pixels when there is a selection, by matrix m
+ * (doc coords to doc coords). Used by free transform, flip and rotate.
+ */
+export function transformLayer(doc: Doc, layer: RasterLayer, m: Mat, interp: Interp | boolean, label: string, icon = 'transform') {
+  if (layer.locked) fail(`"${layer.name}" is locked.`);
+  const pad = Math.max(doc.width, doc.height);
+  const limit = (r: Rect) => {
+    let out = intersect(r, { x: -pad, y: -pad, w: doc.width + 2 * pad, h: doc.height + 2 * pad });
+    if (out && out.w * out.h > 120_000_000) out = intersect(r, doc.rect);
+    return out;
+  };
+  const sel = doc.selection;
+  if (sel.active && layer.kind === 'raster') {
+    const b = intersect(sel.bounds, layer.bounds());
+    if (!b) fail('The selected area of this layer is empty.');
+    const rect = b!;
+    const float = createCanvas(rect.w, rect.h);
+    float.ctx.drawImage(layer.canvas, layer.x - rect.x, layer.y - rect.y);
+    float.ctx.globalCompositeOperation = 'destination-in';
+    float.ctx.drawImage(sel.canvas, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+    const selPart = createCanvas(rect.w, rect.h);
+    selPart.ctx.drawImage(sel.canvas, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+    const base = cloneCanvas(layer.canvas);
+    base.ctx.globalCompositeOperation = 'destination-out';
+    base.ctx.drawImage(sel.canvas, -layer.x, -layer.y);
+    const mf = multiply(m, translate(rect.x, rect.y));
+    const out = limit(boundsThrough(mf, rect.w, rect.h));
+    const moved = out ? renderThrough(float.canvas, mf, out, interp) : null;
+    const selMoved = out ? renderThrough(selPart.canvas, mf, out, interp) : null;
+    doc.structural(
+      label,
+      () => {
+        const lb = layer.bounds();
+        const nb = out ? union(lb, out)! : lb;
+        const c = createCanvas(nb.w, nb.h);
+        c.ctx.drawImage(base.canvas, lb.x - nb.x, lb.y - nb.y);
+        if (moved && out) c.ctx.drawImage(moved, out.x - nb.x, out.y - nb.y);
+        let mask: LayerMask | null = layer.mask;
+        if (mask) {
+          const mc = createCanvas(nb.w, nb.h);
+          mc.ctx.fillStyle = '#000';
+          mc.ctx.fillRect(0, 0, nb.w, nb.h);
+          mc.ctx.clearRect(lb.x - nb.x, lb.y - nb.y, lb.w, lb.h);
+          mc.ctx.drawImage(mask.canvas, lb.x - nb.x, lb.y - nb.y);
+          mask = { canvas: mc.canvas, ctx: mc.ctx, enabled: mask.enabled };
+        }
+        layer.setCanvas(c.canvas, nb.x, nb.y, mask);
+        const s = createCanvas(doc.width, doc.height);
+        if (selMoved && out) s.ctx.drawImage(selMoved, out.x, out.y);
+        doc.selection.combineCanvas(s.canvas, 'replace', out);
+      },
+      icon,
+    );
+    return;
+  }
+  const ml = multiply(m, translate(layer.x, layer.y));
+  const out = limit(boundsThrough(ml, layer.canvas.width, layer.canvas.height));
+  if (!out) {
+    doc.replaceLayerCanvas(layer, createCanvas(1, 1).canvas, 0, 0, layer.mask ? createMask(1, 1, true) : null, label, icon);
+    return;
+  }
+  const canvas = renderThrough(layer.canvas, ml, out, interp);
+  const mask = layer.mask ? transformMask(layer.mask, ml, out, interp) : null;
+  if (layer.kind === 'text') {
+    doc.structural(
+      label,
+      () => {
+        layer.kind = 'raster';
+        layer.text = null;
+        layer.setCanvas(canvas, out.x, out.y, mask);
+      },
+      icon,
+    );
+  } else {
+    doc.replaceLayerCanvas(layer, canvas, out.x, out.y, mask, label, icon);
+  }
+}
+
+/** The area a layer flip or rotation turns around: the selection or the layer's content. */
+function pivotRect(doc: Doc, layer: RasterLayer): Rect {
+  if (doc.selection.active && layer.kind === 'raster') {
+    const b = intersect(doc.selection.bounds, layer.bounds());
+    if (b) return b;
+  }
+  const data = readPixels(layer.ctx, { x: 0, y: 0, w: layer.canvas.width, h: layer.canvas.height });
+  const ab = data ? alphaBounds(data, 0, layer.x, layer.y) : null;
+  return ab ?? layer.bounds();
+}
+
+export function flipLayer(doc: Doc, layer: RasterLayer, axis: 'h' | 'v') {
+  const r = pivotRect(doc, layer);
+  const m: Mat = axis === 'h' ? [-1, 0, 0, 1, 2 * r.x + r.w, 0] : [1, 0, 0, -1, 0, 2 * r.y + r.h];
+  transformLayer(doc, layer, m, false, axis === 'h' ? 'Flip Horizontal' : 'Flip Vertical', axis === 'h' ? 'flip-h' : 'flip-v');
+}
+
+export function rotateLayer(doc: Doc, layer: RasterLayer, degrees: 90 | -90 | 180) {
+  const r = pivotRect(doc, layer);
+  const cx = r.x + r.w / 2;
+  const cy = r.y + r.h / 2;
+  const [c, s] = degrees === 90 ? [0, 1] : degrees === -90 ? [0, -1] : [-1, 0];
+  let m: Mat = multiply(multiply(translate(cx, cy), [c, s, -s, c, 0, 0]), translate(-cx, -cy));
+  // land on whole pixels so the result stays crisp
+  const b = boundsOfPoints([apply(m, { x: r.x, y: r.y }), apply(m, { x: r.x + r.w, y: r.y + r.h })]);
+  m = [m[0], m[1], m[2], m[3], m[4] + Math.round(b.x) - b.x, m[5] + Math.round(b.y) - b.y];
+  transformLayer(doc, layer, m, false, degrees === 180 ? 'Rotate 180°' : degrees === 90 ? 'Rotate 90° CW' : 'Rotate 90° CCW', degrees === -90 ? 'rotate-ccw' : 'rotate-cw');
+}
+
+// ---------- layers ----------
+
+export function newLayer(doc: Doc, name?: string): RasterLayer {
+  const l = new RasterLayer(name ?? doc.nextLayerName(), doc.width, doc.height);
+  doc.addLayer(l);
+  return l;
+}
+
+export function duplicateActive(doc: Doc) {
+  const l = doc.active;
+  if (!l) fail('Select a layer first.');
+  const d = duplicateLayer(l!);
+  doc.addLayer(d, doc.indexOf(l!) + 1, 'Duplicate Layer');
+}
+
+export function deleteActive(doc: Doc) {
+  const l = doc.active;
+  if (!l) fail('Select a layer first.');
+  if (doc.layers.length <= 1) fail('A document needs at least one layer.');
+  doc.removeLayer(l!);
+}
+
+/** Pixels of a raster layer with its mask applied (a new canvas the size of the layer). */
+export function pixelsWithMask(l: RasterLayer): HTMLCanvasElement {
+  const c = cloneCanvas(l.canvas);
+  if (l.mask && l.mask.enabled) {
+    c.ctx.globalCompositeOperation = 'destination-in';
+    c.ctx.drawImage(l.mask.canvas, 0, 0);
+  }
+  return c.canvas;
+}
+
+export function mergeDown(doc: Doc) {
+  const upper = doc.active;
+  if (!upper) fail('Select a layer first.');
+  const i = doc.indexOf(upper!);
+  const lower = doc.layers[i - 1];
+  if (i <= 0 || !lower) fail('There is no layer below to merge into.');
+  if (!isRaster(lower)) fail('The layer below is an adjustment layer, which has no pixels to merge into.');
+  const lo = lower as RasterLayer;
+  if (lo.locked) fail(`"${lo.name}" is locked.`);
+  if (!upper!.visible) fail('The layer is hidden. Show it before merging.');
+  if (!lo.visible) fail('The layer below is hidden. Show it before merging.');
+  const up = upper!;
+  doc.structural(
+    'Merge Down',
+    () => {
+      const lb = lo.bounds();
+      const ub = isRaster(up) ? intersect(up.bounds(), inflate(doc.rect, Math.max(doc.width, doc.height))) : null;
+      const nb = ub ? union(lb, ub)! : lb;
+      const c = createCanvas(nb.w, nb.h);
+      c.ctx.drawImage(pixelsWithMask(lo), lb.x - nb.x, lb.y - nb.y);
+      if (isRaster(up)) {
+        c.ctx.globalAlpha = up.opacity;
+        c.ctx.globalCompositeOperation = blendOp(up.blend);
+        c.ctx.drawImage(pixelsWithMask(up), up.x - nb.x, up.y - nb.y);
+        c.ctx.globalAlpha = 1;
+        c.ctx.globalCompositeOperation = 'source-over';
+      } else {
+        const mask = up.mask && up.mask.enabled ? { source: up.mask.canvas, x: -nb.x, y: -nb.y } : null;
+        const out = adjustRegion(c.canvas, { x: 0, y: 0, w: nb.w, h: nb.h }, up, mask);
+        c.ctx.globalCompositeOperation = 'copy';
+        c.ctx.drawImage(out, 0, 0, nb.w, nb.h, 0, 0, nb.w, nb.h);
+        c.ctx.globalCompositeOperation = 'source-over';
+      }
+      lo.kind = 'raster';
+      lo.text = null;
+      lo.setCanvas(c.canvas, nb.x, nb.y, null);
+      doc.layers.splice(doc.layers.indexOf(up), 1);
+      doc.activeId = lo.id;
+      doc.editMask = false;
+    },
+    'merge',
+  );
+}
+
+export function mergeVisible(doc: Doc) {
+  const vis = doc.layers.filter((l) => l.visible);
+  if (vis.length < 2) fail('Merging needs at least two visible layers.');
+  const flat = flattenToCanvas(doc);
+  doc.structural(
+    'Merge Visible',
+    () => {
+      const at = doc.indexOf(vis[0]);
+      const keep = doc.layers.filter((l) => !l.visible);
+      const merged = new RasterLayer(isRaster(vis[0]) ? vis[0].name : 'Merged', doc.width, doc.height);
+      merged.setCanvas(flat, 0, 0, null);
+      doc.layers = keep;
+      doc.layers.splice(Math.min(at, keep.length), 0, merged);
+      doc.activeId = merged.id;
+      doc.editMask = false;
+    },
+    'merge',
+  );
+}
+
+export function flattenImage(doc: Doc) {
+  const flat = flattenToCanvas(doc);
+  doc.structural(
+    'Flatten Image',
+    () => {
+      const l = new RasterLayer('Background', doc.width, doc.height);
+      l.setCanvas(flat, 0, 0, null);
+      doc.layers = [l];
+      doc.activeId = l.id;
+      doc.editMask = false;
+    },
+    'merge',
+  );
+}
+
+/** Ctrl+J / Shift+Ctrl+J: copies (or cuts) the selected pixels to a new layer above. */
+export function layerVia(doc: Doc, cut: boolean) {
+  const l = doc.active;
+  if (!l) fail('Select a layer first.');
+  if (!doc.selection.active) {
+    if (cut) fail('Select an area to cut to a new layer.');
+    duplicateActive(doc);
+    return;
+  }
+  if (!isRaster(l)) fail('Adjustment layers have no pixels to copy.');
+  const src = l as RasterLayer;
+  if (cut && src.locked) fail(`"${src.name}" is locked.`);
+  const sel = doc.selection;
+  const b = intersect(sel.bounds, src.bounds());
+  if (!b) fail('The selected area of this layer is empty.');
+  const r = b!;
+  const c = createCanvas(r.w, r.h);
+  c.ctx.drawImage(src.canvas, src.x - r.x, src.y - r.y);
+  c.ctx.globalCompositeOperation = 'destination-in';
+  c.ctx.drawImage(sel.canvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+  doc.structural(
+    cut ? 'Layer via Cut' : 'Layer via Copy',
+    () => {
+      if (cut) {
+        const base = cloneCanvas(src.canvas);
+        base.ctx.globalCompositeOperation = 'destination-out';
+        base.ctx.drawImage(sel.canvas, -src.x, -src.y);
+        src.kind = 'raster';
+        src.text = null;
+        src.setCanvas(base.canvas, src.x, src.y);
+      }
+      const nl = new RasterLayer(doc.nextLayerName(), r.w, r.h, r.x, r.y);
+      nl.setCanvas(c.canvas, r.x, r.y, null);
+      doc.layers.splice(doc.indexOf(src) + 1, 0, nl);
+      doc.activeId = nl.id;
+      doc.editMask = false;
+    },
+    'layer-add',
+  );
+}
+
+/** Turns a type layer into ordinary pixels. */
+export function rasterizeLayer(doc: Doc, layer: Layer) {
+  if (!isRaster(layer) || layer.kind !== 'text') fail('Only type layers need rasterizing.');
+  const l = layer as RasterLayer;
+  doc.structural(
+    'Rasterize Type',
+    () => {
+      l.kind = 'raster';
+      l.text = null;
+      l.setCanvas(cloneCanvas(l.canvas).canvas, l.x, l.y);
+    },
+    'text',
+  );
+}
+
+// ---------- masks ----------
+
+export type MaskMode = 'reveal' | 'hide' | 'selection' | 'hide-selection';
+
+export function addMask(doc: Doc, layer: Layer, mode: MaskMode) {
+  if (layer.mask) fail('This layer already has a mask.');
+  if ((mode === 'selection' || mode === 'hide-selection') && !doc.selection.active) mode = mode === 'selection' ? 'reveal' : 'hide';
+  doc.structural(
+    'Add Layer Mask',
+    () => {
+      if (isRaster(layer)) layer.ensureCovers(doc.rect);
+      const o = maskOrigin(layer);
+      const w = isRaster(layer) ? layer.canvas.width : doc.width;
+      const h = isRaster(layer) ? layer.canvas.height : doc.height;
+      const m = createMask(w, h, mode === 'reveal' || mode === 'hide-selection');
+      if (mode === 'selection') m.ctx.drawImage(doc.selection.canvas, -o.x, -o.y);
+      if (mode === 'hide-selection') {
+        m.ctx.globalCompositeOperation = 'destination-out';
+        m.ctx.drawImage(doc.selection.canvas, -o.x, -o.y);
+        m.ctx.globalCompositeOperation = 'source-over';
+      }
+      layer.mask = m;
+      layer.touch();
+      doc.editMask = true;
+    },
+    'mask',
+  );
+}
+
+export function deleteMask(doc: Doc, layer: Layer) {
+  if (!layer.mask) fail('This layer has no mask.');
+  doc.structural(
+    'Delete Layer Mask',
+    () => {
+      layer.mask = null;
+      layer.touch();
+      doc.editMask = false;
+    },
+    'mask',
+  );
+}
+
+export function applyMask(doc: Doc, layer: Layer) {
+  if (!layer.mask) fail('This layer has no mask.');
+  if (!isRaster(layer)) fail('Adjustment layers keep their mask; there are no pixels to apply it to.');
+  const l = layer as RasterLayer;
+  doc.structural(
+    'Apply Layer Mask',
+    () => {
+      const c = cloneCanvas(l.canvas);
+      c.ctx.globalCompositeOperation = 'destination-in';
+      c.ctx.drawImage(l.mask!.canvas, 0, 0);
+      l.kind = 'raster';
+      l.text = null;
+      l.setCanvas(c.canvas, l.x, l.y, null);
+      doc.editMask = false;
+    },
+    'mask',
+  );
+}
+
+export function toggleMask(doc: Doc, layer: Layer) {
+  const m = layer.mask;
+  if (!m) fail('This layer has no mask.');
+  const flip = () => {
+    m!.enabled = !m!.enabled;
+    layer.touch();
+    doc.structureChanged();
+  };
+  flip();
+  doc.history.push(new FnEntry(m!.enabled ? 'Enable Layer Mask' : 'Disable Layer Mask', flip, flip, 0, 'mask'));
+}
+
+export function invertMask(doc: Doc, layer: Layer) {
+  const m = layer.mask;
+  if (!m) fail('This layer has no mask.');
+  doc.structural(
+    'Invert Mask',
+    () => {
+      const c = createCanvas(m!.canvas.width, m!.canvas.height);
+      c.ctx.fillStyle = '#000';
+      c.ctx.fillRect(0, 0, c.canvas.width, c.canvas.height);
+      c.ctx.globalCompositeOperation = 'destination-out';
+      c.ctx.drawImage(m!.canvas, 0, 0);
+      c.ctx.globalCompositeOperation = 'source-over';
+      layer.mask = { canvas: c.canvas, ctx: c.ctx, enabled: m!.enabled };
+      layer.touch();
+    },
+    'mask',
+  );
+}
+
+/** Loads a layer's mask (or its transparency) as the selection. */
+export function selectionFromLayer(doc: Doc, layer: Layer, useMask: boolean) {
+  const s = createCanvas(doc.width, doc.height);
+  if (useMask && layer.mask) {
+    const o = maskOrigin(layer);
+    s.ctx.drawImage(layer.mask.canvas, o.x, o.y);
+  } else if (isRaster(layer)) {
+    s.ctx.drawImage(layer.canvas, layer.x, layer.y);
+  } else fail('Adjustment layers have no pixels.');
+  doc.changeSelection('Load Selection', (sel) => sel.combineCanvas(s.canvas, 'replace', null));
+}
+
+// ---------- region edits ----------
+
+/** Turns mask alpha into an opaque gray image, and back. */
+const ALPHA_TO_GRAY = () =>
+  svgFilter([{ tag: 'feColorMatrix', attrs: { type: 'matrix', values: '0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 1' } }]);
+const GRAY_TO_ALPHA = () => svgFilter([{ tag: 'feColorMatrix', attrs: { type: 'luminanceToAlpha' } }]);
+
+export interface RegionInfo {
+  /** Doc position of the canvas handed to the edit function (includes padding). */
+  x: number;
+  y: number;
+  /** Padding around the edited rect, in pixels. */
+  pad: number;
+  /** True when editing a mask: the canvas is grayscale, white = reveal. */
+  mask: boolean;
+}
+
+export type RegionFn = (src: HTMLCanvasElement, info: RegionInfo) => HTMLCanvasElement;
+
+/**
+ * An edit of the active layer's pixels (or mask), limited to the selection, with live preview.
+ * The edit function receives a copy of the pixels plus `pad` pixels of context on each side
+ * (edges are extended) and returns a canvas of the same size.
+ */
+export class RegionEdit {
+  readonly layer: Layer;
+  readonly which: 'layer' | 'mask';
+  readonly rect: Rect;
+  private sel: HTMLCanvasElement | null = null;
+  private previewCanvas: HTMLCanvasElement | null = null;
+  private last: HTMLCanvasElement | null = null;
+
+  constructor(
+    readonly doc: Doc,
+    o: { grow?: boolean; allowText?: boolean; selection?: { canvas: HTMLCanvasElement; bounds: Rect } | null } = {},
+  ) {
+    const l = doc.active;
+    if (!l) fail('Select a layer first.');
+    const layer = l!;
+    if (layer.locked) fail(`"${layer.name}" is locked.`);
+    if (!layer.visible) fail(`"${layer.name}" is hidden. Show it first.`);
+    const which: 'layer' | 'mask' = doc.editMask && layer.mask ? 'mask' : 'layer';
+    if (which === 'layer') {
+      if (!isRaster(layer)) fail('Adjustment layers have no pixels. Select its mask, or a pixel layer.');
+      if ((layer as RasterLayer).kind === 'text' && !o.allowText) fail('This is a type layer. Rasterize it first (Layer › Rasterize Type).');
+    }
+    this.layer = layer;
+    this.which = which;
+    const selection = o.selection !== undefined ? o.selection : doc.selection.active ? { canvas: doc.selection.canvas, bounds: doc.selection.bounds! } : null;
+    if (o.grow && which === 'layer') {
+      const want = intersect(selection ? selection.bounds : doc.rect, doc.rect);
+      if (want) (layer as RasterLayer).ensureCovers(want);
+    }
+    const tb = this.targetBounds();
+    const r = selection ? intersect(selection.bounds, tb) : (intersect(tb, doc.rect) ?? tb);
+    if (!r) fail('The selected area does not overlap this layer.');
+    this.rect = snapOut(r!);
+    if (selection) {
+      const s = createCanvas(this.rect.w, this.rect.h);
+      s.ctx.drawImage(selection.canvas, this.rect.x, this.rect.y, this.rect.w, this.rect.h, 0, 0, this.rect.w, this.rect.h);
+      this.sel = s.canvas;
+    }
+  }
+
+  private target(): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; x: number; y: number } {
+    if (this.which === 'mask') {
+      const o = maskOrigin(this.layer);
+      return { canvas: this.layer.mask!.canvas, ctx: this.layer.mask!.ctx, x: o.x, y: o.y };
+    }
+    const l = this.layer as RasterLayer;
+    return { canvas: l.canvas, ctx: l.ctx, x: l.x, y: l.y };
+  }
+
+  private targetBounds(): Rect {
+    const t = this.target();
+    return { x: t.x, y: t.y, w: t.canvas.width, h: t.canvas.height };
+  }
+
+  private srcCache: { pad: number; canvas: HTMLCanvasElement } | null = null;
+
+  /** Copies the rect plus padding (edges extended) out of the target (cached: previews reuse it). */
+  private source(pad: number): HTMLCanvasElement {
+    if (this.srcCache?.pad === pad) return this.srcCache.canvas;
+    const c = this.readSource(pad);
+    this.srcCache = { pad, canvas: c };
+    return c;
+  }
+
+  /** The pixels the edit starts from (a copy; with mask targets, gray). */
+  sourcePixels(): HTMLCanvasElement {
+    return this.source(0);
+  }
+
+  private readSource(pad: number): HTMLCanvasElement {
+    const t = this.target();
+    const r = this.rect;
+    const W = r.w + pad * 2;
+    const H = r.h + pad * 2;
+    const ox = r.x - pad;
+    const oy = r.y - pad;
+    const c = createCanvas(W, H);
+    const avail = intersect(inflate(r, pad), this.targetBounds())!;
+    const ax = avail.x - ox;
+    const ay = avail.y - oy;
+    if (this.which === 'mask') c.ctx.filter = ALPHA_TO_GRAY();
+    c.ctx.drawImage(t.canvas, avail.x - t.x, avail.y - t.y, avail.w, avail.h, ax, ay, avail.w, avail.h);
+    c.ctx.filter = 'none';
+    if (pad > 0) {
+      const ctx = c.ctx;
+      if (ax > 0) ctx.drawImage(c.canvas, ax, ay, 1, avail.h, 0, ay, ax, avail.h);
+      const right = ax + avail.w;
+      if (right < W) ctx.drawImage(c.canvas, right - 1, ay, 1, avail.h, right, ay, W - right, avail.h);
+      if (ay > 0) ctx.drawImage(c.canvas, 0, ay, W, 1, 0, 0, W, ay);
+      const bottom = ay + avail.h;
+      if (bottom < H) ctx.drawImage(c.canvas, 0, bottom - 1, W, 1, 0, bottom, W, H - bottom);
+    }
+    return c.canvas;
+  }
+
+  /** Runs the edit function and returns the new pixels of the rect (in the target's format). */
+  compute(fn: RegionFn, pad = 0): HTMLCanvasElement {
+    pad = Math.max(0, Math.ceil(pad));
+    const src = this.source(pad);
+    const out = fn(src, { x: this.rect.x - pad, y: this.rect.y - pad, pad, mask: this.which === 'mask' });
+    const r = this.rect;
+    const c = createCanvas(r.w, r.h);
+    if (this.which === 'mask') c.ctx.filter = GRAY_TO_ALPHA();
+    c.ctx.drawImage(out, pad, pad, r.w, r.h, 0, 0, r.w, r.h);
+    c.ctx.filter = 'none';
+    this.last = c.canvas;
+    return c.canvas;
+  }
+
+  /** Writes new pixels into ctx at (x, y), blending by the selection's softness. */
+  private write(ctx: CanvasRenderingContext2D, x: number, y: number, pixels: HTMLCanvasElement) {
+    const r = this.rect;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.filter = 'none';
+    if (!this.sel) {
+      ctx.clearRect(x, y, r.w, r.h);
+      ctx.drawImage(pixels, x, y);
+    } else {
+      const t = createCanvas(r.w, r.h);
+      t.ctx.drawImage(pixels, 0, 0);
+      t.ctx.globalCompositeOperation = 'destination-in';
+      t.ctx.drawImage(this.sel, 0, 0);
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.drawImage(this.sel, x, y);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.drawImage(t.canvas, x, y);
+    }
+    ctx.restore();
+  }
+
+  /** Shows the result of fn live, without changing the document. */
+  preview(fn: RegionFn, pad = 0) {
+    const pixels = this.compute(fn, pad);
+    const t = this.target();
+    if (!this.previewCanvas || this.previewCanvas.width !== t.canvas.width || this.previewCanvas.height !== t.canvas.height) {
+      this.previewCanvas = createCanvas(t.canvas.width, t.canvas.height).canvas;
+    }
+    const pctx = this.previewCanvas.getContext('2d')!;
+    pctx.globalCompositeOperation = 'copy';
+    pctx.drawImage(t.canvas, 0, 0);
+    pctx.globalCompositeOperation = 'source-over';
+    this.write(pctx, this.rect.x - t.x, this.rect.y - t.y, pixels);
+    this.doc.live = { kind: 'replace', layer: this.layer, target: this.which, canvas: this.previewCanvas };
+    this.doc.markPixels(this.rect);
+  }
+
+  /** Stops previewing. */
+  cancel() {
+    if (this.doc.live?.kind === 'replace' && this.doc.live.layer === this.layer) this.doc.live = null;
+    this.doc.markPixels(this.rect);
+  }
+
+  /** Applies the edit as one undo step. Reuses the last preview unless fn is given. */
+  commit(label: string, icon: string, fn?: RegionFn, pad = 0) {
+    const pixels = fn ? this.compute(fn, pad) : this.last;
+    if (this.doc.live?.kind === 'replace' && this.doc.live.layer === this.layer) this.doc.live = null;
+    if (!pixels) return;
+    const tx = this.doc.beginPixels(this.layer, this.which, this.rect, label, icon);
+    if (!tx) return;
+    const t = this.target();
+    this.write(t.ctx, this.rect.x - t.x, this.rect.y - t.y, pixels);
+    tx.commit();
+  }
+}
+
+/** Runs a region edit immediately (no preview). */
+export function editRegion(doc: Doc, label: string, icon: string, fn: RegionFn, o: { pad?: number; grow?: boolean; selection?: { canvas: HTMLCanvasElement; bounds: Rect } | null } = {}) {
+  const e = new RegionEdit(doc, { grow: o.grow, selection: o.selection });
+  e.commit(label, icon, fn, o.pad ?? 0);
+}
+
+// ---------- fill & stroke ----------
+
+export interface FillOptions {
+  color: RGB;
+  opacity: number;
+  blend: BlendMode;
+  preserveTransparency: boolean;
+}
+
+function fillFn(o: FillOptions): RegionFn {
+  return (src, info) => {
+    const c = createCanvas(src.width, src.height);
+    c.ctx.drawImage(src, 0, 0);
+    const color = info.mask ? (() => {
+      const g = Math.round(0.2126 * o.color.r + 0.7152 * o.color.g + 0.0722 * o.color.b);
+      return `rgb(${g},${g},${g})`;
+    })() : `rgb(${o.color.r},${o.color.g},${o.color.b})`;
+    const layer = createCanvas(src.width, src.height);
+    layer.ctx.fillStyle = color;
+    layer.ctx.fillRect(0, 0, src.width, src.height);
+    c.ctx.globalAlpha = o.opacity;
+    c.ctx.globalCompositeOperation = info.mask ? 'source-over' : o.preserveTransparency ? 'source-atop' : blendOp(o.blend);
+    if (o.preserveTransparency && o.blend !== 'normal' && !info.mask) {
+      // blend, then keep the original alpha
+      const b = createCanvas(src.width, src.height);
+      b.ctx.drawImage(src, 0, 0);
+      b.ctx.globalAlpha = o.opacity;
+      b.ctx.globalCompositeOperation = blendOp(o.blend);
+      b.ctx.drawImage(layer.canvas, 0, 0);
+      b.ctx.globalAlpha = 1;
+      b.ctx.globalCompositeOperation = 'destination-in';
+      b.ctx.drawImage(src, 0, 0);
+      return b.canvas;
+    }
+    c.ctx.drawImage(layer.canvas, 0, 0);
+    return c.canvas;
+  };
+}
+
+/** Edit › Fill: fills the selection (or the whole layer) with a colour. */
+export function fillSelection(doc: Doc, o: FillOptions) {
+  editRegion(doc, 'Fill', 'bucket', fillFn(o), { grow: !o.preserveTransparency });
+}
+
+/** Delete: clears the selected pixels (a mask is set to hide). */
+export function clearSelection(doc: Doc) {
+  if (!doc.selection.active) fail('Select an area to clear first.');
+  editRegion(doc, 'Clear', 'eraser', (src, info) => {
+    const c = createCanvas(src.width, src.height);
+    if (info.mask) {
+      c.ctx.fillStyle = '#000';
+      c.ctx.fillRect(0, 0, src.width, src.height);
+    }
+    return c.canvas;
+  });
+}
+
+/** Edit › Stroke: draws a border of `width` pixels along the selection edge. */
+export function strokeSelection(doc: Doc, width: number, where: 'inside' | 'center' | 'outside', o: FillOptions) {
+  const sel = doc.selection;
+  if (!sel.active) fail('Make a selection to stroke first.');
+  const copy = () => {
+    const s = new Selection(doc.width, doc.height);
+    s.restore(sel.snapshot());
+    return s;
+  };
+  const outer = copy();
+  const inner = copy();
+  if (where === 'inside') inner.grow(-width);
+  else if (where === 'outside') outer.grow(width);
+  else {
+    outer.grow(width / 2);
+    inner.grow(-width / 2);
+  }
+  const ring = createCanvas(doc.width, doc.height);
+  ring.ctx.drawImage(outer.canvas, 0, 0);
+  ring.ctx.globalCompositeOperation = 'destination-out';
+  ring.ctx.drawImage(inner.canvas, 0, 0);
+  const b = outer.bounds;
+  if (!b) fail('The selection is too small to stroke.');
+  editRegion(doc, 'Stroke', 'stroke-rect', fillFn(o), { grow: true, selection: { canvas: ring.canvas, bounds: b! } });
+}

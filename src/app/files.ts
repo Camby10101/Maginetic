@@ -1,0 +1,238 @@
+// Document file actions: new, open, save, export, close, revert, autosave and recovery.
+import { createDocument, type Doc } from '../core/doc';
+import type { RGB } from '../core/color';
+import { recovery, type RecoveryRecord } from '../io/autosave';
+import { decodeImage, docFromImage, exportPSD, importPSD, loadMGN, saveMGN, sniff } from '../io/formats';
+import { baseName, extOf, isElectron, platform, stripExt, type OpenedFile } from '../platform';
+import { confirmDialog } from '../ui/dialog';
+import { toast } from '../ui/feedback';
+import { app } from './app';
+import { addRecent, saveSettings, settings } from './settings';
+
+let untitled = 0;
+
+export const SAVE_FILTERS = [
+  { name: 'Maginetic document', extensions: ['mgn'] },
+  { name: 'Photoshop document', extensions: ['psd'] },
+];
+
+export function nextUntitled(): string {
+  untitled += 1;
+  return `Untitled-${untitled}`;
+}
+
+export function newDocument(o: { name?: string; width: number; height: number; background: RGB | 'transparent'; ppi?: number }): Doc {
+  const doc = createDocument(o.name || nextUntitled(), Math.round(o.width), Math.round(o.height), o.background);
+  doc.ppi = o.ppi ?? 72;
+  app.addDoc(doc);
+  return doc;
+}
+
+const samePath = (a: string, b: string) => a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase();
+
+/** Opens a file that has already been read into memory. */
+export async function openFile(f: OpenedFile): Promise<Doc | null> {
+  if (f.path) {
+    const existing = app.docs.find((d) => d.filePath && samePath(d.filePath, f.path!));
+    if (existing) {
+      app.setDoc(existing);
+      return existing;
+    }
+  }
+  const ext = extOf(f.name);
+  const kind = sniff(f.data, ext);
+  let doc: Doc;
+  try {
+    if (kind === 'mgn') doc = await loadMGN(f.data, f.name);
+    else if (kind === 'psd') {
+      const r = importPSD(f.data, f.name);
+      doc = r.doc;
+      if (r.warnings.length) toast(r.warnings.join(' '), 'info', 6000);
+    } else {
+      const c = await decodeImage(f.data);
+      doc = docFromImage(f.name, c);
+    }
+  } catch (err) {
+    toast(`Could not open "${f.name}": ${(err as Error).message || 'unsupported or damaged file.'}`, 'error', 5000);
+    return null;
+  }
+  doc.name = f.name;
+  doc.filePath = f.path;
+  app.addDoc(doc);
+  if (f.path) addRecent(f.path, f.name);
+  return doc;
+}
+
+export async function openDialog() {
+  const files = await platform.openFiles({ multi: true, title: 'Open' });
+  for (const f of files) await openFile(f);
+}
+
+export async function openPath(path: string) {
+  try {
+    const f = await platform.readFile(path);
+    return await openFile(f);
+  } catch (err) {
+    toast(`Could not open ${baseName(path)}: ${(err as Error).message}`, 'error', 5000);
+    settings.recent = settings.recent.filter((r) => r.path !== path);
+    saveSettings();
+    return null;
+  }
+}
+
+/** Opens image bytes from drag and drop or the clipboard as a new document. */
+export async function openBlob(name: string, blob: Blob) {
+  return openFile({ name, path: null, data: new Uint8Array(await blob.arrayBuffer()) });
+}
+
+/** Saves a document. Returns false when the user cancelled or saving failed. */
+export async function saveDoc(doc: Doc, forceDialog = false): Promise<boolean> {
+  if (app.doc === doc) app.finishTool();
+  const ext = doc.filePath ? extOf(doc.filePath) : '';
+  const inPlace = !forceDialog && !!doc.filePath && (ext === 'mgn' || ext === 'psd');
+  let target: { path: string | null; name: string } | undefined;
+  if (inPlace) target = { path: doc.filePath, name: baseName(doc.filePath!) };
+  else {
+    const base = stripExt(doc.name);
+    target = await platform.pickSavePath({ name: `${base}.${ext === 'psd' ? 'psd' : 'mgn'}`, filters: ext === 'psd' ? [SAVE_FILTERS[1], SAVE_FILTERS[0]] : SAVE_FILTERS, title: 'Save As' });
+    if (!target) return false;
+  }
+  const format = extOf(target.name) === 'psd' ? 'psd' : 'mgn';
+  if (format === 'mgn' && extOf(target.name) !== 'mgn') target.name += '.mgn';
+  try {
+    let bytes: Uint8Array;
+    if (format === 'psd') {
+      const r = exportPSD(doc);
+      bytes = r.bytes;
+      if (r.warnings.length) toast(r.warnings.join(' '), 'info', 6000);
+    } else {
+      const info = await platform.appInfo();
+      bytes = await saveMGN(doc, info.version);
+    }
+    await platform.writeTo(target, bytes);
+  } catch (err) {
+    toast(`Saving failed: ${(err as Error).message}`, 'error', 6000);
+    return false;
+  }
+  doc.filePath = target.path;
+  doc.name = target.name;
+  doc.markSaved();
+  app.events.emit('docs', undefined);
+  if (target.path) addRecent(target.path, target.name);
+  void recovery.remove(doc.id);
+  toast(isElectron ? `Saved ${target.name}` : `Downloaded ${target.name}`, 'ok');
+  return true;
+}
+
+/** Asks about unsaved changes. Returns true when it is fine to close. */
+export async function confirmDiscard(doc: Doc): Promise<boolean> {
+  if (!doc.dirty) return true;
+  app.setDoc(doc);
+  const r = await confirmDialog({
+    title: 'Unsaved changes',
+    message: `Save the changes to "${doc.name}" before closing?`,
+    ok: 'Save',
+    extra: "Don't Save",
+    cancel: 'Cancel',
+    icon: 'warning',
+  });
+  if (r === 'cancel') return false;
+  if (r === 'ok') return saveDoc(doc);
+  return true;
+}
+
+export async function closeDoc(doc: Doc | null = app.doc): Promise<boolean> {
+  if (!doc) return true;
+  if (!(await confirmDiscard(doc))) return false;
+  app.removeDoc(doc);
+  void recovery.remove(doc.id);
+  return true;
+}
+
+export async function closeAll(): Promise<boolean> {
+  for (const d of [...app.docs]) if (!(await closeDoc(d))) return false;
+  return true;
+}
+
+export async function revertDoc(doc: Doc | null = app.doc) {
+  if (!doc) return;
+  if (!doc.filePath) {
+    toast('This document has not been saved yet.');
+    return;
+  }
+  if (doc.dirty) {
+    const r = await confirmDialog({ title: 'Revert', message: `Discard all changes to "${doc.name}" since it was last saved?`, ok: 'Revert', danger: true, icon: 'warning' });
+    if (r !== 'ok') return;
+  }
+  const path = doc.filePath;
+  const f = await platform.readFile(path).catch(() => null);
+  if (!f) {
+    toast('The file could not be read.', 'error');
+    return;
+  }
+  app.removeDoc(doc);
+  await openFile(f);
+}
+
+// ---------- autosave ----------
+
+const savedVersion = new WeakMap<Doc, number>();
+let timer = 0;
+let busy = false;
+
+async function autosaveNow() {
+  if (busy) return;
+  busy = true;
+  try {
+    const info = await platform.appInfo();
+    for (const doc of app.docs) {
+      const marker = doc.history.index * 100000 + doc.history.entries.length;
+      if (!doc.dirty) {
+        void recovery.remove(doc.id);
+        continue;
+      }
+      if (savedVersion.get(doc) === marker) continue;
+      // never autosave in the middle of a stroke or transform
+      if (doc.live) continue;
+      const data = await saveMGN(doc, info.version);
+      await recovery.put({ id: doc.id, name: doc.name, path: doc.filePath, time: Date.now(), width: doc.width, height: doc.height, data });
+      savedVersion.set(doc, marker);
+    }
+  } catch (err) {
+    console.warn('[maginetic] autosave failed', err);
+  } finally {
+    busy = false;
+  }
+}
+
+export function startAutosave() {
+  window.clearInterval(timer);
+  const min = settings.autosaveMinutes;
+  if (!min || min <= 0) return;
+  timer = window.setInterval(() => {
+    const idle = (window as unknown as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
+    if (idle) idle(() => void autosaveNow(), { timeout: 5000 });
+    else void autosaveNow();
+  }, min * 60_000);
+}
+
+export async function pendingRecovery(): Promise<RecoveryRecord[]> {
+  const open = new Set(app.docs.map((d) => d.id));
+  return (await recovery.list()).filter((r) => !open.has(r.id)).sort((a, b) => b.time - a.time);
+}
+
+export async function recoverRecord(r: RecoveryRecord) {
+  try {
+    const doc = await loadMGN(r.data, r.name);
+    doc.name = r.name;
+    doc.filePath = r.path && extOf(r.path) === 'mgn' ? r.path : null;
+    // recovered work is unsaved by definition
+    doc.isNew = true;
+    doc.history.clear('Recovered');
+    doc.markUnsaved();
+    app.addDoc(doc);
+    await recovery.remove(r.id);
+  } catch (err) {
+    toast(`Could not recover "${r.name}": ${(err as Error).message}`, 'error');
+  }
+}

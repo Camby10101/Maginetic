@@ -1,0 +1,92 @@
+{
+  "name": "maginetic",
+  "productName": "Maginetic",
+  "version": "0.1.0",
+  "description": "A pixel-styled photo editor with a pixel-art toolkit",
+  "author": "Camby10101",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "dev:app": "node scripts/dev-electron.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p electron/tsconfig.json",
+    "build:renderer": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "npm run build:renderer && npm run build:electron",
+    "assets": "node scripts/gen-assets.mjs",
+    "start": "npm run build && electron .",
+    "test": "vitest run",
+    "test:e2e": "node tests/e2e/smoke.mjs",
+    "dist": "npm run build && electron-builder --win nsis --publish never"
+  },
+  "devDependencies": {
+    "@fontsource/pixelify-sans": "^5.3.1",
+    "@fontsource/silkscreen": "^5.3.1",
+    "@types/node": "^24.19.5",
+    "ag-psd": "^34.2.8",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
+    "playwright-core": "1.66",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  },
+  "build": {
+    "appId": "io.github.camby10101.maginetic",
+    "productName": "Maginetic",
+    "executableName": "Maginetic",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Maginetic-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Maginetic",
+      "uninstallDisplayName": "Maginetic",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/installerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp",
+      "include": "build/installer.nsh",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "fileAssociations": [
+      {
+        "ext": "mgn",
+        "name": "Maginetic.Project",
+        "description": "Maginetic project",
+        "icon": "build/mgn.ico",
+        "role": "Editor"
+      }
+    ]
+  }
+}

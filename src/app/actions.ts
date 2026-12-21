@@ -1,0 +1,885 @@
+// Every command with its shortcut, and the menus and context menus built from them.
+import { ADJ_DEFS, ADJ_ORDER, newSpec } from '../core/adjust';
+import type { Doc } from '../core/doc';
+import { FILTER_GROUPS, FILTERS, type FilterDef } from '../core/filters';
+import { isRaster, type AdjustmentLayer, type AdjustmentType, type RasterLayer } from '../core/layer';
+import {
+  addMask,
+  applyMask,
+  clearSelection,
+  cropToSelection,
+  deleteActive,
+  deleteMask,
+  duplicateActive,
+  fillSelection,
+  flattenImage,
+  flipDocument,
+  flipLayer,
+  invertMask,
+  layerVia,
+  mergeDown,
+  mergeVisible,
+  newLayer,
+  OpError,
+  rasterizeLayer,
+  resizeImage,
+  rotateDocument,
+  rotateLayer,
+  selectionFromLayer,
+  toggleMask,
+  trimDocument,
+  type MaskMode,
+} from '../core/ops';
+import type { SelSnapshot } from '../core/selection';
+import { decodeImage } from '../io/formats';
+import { isElectron, OPEN_FILTERS, platform } from '../platform';
+import { TransformTool } from '../tools/transform';
+import { Dialog, promptDialog, row } from '../ui/dialog';
+import { adjustDestructive, adjustNow, autoLevelsSpec, editAdjustmentLayer, newAdjustmentLayer } from '../ui/dialogs/adjust';
+import { canvasSizeDialog, imageSizeDialog, newDocumentDialog, rotateDialog } from '../ui/dialogs/document';
+import { fillDialog, modifySelection, strokeDialog } from '../ui/dialogs/edit';
+import { exportDialog, quickExportPNG } from '../ui/dialogs/export';
+import { lastFilterLabel, repeatFilter, runFilter } from '../ui/dialogs/filter';
+import { aboutDialog, recoveryDialog, REPO, shortcutsDialog, uninstallDialog } from '../ui/dialogs/misc';
+import { preferencesDialog } from '../ui/dialogs/prefs';
+import { h } from '../ui/dom';
+import { toast } from '../ui/feedback';
+import type { MenuItem } from '../ui/menu';
+import { NumberField } from '../ui/widgets';
+import { app } from './app';
+import { applyAppearance, THEMES } from './appearance';
+import { copy, cut, paste, pasteNewDocument, placeImage } from './clipboard';
+import { defineCommands, item, type Command } from './commands';
+import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
+import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
+
+/** Filled in by the shell so commands can reach the panels. */
+export const shellHooks = {
+  panelsHidden: () => false,
+  togglePanels: () => {},
+  showPanel: (_id: string) => {},
+  resetLayout: () => {},
+};
+
+export const PANELS: { id: string; label: string }[] = [
+  { id: 'color', label: 'Color' },
+  { id: 'swatches', label: 'Swatches' },
+  { id: 'navigator', label: 'Navigator' },
+  { id: 'histogram', label: 'Histogram' },
+  { id: 'layers', label: 'Layers' },
+  { id: 'history', label: 'History' },
+];
+
+// ---------- helpers ----------
+
+const hasDoc = () => !!app.doc;
+const hasSel = () => !!app.doc?.selection.active;
+const hasLayer = () => !!app.doc?.active;
+const rasterActive = () => isRaster(app.doc?.active ?? null);
+const hasMask = () => !!app.doc?.active?.mask;
+const isAdjustment = () => app.doc?.active?.kind === 'adjustment';
+const isText = () => app.doc?.active?.kind === 'text';
+
+/** Wraps a document operation: finishes the current tool first and shows OpError messages. */
+function op(fn: (d: Doc) => unknown) {
+  return async () => {
+    const d = app.doc;
+    if (!d) return;
+    app.finishTool();
+    try {
+      await fn(d);
+    } catch (err) {
+      if (err instanceof OpError) toast(err.message);
+      else throw err;
+    }
+  };
+}
+
+/** Like op, for commands that need the active pixel layer. */
+function rasterOp(fn: (d: Doc, l: RasterLayer) => unknown) {
+  return op((d) => {
+    const l = d.active;
+    if (!isRaster(l)) throw new OpError('Select a pixel or type layer first.');
+    if (l.locked) throw new OpError(`"${l.name}" is locked.`);
+    return fn(d, l);
+  });
+}
+
+function layerOp(fn: (d: Doc, l: NonNullable<Doc['active']>) => unknown) {
+  return op((d) => {
+    const l = d.active;
+    if (!l) throw new OpError('Select a layer first.');
+    return fn(d, l);
+  });
+}
+
+function emitSettings() {
+  saveSettings();
+  app.events.emit('settings', undefined);
+}
+
+/** Cancels whatever the current tool has pending. Returns true if there was something. */
+function cancelBusyTool(): boolean {
+  const t = app.tool;
+  if (!t.busy) return false;
+  if (t instanceof TransformTool) t.end(false);
+  else t.cancel();
+  return true;
+}
+
+function undo() {
+  if (app.tool.pressed) return;
+  if (cancelBusyTool()) return;
+  app.doc?.history.undo();
+}
+
+function redo() {
+  if (app.tool.pressed || app.tool.busy) return;
+  app.doc?.history.redo();
+}
+
+const undoLabel = () => {
+  const hi = app.doc?.history;
+  const e = hi && hi.canUndo ? hi.entries[hi.index - 1] : null;
+  return e ? `Undo ${e.label}` : 'Undo';
+};
+
+const redoLabel = () => {
+  const hi = app.doc?.history;
+  const e = hi && hi.canRedo ? hi.entries[hi.index] : null;
+  return e ? `Redo ${e.label}` : 'Redo';
+};
+
+function freeTransform() {
+  const d = app.doc;
+  if (!d || app.tool.id === 'transform') return;
+  const t = app.tools.get('transform') as TransformTool;
+  const chosen = app.chosenTool;
+  t.returnTo = chosen.transient ? 'move' : chosen.id;
+  app.finishTool();
+  app.setTool('transform');
+}
+
+/** Places image files as new layers of the active document. */
+async function placeFiles() {
+  const d = app.doc;
+  if (!d) return;
+  const files = await platform.openFiles({ multi: true, title: 'Place Image', filters: [OPEN_FILTERS[3]] });
+  for (const f of files) {
+    try {
+      placeImage(d, f.name, await decodeImage(f.data));
+    } catch (err) {
+      toast(`Could not place "${f.name}": ${(err as Error).message}`, 'error');
+    }
+  }
+}
+
+function arrange(where: 'front' | 'forward' | 'backward' | 'back') {
+  const labels = { front: 'Bring to Front', forward: 'Bring Forward', backward: 'Send Backward', back: 'Send to Back' };
+  return layerOp((d, l) => {
+    const i = d.indexOf(l);
+    const n = d.layers.length;
+    const to = where === 'front' ? n - 1 : where === 'back' ? 0 : where === 'forward' ? i + 1 : i - 1;
+    if (to < 0 || to >= n || to === i) return;
+    d.moveLayer(l, to, labels[where]);
+  });
+}
+
+function selectNeighbour(dir: 1 | -1) {
+  const d = app.doc;
+  if (!d?.active) return;
+  const next = d.layers[d.indexOf(d.active) + dir];
+  if (next) d.setActive(next.id);
+}
+
+function cycleDoc(dir: 1 | -1) {
+  const n = app.docs.length;
+  if (n < 2 || !app.doc) return;
+  const i = app.docs.indexOf(app.doc);
+  app.setDoc(app.docs[(i + dir + n) % n]);
+}
+
+const lastSelection = new WeakMap<Doc, { snap: SelSnapshot; w: number; h: number }>();
+
+function fillWith(which: 'fg' | 'bg', preserve: boolean) {
+  return op((d) => {
+    fillSelection(d, { color: which === 'fg' ? app.fg : app.bg, opacity: 1, blend: 'normal', preserveTransparency: preserve });
+  });
+}
+
+/** Pixel art scaling: whole-pixel nearest-neighbour resize. */
+function scaleBy(k: number) {
+  return op((d) => {
+    const w = Math.max(1, Math.round(d.width * k));
+    const hh = Math.max(1, Math.round(d.height * k));
+    resizeImage(d, w, hh, 'nearest');
+    app.view.fit();
+  });
+}
+
+function setTheme(id: ThemeId) {
+  settings.theme = id;
+  applyAppearance();
+  emitSettings();
+}
+
+function setSymmetry(v: Symmetry) {
+  settings.symmetry = v;
+  saveSettings();
+  app.events.emit('settings', undefined);
+  app.events.emit('options', app.tool.id);
+}
+
+async function tileSizeDialog() {
+  let w = settings.tileW;
+  let hh = settings.tileH;
+  const dlg = new Dialog<boolean>('Tile Grid Size', { icon: 'tile', width: 300 });
+  const fw = new NumberField({ min: 1, max: 1024, step: 1, value: w, width: 64, onChange: (v) => (w = v) });
+  const fh = new NumberField({ min: 1, max: 1024, step: 1, value: hh, width: 64, onChange: (v) => (hh = v) });
+  dlg.add(row('Width', fw.el, h('span', { class: 'unit' }, 'px')), row('Height', fh.el, h('span', { class: 'unit' }, 'px')));
+  dlg.button('Cancel', false);
+  dlg.button('OK', true, { primary: true });
+  if (!(await dlg.open())) return;
+  settings.tileW = Math.max(1, Math.round(w));
+  settings.tileH = Math.max(1, Math.round(hh));
+  settings.tileGrid = true;
+  emitSettings();
+}
+
+async function renameLayer() {
+  const d = app.doc;
+  const l = d?.active;
+  if (!d || !l) return;
+  const name = await promptDialog('Rename Layer', 'Name', l.name, 'Rename');
+  const v = name?.trim();
+  if (v && v !== l.name && d.layers.includes(l)) d.updateProps(l, { name: v }, 'Rename Layer');
+}
+
+function maskOp(mode: MaskMode) {
+  return layerOp((d, l) => addMask(d, l, mode));
+}
+
+const filterLabel = (f: FilterDef) => (f.label.endsWith('…') || !f.controls?.length ? f.label : `${f.label}…`);
+
+const SYMMETRY: { id: Symmetry; label: string }[] = [
+  { id: 'off', label: 'Off' },
+  { id: 'vertical', label: 'Mirror Left / Right' },
+  { id: 'horizontal', label: 'Mirror Top / Bottom' },
+  { id: 'both', label: 'Four-way' },
+];
+
+// ---------- commands ----------
+
+export function registerCommands() {
+  const list: Command[] = [
+    // File
+    { id: 'file.new', label: 'New…', key: 'Mod+N', icon: 'new-file', run: () => newDocumentDialog() },
+    { id: 'file.open', label: 'Open…', key: 'Mod+O', icon: 'open', run: () => openDialog() },
+    { id: 'file.close', label: 'Close', key: 'Mod+W', enabled: hasDoc, run: () => closeDoc() },
+    { id: 'file.closeAll', label: 'Close All', key: 'Mod+Alt+W', enabled: hasDoc, run: () => closeAll() },
+    { id: 'file.save', label: 'Save', key: 'Mod+S', icon: 'save', enabled: hasDoc, run: () => app.doc && saveDoc(app.doc) },
+    { id: 'file.saveAs', label: 'Save As…', key: 'Mod+Shift+S', enabled: hasDoc, run: () => app.doc && saveDoc(app.doc, true) },
+    { id: 'file.revert', label: 'Revert', enabled: () => !!app.doc?.filePath, run: () => revertDoc() },
+    { id: 'file.place', label: 'Place Image…', icon: 'image', enabled: hasDoc, run: () => placeFiles() },
+    { id: 'file.export', label: 'Export As…', key: 'Mod+Alt+Shift+W', icon: 'export', enabled: hasDoc, run: () => exportDialog() },
+    { id: 'file.quickExport', label: 'Quick Export as PNG', enabled: hasDoc, run: () => quickExportPNG() },
+    {
+      id: 'file.showInFolder',
+      label: 'Show in Folder',
+      icon: 'folder',
+      enabled: () => isElectron && !!app.doc?.filePath,
+      run: () => app.doc?.filePath && platform.showItemInFolder(app.doc.filePath),
+    },
+    { id: 'file.recover', label: 'Recover Unsaved Work…', icon: 'history', run: () => recoveryDialog() },
+    { id: 'file.exit', label: 'Exit', key: 'Mod+Q', run: () => window.close() },
+
+    // Edit
+    { id: 'edit.undo', label: 'Undo', key: 'Mod+Z', icon: 'undo', enabled: () => !!app.doc && (app.doc.history.canUndo || app.tool.busy), run: undo },
+    { id: 'edit.redo', label: 'Redo', key: 'Mod+Shift+Z', keys: ['Mod+Y'], icon: 'redo', enabled: () => !!app.doc?.history.canRedo, run: redo },
+    { id: 'edit.cut', label: 'Cut', key: 'Mod+X', icon: 'cut', enabled: hasDoc, run: () => cut() },
+    { id: 'edit.copy', label: 'Copy', key: 'Mod+C', icon: 'copy', enabled: hasDoc, run: () => copy(false) },
+    { id: 'edit.copyMerged', label: 'Copy Merged', key: 'Mod+Shift+C', enabled: hasDoc, run: () => copy(true) },
+    { id: 'edit.paste', label: 'Paste', key: 'Mod+V', icon: 'paste', run: () => paste(false) },
+    { id: 'edit.pasteInPlace', label: 'Paste in Place', key: 'Mod+Shift+V', run: () => paste(true) },
+    { id: 'edit.pasteNewDoc', label: 'Paste as New Document', key: 'Mod+Alt+V', run: () => pasteNewDocument() },
+    { id: 'edit.clear', label: 'Clear', key: 'Delete', keys: ['Backspace'], enabled: hasDoc, run: op((d) => clearSelection(d)) },
+    { id: 'edit.fill', label: 'Fill…', key: 'Shift+F5', icon: 'bucket', enabled: hasDoc, run: () => fillDialog() },
+    { id: 'edit.fillFg', label: 'Fill with Foreground', key: 'Alt+Backspace', keys: ['Alt+Delete'], enabled: hasDoc, run: fillWith('fg', false) },
+    { id: 'edit.fillBg', label: 'Fill with Background', key: 'Mod+Backspace', keys: ['Mod+Delete'], enabled: hasDoc, run: fillWith('bg', false) },
+    { id: 'edit.fillFgKeep', label: 'Fill with Foreground (Keep Transparency)', key: 'Alt+Shift+Backspace', enabled: hasDoc, run: fillWith('fg', true) },
+    { id: 'edit.fillBgKeep', label: 'Fill with Background (Keep Transparency)', key: 'Mod+Shift+Backspace', enabled: hasDoc, run: fillWith('bg', true) },
+    { id: 'edit.stroke', label: 'Stroke…', icon: 'stroke-rect', enabled: hasSel, run: () => strokeDialog() },
+    { id: 'edit.freeTransform', label: 'Free Transform', key: 'Mod+T', icon: 'transform', enabled: () => rasterActive() && app.tool.id !== 'transform', run: freeTransform },
+    { id: 'layer.flipH', label: 'Flip Horizontal', icon: 'flip-h', enabled: rasterActive, run: rasterOp((d, l) => flipLayer(d, l, 'h')) },
+    { id: 'layer.flipV', label: 'Flip Vertical', icon: 'flip-v', enabled: rasterActive, run: rasterOp((d, l) => flipLayer(d, l, 'v')) },
+    { id: 'layer.rotateCW', label: 'Rotate 90° Clockwise', icon: 'rotate-cw', enabled: rasterActive, run: rasterOp((d, l) => rotateLayer(d, l, 90)) },
+    { id: 'layer.rotateCCW', label: 'Rotate 90° Counter Clockwise', icon: 'rotate-ccw', enabled: rasterActive, run: rasterOp((d, l) => rotateLayer(d, l, -90)) },
+    { id: 'layer.rotate180', label: 'Rotate 180°', enabled: rasterActive, run: rasterOp((d, l) => rotateLayer(d, l, 180)) },
+    { id: 'edit.prefs', label: 'Preferences…', key: 'Mod+K', icon: 'gear', run: () => preferencesDialog() },
+
+    // Image
+    { id: 'image.desaturate', label: 'Desaturate', key: 'Mod+Shift+U', enabled: hasDoc, run: () => {
+      const spec = newSpec('hue-saturation');
+      spec.params.saturation = -100;
+      adjustNow('Desaturate', spec);
+    } },
+    { id: 'image.autoTone', label: 'Auto Tone', key: 'Mod+Shift+L', enabled: hasDoc, run: () => adjustNow('Auto Tone', autoLevelsSpec(true)) },
+    { id: 'image.autoContrast', label: 'Auto Contrast', key: 'Mod+Alt+Shift+L', enabled: hasDoc, run: () => adjustNow('Auto Contrast', autoLevelsSpec(false)) },
+    { id: 'image.size', label: 'Image Size…', key: 'Mod+Alt+I', icon: 'image', enabled: hasDoc, run: () => imageSizeDialog() },
+    { id: 'image.canvasSize', label: 'Canvas Size…', key: 'Mod+Alt+C', enabled: hasDoc, run: () => canvasSizeDialog() },
+    { id: 'image.rotate180', label: '180°', enabled: hasDoc, run: op((d) => rotateDocument(d, 180)) },
+    { id: 'image.rotateCW', label: '90° Clockwise', icon: 'rotate-cw', enabled: hasDoc, run: op((d) => { rotateDocument(d, 90); app.view.fit(); }) },
+    { id: 'image.rotateCCW', label: '90° Counter Clockwise', icon: 'rotate-ccw', enabled: hasDoc, run: op((d) => { rotateDocument(d, -90); app.view.fit(); }) },
+    { id: 'image.rotateAny', label: 'Arbitrary…', enabled: hasDoc, run: () => rotateDialog() },
+    { id: 'image.flipH', label: 'Flip Canvas Horizontal', icon: 'flip-h', enabled: hasDoc, run: op((d) => flipDocument(d, 'h')) },
+    { id: 'image.flipV', label: 'Flip Canvas Vertical', icon: 'flip-v', enabled: hasDoc, run: op((d) => flipDocument(d, 'v')) },
+    { id: 'image.crop', label: 'Crop to Selection', icon: 'crop', enabled: hasSel, run: op((d) => { cropToSelection(d); app.view.fit(); }) },
+    { id: 'image.trim', label: 'Trim Transparent Pixels', enabled: hasDoc, run: op((d) => { trimDocument(d, 'transparent'); app.view.fit(); }) },
+    { id: 'image.trimTL', label: 'Trim Top Left Color', enabled: hasDoc, run: op((d) => { trimDocument(d, 'top-left'); app.view.fit(); }) },
+    { id: 'image.trimBR', label: 'Trim Bottom Right Color', enabled: hasDoc, run: op((d) => { trimDocument(d, 'bottom-right'); app.view.fit(); }) },
+    { id: 'image.flatten', label: 'Flatten Image', enabled: hasDoc, run: op((d) => flattenImage(d)) },
+    { id: 'pixel.scale2', label: 'Scale 200% (Hard Pixels)', enabled: hasDoc, run: scaleBy(2) },
+    { id: 'pixel.scale3', label: 'Scale 300% (Hard Pixels)', enabled: hasDoc, run: scaleBy(3) },
+    { id: 'pixel.scale4', label: 'Scale 400% (Hard Pixels)', enabled: hasDoc, run: scaleBy(4) },
+    { id: 'pixel.scaleHalf', label: 'Scale 50% (Hard Pixels)', enabled: hasDoc, run: scaleBy(0.5) },
+
+    // Layer
+    { id: 'layer.new', label: 'New Layer', key: 'Mod+Shift+N', icon: 'layer-add', enabled: hasDoc, run: op((d) => newLayer(d)) },
+    { id: 'layer.duplicate', label: 'Duplicate Layer', icon: 'duplicate', enabled: hasLayer, run: op((d) => duplicateActive(d)) },
+    { id: 'layer.viaCopy', label: 'Layer via Copy', key: 'Mod+J', enabled: hasLayer, run: op((d) => layerVia(d, false)) },
+    { id: 'layer.viaCut', label: 'Layer via Cut', key: 'Mod+Shift+J', enabled: hasSel, run: op((d) => layerVia(d, true)) },
+    { id: 'layer.delete', label: 'Delete Layer', icon: 'layer-delete', enabled: () => !!app.doc?.active && app.doc.layers.length > 1, run: op((d) => deleteActive(d)) },
+    { id: 'layer.properties', label: 'Rename Layer…', enabled: hasLayer, run: renameLayer },
+    {
+      id: 'layer.editAdjustment',
+      label: 'Adjustment Settings…',
+      icon: 'adjust',
+      enabled: isAdjustment,
+      run: () => {
+        const l = app.doc?.active;
+        return l?.kind === 'adjustment' ? editAdjustmentLayer(l as AdjustmentLayer) : undefined;
+      },
+    },
+    { id: 'layer.mask.auto', label: 'Add Layer Mask', icon: 'mask', enabled: () => hasLayer() && !hasMask(), run: layerOp((d, l) => addMask(d, l, d.selection.active ? 'selection' : 'reveal')) },
+    { id: 'layer.mask.reveal', label: 'Reveal All', enabled: () => hasLayer() && !hasMask(), run: maskOp('reveal') },
+    { id: 'layer.mask.hide', label: 'Hide All', enabled: () => hasLayer() && !hasMask(), run: maskOp('hide') },
+    { id: 'layer.mask.selection', label: 'Reveal Selection', enabled: () => hasSel() && hasLayer() && !hasMask(), run: maskOp('selection') },
+    { id: 'layer.mask.hideSelection', label: 'Hide Selection', enabled: () => hasSel() && hasLayer() && !hasMask(), run: maskOp('hide-selection') },
+    {
+      id: 'layer.mask.target',
+      label: 'Paint on Mask',
+      key: 'Mod+\\',
+      enabled: hasMask,
+      checked: () => !!app.doc?.editMask,
+      run: layerOp((d, l) => {
+        if (!l.mask) return;
+        if (l.kind === 'adjustment') {
+          toast('Adjustment layers can only be painted through their mask.');
+          return;
+        }
+        d.editMask = !d.editMask;
+        d.events.emit('active', undefined);
+        d.events.emit('layers', undefined);
+      }),
+    },
+    {
+      id: 'layer.mask.toggle',
+      label: 'Disable Layer Mask',
+      enabled: hasMask,
+      run: layerOp((d, l) => toggleMask(d, l)),
+    },
+    { id: 'layer.mask.invert', label: 'Invert Mask', enabled: hasMask, run: layerOp((d, l) => invertMask(d, l)) },
+    { id: 'layer.mask.apply', label: 'Apply Layer Mask', enabled: () => hasMask() && rasterActive(), run: layerOp((d, l) => applyMask(d, l)) },
+    { id: 'layer.mask.delete', label: 'Delete Layer Mask', enabled: hasMask, run: layerOp((d, l) => deleteMask(d, l)) },
+    { id: 'layer.mask.load', label: 'Load Mask as Selection', enabled: hasMask, run: layerOp((d, l) => selectionFromLayer(d, l, true)) },
+    { id: 'layer.selectPixels', label: 'Select Layer Pixels', enabled: rasterActive, run: layerOp((d, l) => selectionFromLayer(d, l, false)) },
+    { id: 'layer.rasterize', label: 'Rasterize Type', enabled: isText, run: layerOp((d, l) => rasterizeLayer(d, l)) },
+    { id: 'layer.front', label: 'Bring to Front', key: 'Mod+Shift+]', enabled: hasLayer, run: arrange('front') },
+    { id: 'layer.forward', label: 'Bring Forward', key: 'Mod+]', enabled: hasLayer, run: arrange('forward') },
+    { id: 'layer.backward', label: 'Send Backward', key: 'Mod+[', enabled: hasLayer, run: arrange('backward') },
+    { id: 'layer.back', label: 'Send to Back', key: 'Mod+Shift+[', enabled: hasLayer, run: arrange('back') },
+    { id: 'layer.selectAbove', label: 'Select Layer Above', key: 'Alt+]', enabled: hasLayer, run: () => selectNeighbour(1) },
+    { id: 'layer.selectBelow', label: 'Select Layer Below', key: 'Alt+[', enabled: hasLayer, run: () => selectNeighbour(-1) },
+    {
+      id: 'layer.lock',
+      label: 'Lock Layer',
+      icon: 'lock',
+      enabled: hasLayer,
+      checked: () => !!app.doc?.active?.locked,
+      run: layerOp((d, l) => d.updateProps(l, { locked: !l.locked }, l.locked ? 'Unlock Layer' : 'Lock Layer')),
+    },
+    {
+      id: 'layer.alphaLock',
+      label: 'Lock Transparent Pixels',
+      key: '/',
+      enabled: rasterActive,
+      checked: () => {
+        const l = app.doc?.active;
+        return isRaster(l ?? null) && !!(l as RasterLayer).alphaLocked;
+      },
+      run: layerOp((d, l) => {
+        if (!isRaster(l)) return;
+        d.updateProps(l, { alphaLocked: !l.alphaLocked }, l.alphaLocked ? 'Unlock Transparency' : 'Lock Transparency');
+      }),
+    },
+    {
+      id: 'layer.toggleVisible',
+      label: 'Hide Layer',
+      key: 'Mod+,',
+      enabled: hasLayer,
+      run: layerOp((d, l) => d.updateProps(l, { visible: !l.visible }, l.visible ? 'Hide Layer' : 'Show Layer')),
+    },
+    { id: 'layer.mergeDown', label: 'Merge Down', key: 'Mod+E', icon: 'merge', enabled: hasLayer, run: op((d) => mergeDown(d)) },
+    { id: 'layer.mergeVisible', label: 'Merge Visible', key: 'Mod+Shift+E', enabled: hasDoc, run: op((d) => mergeVisible(d)) },
+
+    // Select
+    { id: 'select.all', label: 'All', key: 'Mod+A', icon: 'select', enabled: hasDoc, run: op((d) => d.changeSelection('Select All', (s) => s.selectAll())) },
+    {
+      id: 'select.deselect',
+      label: 'Deselect',
+      key: 'Mod+D',
+      enabled: hasSel,
+      run: op((d) => {
+        const snap = d.selection.snapshot();
+        if (snap) lastSelection.set(d, { snap, w: d.width, h: d.height });
+        d.changeSelection('Deselect', (s) => s.clear());
+      }),
+    },
+    {
+      id: 'select.reselect',
+      label: 'Reselect',
+      key: 'Mod+Shift+D',
+      enabled: () => !!app.doc && lastSelection.has(app.doc),
+      run: op((d) => {
+        const last = lastSelection.get(d);
+        if (!last) return;
+        if (last.w !== d.width || last.h !== d.height) throw new OpError('The canvas size changed since that selection was made.');
+        d.changeSelection('Reselect', (s) => s.restore(last.snap));
+      }),
+    },
+    { id: 'select.inverse', label: 'Inverse', key: 'Mod+Shift+I', enabled: hasSel, run: op((d) => d.changeSelection('Select Inverse', (s) => s.invert())) },
+    { id: 'select.expand', label: 'Expand…', enabled: hasSel, run: () => modifySelection('expand') },
+    { id: 'select.contract', label: 'Contract…', enabled: hasSel, run: () => modifySelection('contract') },
+    { id: 'select.feather', label: 'Feather…', key: 'Shift+F6', enabled: hasSel, run: () => modifySelection('feather') },
+    { id: 'select.border', label: 'Border…', enabled: hasSel, run: () => modifySelection('border') },
+    { id: 'select.smooth', label: 'Smooth…', enabled: hasSel, run: () => modifySelection('smooth') },
+    {
+      id: 'select.showEdges',
+      label: 'Show Selection Edges',
+      key: 'Mod+H',
+      checked: () => settings.showSelectionEdges,
+      run: () => {
+        settings.showSelectionEdges = !settings.showSelectionEdges;
+        emitSettings();
+      },
+    },
+
+    // Filter
+    {
+      id: 'filter.repeat',
+      label: 'Repeat Last Filter',
+      key: 'Mod+F',
+      icon: 'filter',
+      enabled: () => hasDoc() && lastFilterLabel() !== null,
+      run: () => repeatFilter(),
+    },
+
+    // View
+    { id: 'view.zoomIn', label: 'Zoom In', key: 'Mod+=', keys: ['Mod+Shift+='], icon: 'zoom-in', enabled: hasDoc, run: () => app.view.zoomStep(1) },
+    { id: 'view.zoomOut', label: 'Zoom Out', key: 'Mod+-', keys: ['Mod+Shift+-'], icon: 'zoom-out', enabled: hasDoc, run: () => app.view.zoomStep(-1) },
+    { id: 'view.fit', label: 'Fit on Screen', key: 'Mod+0', icon: 'fit', enabled: hasDoc, run: () => app.view.fit() },
+    { id: 'view.actual', label: '100%', key: 'Mod+1', enabled: hasDoc, run: () => app.view.actualPixels() },
+    { id: 'view.zoom800', label: '800%', key: 'Mod+8', enabled: hasDoc, run: () => app.view.zoomAt(8) },
+    {
+      id: 'view.pixelGrid',
+      label: 'Pixel Grid',
+      key: "Mod+'",
+      icon: 'grid',
+      checked: () => settings.pixelGrid,
+      run: () => {
+        settings.pixelGrid = !settings.pixelGrid;
+        emitSettings();
+        if (settings.pixelGrid && app.doc && app.view.zoom < settings.pixelGridMinZoom) {
+          toast(`The pixel grid shows from ${Math.round(settings.pixelGridMinZoom * 100)}% zoom.`, 'info', 2200);
+        }
+      },
+    },
+    {
+      id: 'view.tileGrid',
+      label: 'Tile Grid',
+      key: "Mod+Shift+'",
+      icon: 'tile',
+      checked: () => settings.tileGrid,
+      run: () => {
+        settings.tileGrid = !settings.tileGrid;
+        emitSettings();
+      },
+    },
+    { id: 'view.tileSize', label: 'Tile Grid Size…', run: () => tileSizeDialog() },
+    { id: 'view.panels', label: 'Hide Panels', key: 'Tab', checked: () => shellHooks.panelsHidden(), run: () => shellHooks.togglePanels() },
+    { id: 'view.resetLayout', label: 'Reset Panel Layout', run: () => shellHooks.resetLayout() },
+    {
+      id: 'view.fullscreen',
+      label: 'Full Screen',
+      key: 'F11',
+      checked: () => !!document.fullscreenElement,
+      run: async () => {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      },
+    },
+    {
+      id: 'view.perfHud',
+      label: 'Performance Overlay',
+      checked: () => settings.perfHud,
+      run: () => {
+        settings.perfHud = !settings.perfHud;
+        emitSettings();
+      },
+    },
+    { id: 'window.nextDoc', label: 'Next Document', key: 'Mod+Tab', enabled: () => app.docs.length > 1, run: () => cycleDoc(1) },
+    { id: 'window.prevDoc', label: 'Previous Document', key: 'Mod+Shift+Tab', enabled: () => app.docs.length > 1, run: () => cycleDoc(-1) },
+
+    // Help
+    { id: 'help.shortcuts', label: 'Keyboard Shortcuts', key: 'F1', icon: 'keyboard', run: () => shortcutsDialog() },
+    { id: 'help.about', label: 'About Maginetic', icon: 'info', run: () => aboutDialog() },
+    { id: 'help.project', label: 'Project Page', run: () => platform.openExternal(REPO) },
+    { id: 'help.issues', label: 'Report a Problem', run: () => platform.openExternal(`${REPO}/issues`) },
+    { id: 'help.uninstall', label: 'Uninstall Maginetic…', icon: 'trash', run: () => uninstallDialog() },
+  ];
+
+  for (const t of ADJ_ORDER) {
+    const def = ADJ_DEFS[t];
+    const dots = def.controls.length ? '…' : '';
+    list.push({ id: `image.adj.${t}`, label: `${def.label}${dots}`, key: def.key, enabled: hasDoc, run: () => adjustDestructive(t) });
+    list.push({ id: `layer.adj.${t}`, label: `${def.label}${dots}`, enabled: hasDoc, run: () => newAdjustmentLayer(t) });
+  }
+  for (const f of FILTERS) list.push({ id: `filter.${f.id}`, label: filterLabel(f), enabled: hasDoc, run: () => runFilter(f) });
+  for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
+
+  defineCommands(list);
+}
+
+// ---------- menus ----------
+
+const sep: MenuItem = { sep: true };
+
+/** Adjustment types in menu order, with separators between families. */
+const ADJ_MENU: (AdjustmentType | null)[] = [
+  'brightness-contrast',
+  'levels',
+  'curves',
+  'exposure',
+  null,
+  'vibrance',
+  'hue-saturation',
+  'color-balance',
+  'black-white',
+  'photo-filter',
+  null,
+  'invert',
+  'posterize',
+  'threshold',
+  'gradient-map',
+];
+
+const adjItems = (prefix: 'image.adj' | 'layer.adj') => ADJ_MENU.map((t) => (t ? item(`${prefix}.${t}`) : sep));
+
+function recentItems(): MenuItem[] {
+  if (!settings.recent.length) return [{ label: 'No recent files', disabled: true }];
+  return [
+    ...settings.recent.map((r) => ({ label: r.name, action: () => void openPath(r.path) })),
+    sep,
+    {
+      label: 'Clear Recent Files',
+      action: () => {
+        settings.recent = [];
+        saveSettings();
+        app.events.emit('docs', undefined);
+      },
+    },
+  ];
+}
+
+const symmetryItems = (): MenuItem[] => SYMMETRY.map((s) => ({ label: s.label, checked: () => settings.symmetry === s.id, action: () => setSymmetry(s.id) }));
+
+const filterGroup = (g: string): MenuItem[] => FILTERS.filter((f) => f.group === g).map((f) => item(`filter.${f.id}`));
+
+export interface MenuDef {
+  id: string;
+  label: string;
+  items: () => MenuItem[];
+}
+
+export const MENUS: MenuDef[] = [
+  {
+    id: 'file',
+    label: 'File',
+    items: () => [
+      item('file.new'),
+      item('file.open'),
+      { label: 'Open Recent', submenu: recentItems, hidden: !isElectron },
+      sep,
+      item('file.close'),
+      item('file.closeAll'),
+      sep,
+      item('file.save'),
+      item('file.saveAs'),
+      item('file.revert', { hidden: !isElectron }),
+      sep,
+      item('file.place'),
+      item('file.export'),
+      item('file.quickExport'),
+      sep,
+      item('file.showInFolder', { hidden: !isElectron }),
+      item('file.recover'),
+      sep,
+      item('file.exit', { hidden: !isElectron }),
+    ],
+  },
+  {
+    id: 'edit',
+    label: 'Edit',
+    items: () => [
+      item('edit.undo', { label: undoLabel() }),
+      item('edit.redo', { label: redoLabel() }),
+      sep,
+      item('edit.cut'),
+      item('edit.copy'),
+      item('edit.copyMerged'),
+      item('edit.paste'),
+      item('edit.pasteInPlace'),
+      item('edit.pasteNewDoc'),
+      item('edit.clear'),
+      sep,
+      item('edit.fill'),
+      item('edit.fillFg'),
+      item('edit.fillBg'),
+      item('edit.stroke'),
+      sep,
+      item('edit.freeTransform'),
+      {
+        label: 'Transform',
+        submenu: () => [item('layer.flipH'), item('layer.flipV'), sep, item('layer.rotateCW'), item('layer.rotateCCW'), item('layer.rotate180')],
+      },
+      sep,
+      item('edit.prefs'),
+    ],
+  },
+  {
+    id: 'image',
+    label: 'Image',
+    items: () => [
+      { label: 'Adjustments', icon: 'adjust', submenu: () => [...adjItems('image.adj'), sep, item('image.desaturate')] },
+      item('image.autoTone'),
+      item('image.autoContrast'),
+      sep,
+      item('image.size'),
+      item('image.canvasSize'),
+      {
+        label: 'Image Rotation',
+        submenu: () => [item('image.rotate180'), item('image.rotateCW'), item('image.rotateCCW'), item('image.rotateAny'), sep, item('image.flipH'), item('image.flipV')],
+      },
+      sep,
+      item('image.crop'),
+      { label: 'Trim', submenu: () => [item('image.trim'), item('image.trimTL'), item('image.trimBR')] },
+      sep,
+      item('image.flatten'),
+    ],
+  },
+  {
+    id: 'layer',
+    label: 'Layer',
+    items: () => {
+      const l = app.doc?.active;
+      return [
+        item('layer.new'),
+        { label: 'New Adjustment Layer', icon: 'adjust', submenu: () => adjItems('layer.adj') },
+        item('layer.viaCopy'),
+        item('layer.viaCut'),
+        sep,
+        item('layer.duplicate'),
+        item('layer.delete'),
+        item('layer.properties'),
+        item('layer.editAdjustment', { hidden: !isAdjustment() }),
+        sep,
+        {
+          label: 'Layer Mask',
+          icon: 'mask',
+          submenu: () => [
+            item('layer.mask.auto'),
+            item('layer.mask.reveal'),
+            item('layer.mask.hide'),
+            item('layer.mask.selection'),
+            item('layer.mask.hideSelection'),
+            sep,
+            item('layer.mask.target'),
+            item('layer.mask.toggle', { label: l?.mask && !l.mask.enabled ? 'Enable Layer Mask' : 'Disable Layer Mask' }),
+            item('layer.mask.invert'),
+            item('layer.mask.apply'),
+            item('layer.mask.delete'),
+            sep,
+            item('layer.mask.load'),
+          ],
+        },
+        item('layer.selectPixels'),
+        item('layer.rasterize', { hidden: !isText() }),
+        sep,
+        {
+          label: 'Arrange',
+          submenu: () => [item('layer.front'), item('layer.forward'), item('layer.backward'), item('layer.back'), sep, item('layer.selectAbove'), item('layer.selectBelow')],
+        },
+        item('layer.toggleVisible', { label: l && !l.visible ? 'Show Layer' : 'Hide Layer' }),
+        item('layer.lock'),
+        item('layer.alphaLock'),
+        sep,
+        item('layer.mergeDown'),
+        item('layer.mergeVisible'),
+        item('image.flatten'),
+      ];
+    },
+  },
+  {
+    id: 'select',
+    label: 'Select',
+    items: () => [
+      item('select.all'),
+      item('select.deselect'),
+      item('select.reselect'),
+      item('select.inverse'),
+      sep,
+      { label: 'Modify', submenu: () => [item('select.expand'), item('select.contract'), item('select.feather'), item('select.border'), item('select.smooth')] },
+      item('layer.selectPixels', { label: 'Load from Layer' }),
+      item('layer.mask.load'),
+      sep,
+      item('select.showEdges'),
+    ],
+  },
+  {
+    id: 'filter',
+    label: 'Filter',
+    items: () => {
+      const last = lastFilterLabel();
+      return [
+        item('filter.repeat', { label: last ? `Repeat ${last}` : 'Repeat Last Filter' }),
+        sep,
+        ...FILTER_GROUPS.filter((g) => g !== 'Pixel Art').map((g) => ({ label: g, submenu: () => filterGroup(g) })),
+        sep,
+        { label: 'Pixel Art', icon: 'dither', submenu: () => filterGroup('Pixel Art') },
+      ];
+    },
+  },
+  {
+    id: 'pixel',
+    label: 'Pixel',
+    items: () => [
+      item('view.pixelGrid'),
+      item('view.tileGrid'),
+      item('view.tileSize'),
+      { label: 'Symmetry', icon: 'symmetry', submenu: symmetryItems },
+      sep,
+      ...filterGroup('Pixel Art'),
+      item('filter.mosaic'),
+      sep,
+      item('pixel.scale2'),
+      item('pixel.scale3'),
+      item('pixel.scale4'),
+      item('pixel.scaleHalf'),
+      sep,
+      item('file.export', { label: 'Export Scaled…' }),
+    ],
+  },
+  {
+    id: 'view',
+    label: 'View',
+    items: () => [
+      item('view.zoomIn'),
+      item('view.zoomOut'),
+      item('view.fit'),
+      item('view.actual'),
+      item('view.zoom800'),
+      sep,
+      item('view.pixelGrid'),
+      item('view.tileGrid'),
+      item('select.showEdges'),
+      { label: 'Symmetry', icon: 'symmetry', submenu: symmetryItems },
+      sep,
+      { label: 'Theme', submenu: () => THEMES.map((t) => ({ label: t.label, checked: () => settings.theme === t.id, action: () => setTheme(t.id) })) },
+      item('view.fullscreen'),
+      item('view.perfHud'),
+    ],
+  },
+  {
+    id: 'window',
+    label: 'Window',
+    items: () => [
+      ...PANELS.map((p) => item(`window.${p.id}`)),
+      sep,
+      item('view.panels'),
+      item('view.resetLayout'),
+      sep,
+      item('window.nextDoc'),
+      item('window.prevDoc'),
+      ...(app.docs.length ? [sep] : []),
+      ...app.docs.map((d) => ({ label: d.dirty ? `${d.name} •` : d.name, checked: () => app.doc === d, action: () => app.setDoc(d) })),
+    ],
+  },
+  {
+    id: 'help',
+    label: 'Help',
+    items: () => [
+      item('help.shortcuts'),
+      sep,
+      item('file.recover'),
+      sep,
+      item('help.project'),
+      item('help.issues'),
+      item('help.about'),
+      sep,
+      item('help.uninstall'),
+    ],
+  },
+];
+
+/** Right-click menu on the canvas. */
+export function canvasMenu(): MenuItem[] {
+  const d = app.doc;
+  if (!d) return [item('file.new'), item('file.open'), item('edit.paste')];
+  if (d.selection.active) {
+    return [
+      item('select.deselect'),
+      item('select.inverse'),
+      item('select.feather'),
+      { label: 'Modify', submenu: () => [item('select.expand'), item('select.contract'), item('select.border'), item('select.smooth')] },
+      sep,
+      item('layer.viaCopy'),
+      item('layer.viaCut'),
+      item('edit.copy'),
+      item('edit.cut'),
+      sep,
+      item('edit.fill'),
+      item('edit.stroke'),
+      item('edit.clear'),
+      sep,
+      item('edit.freeTransform'),
+      item('image.crop'),
+    ];
+  }
+  return [
+    item('edit.undo', { label: undoLabel() }),
+    item('edit.redo', { label: redoLabel() }),
+    sep,
+    item('select.all'),
+    item('select.reselect'),
+    item('edit.paste'),
+    sep,
+    item('layer.new'),
+    item('layer.duplicate'),
+    item('layer.mergeDown'),
+    sep,
+    item('edit.freeTransform'),
+    sep,
+    item('view.fit'),
+    item('view.actual'),
+  ];
+}

@@ -1,0 +1,146 @@
+/* Maginetic themes. Every color in the UI comes from these variables. */
+
+:root,
+[data-theme='studio'] {
+  --c-bg0: #121318; /* workspace behind the canvas */
+  --c-bg1: #1c1d24; /* panel bodies */
+  --c-bg2: #24262f; /* bars and raised surfaces */
+  --c-bg3: #2f323d; /* buttons */
+  --c-bg4: #3b3f4d; /* hover */
+  --c-bar: #262832; /* menu bar, options bar, toolbox, status bar */
+  --c-head: #2b2d38; /* panel headers and dialog titles */
+  --c-head-text: #dfe1ea;
+  --c-line: #101116; /* inner separators */
+  --c-line-dark: #07080b; /* outlines */
+  --c-bevel: #3d4152; /* top-left highlight */
+  --c-bevel-lo: #15161c; /* bottom-right shade */
+  --c-text: #dfe1ea;
+  --c-text-dim: #9094a8;
+  --c-text-faint: #5d6175;
+  --c-accent: #ffb23f;
+  --c-accent-hi: #ffd591;
+  --c-accent-lo: #b5690c;
+  --c-on-accent: #1d1200;
+  --c-select: #3a3420; /* selected row */
+  --c-danger: #ff6161;
+  --c-ok: #62e08f;
+  --c-input: #0f1015;
+  --c-shadow-a: rgba(0, 0, 0, 0.6);
+  --c-icon: #c9ccd8;
+  --c-icon-hi: #ffffff;
+  --c-icon-lo: #626679;
+  --c-workspace-dot: #1b1c23;
+  --c-checker-a: #c9c9c9;
+  --c-checker-b: #ffffff;
+  --c-doc-border: #000000;
+  --c-titlebar: #262832;
+  --c-titlebar-symbol: #dfe1ea;
+}
+
+[data-theme='retro'] {
+  --c-bg0: #3a6e6e;
+  --c-bg1: #c0c0c0;
+  --c-bg2: #c0c0c0;
+  --c-bg3: #c0c0c0;
+  --c-bg4: #d4d4d4;
+  --c-bar: #c0c0c0;
+  --c-head: #000080;
+  --c-head-text: #ffffff;
+  --c-line: #808080;
+  --c-line-dark: #000000;
+  --c-bevel: #ffffff;
+  --c-bevel-lo: #808080;
+  --c-text: #000000;
+  --c-text-dim: #3c3c3c;
+  --c-text-faint: #808080;
+  --c-accent: #000080;
+  --c-accent-hi: #3a3aa8;
+  --c-accent-lo: #00004a;
+  --c-on-accent: #ffffff;
+  --c-select: #b8c4e6;
+  --c-danger: #c00000;
+  --c-ok: #007a00;
+  --c-input: #ffffff;
+  --c-shadow-a: rgba(0, 0, 0, 0.75);
+  --c-icon: #000000;
+  --c-icon-hi: #ffffff;
+  --c-icon-lo: #808080;
+  --c-workspace-dot: #346464;
+  --c-checker-a: #c9c9c9;
+  --c-checker-b: #ffffff;
+  --c-doc-border: #000000;
+  --c-titlebar: #c0c0c0;
+  --c-titlebar-symbol: #000000;
+}
+
+[data-theme='mono'] {
+  --c-bg0: #ffffff;
+  --c-bg1: #ffffff;
+  --c-bg2: #ffffff;
+  --c-bg3: #ffffff;
+  --c-bg4: #e6e6e6;
+  --c-bar: #ffffff;
+  --c-head: #ffffff;
+  --c-head-text: #000000;
+  --c-line: #000000;
+  --c-line-dark: #000000;
+  --c-bevel: #ffffff;
+  --c-bevel-lo: #ffffff;
+  --c-text: #000000;
+  --c-text-dim: #2a2a2a;
+  --c-text-faint: #8a8a8a;
+  --c-accent: #000000;
+  --c-accent-hi: #333333;
+  --c-accent-lo: #000000;
+  --c-on-accent: #ffffff;
+  --c-select: #e0e0e0;
+  --c-danger: #000000;
+  --c-ok: #000000;
+  --c-input: #ffffff;
+  --c-shadow-a: #000000;
+  --c-icon: #000000;
+  --c-icon-hi: #ffffff;
+  --c-icon-lo: #7a7a7a;
+  --c-workspace-dot: #000000;
+  --c-checker-a: #d0d0d0;
+  --c-checker-b: #ffffff;
+  --c-doc-border: #000000;
+  --c-titlebar: #ffffff;
+  --c-titlebar-symbol: #000000;
+}
+
+[data-theme='neon'] {
+  --c-bg0: #110a1d;
+  --c-bg1: #1b1230;
+  --c-bg2: #24183f;
+  --c-bg3: #2f2050;
+  --c-bg4: #3d2a66;
+  --c-bar: #22173b;
+  --c-head: #2a1b47;
+  --c-head-text: #f3eaff;
+  --c-line: #0c0716;
+  --c-line-dark: #06030b;
+  --c-bevel: #4a3478;
+  --c-bevel-lo: #120b20;
+  --c-text: #f3eaff;
+  --c-text-dim: #a893d2;
+  --c-text-faint: #6a5a8e;
+  --c-accent: #ff4fd8;
+  --c-accent-hi: #ff9eea;
+  --c-accent-lo: #a8218a;
+  --c-on-accent: #2a0022;
+  --c-select: #3c1f4f;
+  --c-danger: #ff5a7a;
+  --c-ok: #3de8ff;
+  --c-input: #0e0818;
+  --c-shadow-a: rgba(0, 0, 0, 0.7);
+  --c-icon: #d9c8ff;
+  --c-icon-hi: #ffffff;
+  --c-icon-lo: #6d58a0;
+  --c-workspace-dot: #1a1029;
+  --c-checker-a: #c9c9c9;
+  --c-checker-b: #ffffff;
+  --c-doc-border: #000000;
+  --c-titlebar: #22173b;
+  --c-titlebar-symbol: #f3eaff;
+}

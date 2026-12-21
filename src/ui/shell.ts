@@ -1,0 +1,417 @@
+// The application window: menu bar, options bar, toolbox, document tabs, canvas,
+// welcome screen, dock panels and status bar.
+import { canvasMenu, MENUS, shellHooks } from '../app/actions';
+import type { App } from '../app/app';
+import { closeDoc, openFile, openPath, pendingRecovery } from '../app/files';
+import { placeImage } from '../app/clipboard';
+import { saveSettings, settings } from '../app/settings';
+import { runCommand } from '../app/commands';
+import { decodeImage } from '../io/formats';
+import { baseName, extOf, isElectron, platform } from '../platform';
+import { CanvasView } from '../view/view';
+import { DOC_PRESETS, createFromPreset } from './dialogs/document';
+import { recoveryDialog } from './dialogs/misc';
+import { PanelGroup } from './dock';
+import { cssVar, h } from './dom';
+import { toast } from './feedback';
+import { drawIcon, icon } from './icons';
+import { closeMenus, contextMenu, openMenu } from './menu';
+import { OptionsBar } from './optionsbar';
+import { ColorPanel, SwatchesPanel } from './panels/color';
+import { HistoryPanel } from './panels/history';
+import { LayersPanel } from './panels/layers';
+import { HistogramPanel, NavigatorPanel } from './panels/navigator';
+import { Toolbox } from './toolbox';
+
+// ---------- menu bar ----------
+
+class MenuBar {
+  el: HTMLDivElement;
+  private menus: HTMLDivElement;
+  private buttons: HTMLDivElement[] = [];
+  private open = -1;
+  private title: HTMLDivElement;
+
+  constructor(private app: App) {
+    this.menus = h('div', { class: 'menus' });
+    MENUS.forEach((m, i) => {
+      const b = h('div', { class: 'menu-btn', role: 'menuitem' }, m.label);
+      b.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        if (this.open === i) closeMenus();
+        else this.openAt(i);
+      });
+      b.addEventListener('pointerenter', () => {
+        if (this.open >= 0 && this.open !== i) this.openAt(i);
+      });
+      this.buttons.push(b);
+      this.menus.appendChild(b);
+    });
+    this.title = h('div', { class: 'doc-title' });
+    this.el = h('div', { class: 'menubar' }, h('div', { class: 'logo' }, icon('logo'), 'Maginetic'), this.menus, this.title);
+    app.events.on('doc', () => this.updateTitle());
+    app.events.on('docs', () => this.updateTitle());
+    app.events.on('view', () => this.updateTitle());
+    app.onDoc('dirty', () => this.updateTitle());
+    app.onDoc('active', () => this.updateTitle());
+    this.updateTitle();
+  }
+
+  private openAt(i: number) {
+    const b = this.buttons[i];
+    const r = b.getBoundingClientRect();
+    openMenu(MENUS[i].items(), r.left, r.bottom, {
+      owner: this.menus,
+      minWidth: 210,
+      onClose: () => {
+        if (this.open === i) this.mark(-1);
+      },
+      onNavigate: (dir) => this.openAt((i + dir + MENUS.length) % MENUS.length),
+    });
+    this.mark(i);
+  }
+
+  private mark(i: number) {
+    this.open = i;
+    this.buttons.forEach((b, j) => b.classList.toggle('open', j === i));
+  }
+
+  private updateTitle() {
+    const d = this.app.doc;
+    if (!d) {
+      this.title.textContent = '';
+      platform.setTitle('Maginetic');
+      return;
+    }
+    const z = this.app.view ? fmtZoom(this.app.view.zoom) : '';
+    const layer = d.active ? ` (${d.active.name}${d.editMask && d.active.mask ? ', Mask' : ''})` : '';
+    this.title.textContent = `${d.name}${d.dirty ? ' *' : ''} @ ${z}${layer}`;
+    platform.setTitle(`${d.name}${d.dirty ? ' *' : ''} - Maginetic`);
+  }
+}
+
+function fmtZoom(z: number) {
+  const p = z * 100;
+  return `${p >= 10 ? Math.round(p * 10) / 10 : Math.round(p * 100) / 100}%`;
+}
+
+// ---------- document tabs ----------
+
+class Tabs {
+  el: HTMLDivElement;
+
+  constructor(private app: App) {
+    this.el = h('div', { class: 'tabs' });
+    app.events.on('docs', () => this.render());
+    app.events.on('doc', () => this.render());
+    app.onDoc('dirty', () => this.render());
+    this.render();
+  }
+
+  private render() {
+    const app = this.app;
+    this.el.replaceChildren(
+      ...app.docs.map((d) => {
+        const close = h('button', { class: 'tab-close', type: 'button', tabIndex: -1, dataset: { tip: 'Close', tipKey: 'Mod+W' } }, icon('close'));
+        close.addEventListener('pointerdown', (e) => e.stopPropagation());
+        close.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void closeDoc(d);
+        });
+        const tab = h(
+          'div',
+          { class: `tab${d === app.doc ? ' active' : ''}`, dataset: { tip: d.filePath ?? d.name } },
+          d.dirty ? h('span', { class: 'dirty' }) : null,
+          h('span', { class: 'tab-name' }, d.name),
+          close,
+        );
+        tab.addEventListener('pointerdown', (e) => {
+          if (e.button === 0) app.setDoc(d);
+        });
+        tab.addEventListener('auxclick', (e) => {
+          if (e.button === 1) void closeDoc(d);
+        });
+        tab.addEventListener('contextmenu', (e) =>
+          contextMenu(e, [
+            { label: 'Close', action: () => void closeDoc(d) },
+            {
+              label: 'Close Others',
+              disabled: app.docs.length < 2,
+              action: async () => {
+                for (const o of [...app.docs]) if (o !== d && !(await closeDoc(o))) return;
+              },
+            },
+            { sep: true },
+            { label: 'Show in Folder', hidden: !isElectron, disabled: !d.filePath, action: () => d.filePath && platform.showItemInFolder(d.filePath) },
+          ]),
+        );
+        return tab;
+      }),
+    );
+  }
+}
+
+// ---------- welcome screen ----------
+
+class Welcome {
+  el: HTMLDivElement;
+  private logo: HTMLCanvasElement;
+  private recent: HTMLDivElement;
+  private recover: HTMLDivElement;
+
+  constructor(private app: App) {
+    this.logo = h('canvas', { width: 112, height: 112 });
+    this.recent = h('div', { class: 'welcome-section' });
+    this.recover = h('div', { class: 'welcome-section' });
+    const btn = (label: string, iconName: string, run: () => void, primary = false) => {
+      const b = h('button', { class: `btn${primary ? ' primary' : ''}`, type: 'button' }, icon(iconName), label);
+      b.addEventListener('click', run);
+      return b;
+    };
+    const presets = ['Sprite 32 × 32', 'Sprite 64 × 64', 'Widescreen 320 × 180', 'Full HD 1920 × 1080'].map((label) => {
+      const p = DOC_PRESETS.find((x) => x.label === label)!;
+      const b = h('button', { class: 'btn small preset', type: 'button', dataset: { tip: p.pixel ? 'Transparent pixel-art canvas' : 'White canvas' } }, h('span', { class: 'preset-name' }, label.replace(/ \d+ × \d+$/, '')), h('span', { class: 'dim' }, `${p.w}×${p.h}`));
+      b.addEventListener('click', () => {
+        createFromPreset(p);
+      });
+      return b;
+    });
+    this.el = h(
+      'div',
+      { class: 'welcome' },
+      h(
+        'div',
+        { class: 'welcome-card' },
+        h('div', { class: 'welcome-hero' }, this.logo, h('div', { class: 'wordmark' }, 'Maginetic'), h('div', { class: 'tagline' }, 'Photo editing and pixel art'), h('div', { class: 'welcome-ver' }, `v${__APP_VERSION__}`)),
+        h(
+          'div',
+          { class: 'welcome-actions' },
+          h('h3', {}, 'Start'),
+          h('div', { class: 'welcome-row' }, btn('New…', 'new-file', () => void runCommand('file.new'), true), btn('Open…', 'open', () => void runCommand('file.open'))),
+          h('h3', {}, 'Quick canvas'),
+          h('div', { class: 'preset-grid' }, ...presets),
+          this.recover,
+          this.recent,
+          h('div', { class: 'welcome-hint' }, 'Drop images here to open them. ', h('span', { class: 'kbd' }, 'F1'), ' lists every shortcut.'),
+        ),
+      ),
+    );
+    app.events.on('docs', () => this.update());
+    app.events.on('settings', () => this.drawLogo());
+    this.update();
+  }
+
+  private drawLogo() {
+    const ctx = this.logo.getContext('2d')!;
+    ctx.clearRect(0, 0, 112, 112);
+    const accent = cssVar('--c-accent') || '#ffb23f';
+    const hi = cssVar('--c-icon-hi') || '#ffffff';
+    drawIcon(ctx, 'logo', 0, 0, 7, { a: accent, w: hi, k: '#0b0b0f' });
+  }
+
+  private update() {
+    const show = this.app.docs.length === 0;
+    this.el.classList.toggle('hidden', !show);
+    if (!show) return;
+    this.drawLogo();
+    if (isElectron && settings.recent.length) {
+      this.recent.replaceChildren(
+        h('h3', {}, 'Recent'),
+        h(
+          'div',
+          { class: 'recent-list' },
+          ...settings.recent.slice(0, 6).map((r) => {
+            const it = h('div', { class: 'recent-item', dataset: { tip: r.path } }, icon('image'), h('span', { class: 'recent-name' }, r.name), h('span', { class: 'path' }, dirOf(r.path)));
+            it.addEventListener('click', () => void openPath(r.path));
+            return it;
+          }),
+        ),
+      );
+    } else this.recent.replaceChildren();
+    void pendingRecovery().then((list) => {
+      if (!list.length || this.app.docs.length) {
+        this.recover.replaceChildren();
+        return;
+      }
+      const b = h('button', { class: 'btn recover-btn', type: 'button' }, icon('history'), `Recover unsaved work (${list.length})`);
+      b.addEventListener('click', () => void recoveryDialog());
+      this.recover.replaceChildren(h('h3', {}, 'Recovery'), b);
+    });
+  }
+}
+
+const dirOf = (p: string) => {
+  const name = baseName(p);
+  return p.slice(0, Math.max(0, p.length - name.length - 1));
+};
+
+// ---------- status bar ----------
+
+class StatusBar {
+  el: HTMLDivElement;
+  private zoom: HTMLInputElement;
+  private size: HTMLDivElement;
+  private pos: HTMLDivElement;
+  private sel: HTMLDivElement;
+  private hint: HTMLDivElement;
+
+  constructor(private app: App) {
+    this.zoom = h('input', { class: 'input zoom-input', type: 'text', spellcheck: false, dataset: { tip: 'Zoom level', tipSub: 'Type a value and press Enter' } });
+    this.zoom.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const v = parseFloat(this.zoom.value);
+        if (v > 0 && app.doc) app.view.zoomAt(v / 100);
+        this.zoom.blur();
+      } else if (e.key === 'Escape') this.zoom.blur();
+      e.stopPropagation();
+    });
+    this.zoom.addEventListener('focus', () => this.zoom.select());
+    this.zoom.addEventListener('blur', () => this.update());
+    this.size = h('div', { class: 'seg', dataset: { tip: 'Document size' } });
+    this.pos = h('div', { class: 'seg pos' });
+    this.sel = h('div', { class: 'seg' });
+    this.hint = h('div', { class: 'seg grow' });
+    this.el = h('div', { class: 'statusbar' }, h('div', { class: 'seg' }, this.zoom), this.size, this.pos, this.sel, this.hint);
+    app.events.on('view', () => this.update());
+    app.events.on('doc', () => this.update());
+    app.onDoc('resize', () => this.update());
+    app.onDoc('selection', () => this.updateSel());
+    app.events.on('cursor', (p) => {
+      this.pos.textContent = p ? `X ${Math.floor(p.x)}  Y ${Math.floor(p.y)}` : '';
+      this.pos.classList.toggle('hidden', !p);
+    });
+    app.events.on('status', (t) => (this.hint.textContent = t));
+    app.events.on('tool', () => (this.hint.textContent = app.tool.hint));
+    this.hint.textContent = app.tool?.hint ?? '';
+    this.pos.classList.add('hidden');
+    this.update();
+  }
+
+  private update() {
+    const d = this.app.doc;
+    this.zoom.disabled = !d;
+    if (document.activeElement !== this.zoom) this.zoom.value = d ? fmtZoom(this.app.view.zoom) : '';
+    this.size.textContent = d ? `${d.width} × ${d.height} px` : 'No document';
+    this.updateSel();
+  }
+
+  private updateSel() {
+    const b = this.app.doc?.selection.bounds;
+    this.sel.textContent = b ? `Selection ${b.w} × ${b.h}` : '';
+    this.sel.classList.toggle('hidden', !b);
+  }
+}
+
+// ---------- the shell ----------
+
+export function buildShell(app: App, root: HTMLElement) {
+  const view = new CanvasView(app);
+  app.view = view;
+  const menubar = new MenuBar(app);
+  const options = new OptionsBar(app);
+  const toolbox = new Toolbox(app);
+  const tabs = new Tabs(app);
+  const welcome = new Welcome(app);
+  view.el.appendChild(welcome.el);
+
+  const groups = [
+    new PanelGroup(
+      'top',
+      [
+        { id: 'color', title: 'Color', create: () => new ColorPanel(app) },
+        { id: 'swatches', title: 'Swatches', create: () => new SwatchesPanel(app) },
+      ],
+      { height: 136 },
+    ),
+    new PanelGroup(
+      'mid',
+      [
+        { id: 'navigator', title: 'Navigator', create: () => new NavigatorPanel(app) },
+        { id: 'histogram', title: 'Histogram', create: () => new HistogramPanel(app) },
+      ],
+      { height: 150 },
+    ),
+    new PanelGroup(
+      'bottom',
+      [
+        { id: 'layers', title: 'Layers', create: () => new LayersPanel(app) },
+        { id: 'history', title: 'History', create: () => new HistoryPanel(app) },
+      ],
+      { grow: true },
+    ),
+  ];
+  const dock = h('div', { class: 'dock' }, ...groups.map((g) => g.el));
+  const center = h('div', { class: 'center' }, tabs.el, view.el);
+  const status = new StatusBar(app);
+  const shell = h('div', { class: 'shell' }, menubar.el, options.el, h('div', { class: 'main' }, toolbox.el, center, dock), status.el);
+  root.replaceChildren(shell);
+
+  const setPanelsHidden = (v: boolean) => {
+    shell.classList.toggle('panels-hidden', v);
+    document.documentElement.classList.toggle('panels-hidden', v);
+  };
+  shellHooks.panelsHidden = () => shell.classList.contains('panels-hidden');
+  shellHooks.togglePanels = () => setPanelsHidden(!shellHooks.panelsHidden());
+  shellHooks.showPanel = (id) => {
+    setPanelsHidden(false);
+    groups.find((g) => g.has(id))?.show(id);
+  };
+  shellHooks.resetLayout = () => {
+    setPanelsHidden(false);
+    for (const g of groups) g.reset();
+    saveSettings();
+  };
+
+  view.contextMenu = (e) => openMenu(canvasMenu(), e.clientX + 1, e.clientY + 1);
+  installDrop(app, view);
+  return { view };
+}
+
+// ---------- drag and drop ----------
+
+function installDrop(app: App, view: CanvasView) {
+  const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  let depth = 0;
+  const mark = (on: boolean) => view.el.classList.toggle('drop-target', on);
+  window.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    depth++;
+    mark(true);
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (!hasFiles(e)) return;
+    depth = Math.max(0, depth - 1);
+    if (!depth) mark(false);
+  });
+  window.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = 'copy';
+  });
+  window.addEventListener('drop', async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0;
+    mark(false);
+    const files = [...(e.dataTransfer?.files ?? [])];
+    const doc = app.doc;
+    // dropping onto an open canvas places images as layers; anywhere else opens them
+    const place = !!doc && view.el.contains(e.target as Node);
+    for (const f of files) {
+      const ext = extOf(f.name);
+      try {
+        if (place && doc && ext !== 'mgn' && ext !== 'psd') {
+          const c = await decodeImage(new Uint8Array(await f.arrayBuffer()), f.type);
+          placeImage(doc, f.name, c);
+          continue;
+        }
+        const path = platform.pathForFile(f);
+        if (path) await openPath(path);
+        else await openFile({ name: f.name, path: null, data: new Uint8Array(await f.arrayBuffer()) });
+      } catch (err) {
+        toast(`Could not open "${f.name}": ${(err as Error).message}`, 'error');
+      }
+    }
+  });
+}

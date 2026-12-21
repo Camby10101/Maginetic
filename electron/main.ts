@@ -1,0 +1,323 @@
+// Maginetic: Electron main process.
+// Owns the window, native dialogs, file access, clipboard, file associations
+// and the in-app uninstall flow. The editor itself lives in the renderer.
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  ClipboardItem,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  net,
+  protocol,
+  screen,
+  shell,
+} from 'electron';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const DEV_URL = process.env.VITE_DEV_SERVER_URL;
+const DIST = path.join(__dirname, '..', 'dist');
+const SUPPORTED_EXT = new Set([
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.avif', '.psd', '.mgn',
+]);
+const TITLEBAR_HEIGHT = 30;
+
+// The end-to-end test runs against a throwaway profile.
+if (process.env.MAGINETIC_USER_DATA) app.setPath('userData', path.resolve(process.env.MAGINETIC_USER_DATA));
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+]);
+
+let win: BrowserWindow | null = null;
+let allowClose = false;
+let closeAckTimer: NodeJS.Timeout | null = null;
+let pendingFiles: string[] = filesFromArgv(process.argv);
+// Paths the renderer may write to: ones the user picked in a save dialog or opened.
+const writablePaths = new Set<string>();
+
+function filesFromArgv(argv: string[]): string[] {
+  const out: string[] = [];
+  for (const arg of argv.slice(1)) {
+    if (!arg || arg.startsWith('-')) continue;
+    const ext = path.extname(arg).toLowerCase();
+    if (!SUPPORTED_EXT.has(ext)) continue;
+    const full = path.resolve(arg);
+    try {
+      if (fs.statSync(full).isFile()) out.push(full);
+    } catch {
+      /* not a file */
+    }
+  }
+  return out;
+}
+
+// ---------- window state ----------
+interface WindowState { x?: number; y?: number; width: number; height: number; maximized: boolean }
+const stateFile = () => path.join(app.getPath('userData'), 'window-state.json');
+
+function loadWindowState(): WindowState {
+  const fallback: WindowState = { width: 1440, height: 900, maximized: true };
+  try {
+    const s = JSON.parse(fs.readFileSync(stateFile(), 'utf8')) as WindowState;
+    if (typeof s.width !== 'number' || typeof s.height !== 'number') return fallback;
+    if (s.x !== undefined && s.y !== undefined) {
+      const visible = screen.getAllDisplays().some((d) => {
+        const b = d.workArea;
+        return s.x! < b.x + b.width - 50 && s.x! + s.width > b.x + 50 && s.y! < b.y + b.height - 50 && s.y! + 30 > b.y;
+      });
+      if (!visible) { delete s.x; delete s.y; }
+    }
+    return s;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveWindowState() {
+  if (!win || win.isDestroyed()) return;
+  const maximized = win.isMaximized();
+  const b = maximized ? win.getNormalBounds() : win.getBounds();
+  const s: WindowState = { x: b.x, y: b.y, width: b.width, height: b.height, maximized };
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(stateFile(), JSON.stringify(s));
+  } catch {
+    /* best effort */
+  }
+}
+
+// ---------- install detection ----------
+function uninstallerPath(): string {
+  return path.join(path.dirname(app.getPath('exe')), `Uninstall ${app.getName()}.exe`);
+}
+function isInstalled(): boolean {
+  return app.isPackaged && process.platform === 'win32' && fs.existsSync(uninstallerPath());
+}
+
+// ---------- window ----------
+function createWindow() {
+  const state = loadWindowState();
+  win = new BrowserWindow({
+    x: state.x,
+    y: state.y,
+    width: state.width,
+    height: state.height,
+    minWidth: 960,
+    minHeight: 600,
+    show: false,
+    title: 'Maginetic',
+    backgroundColor: '#16171d',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#30323d', symbolColor: '#d9dbe4', height: TITLEBAR_HEIGHT },
+    icon: app.isPackaged ? undefined : path.join(__dirname, '..', 'build', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: false,
+    },
+  });
+
+  win.once('ready-to-show', () => {
+    if (!win) return;
+    if (state.maximized) win.maximize();
+    win.show();
+  });
+
+  win.on('close', (e) => {
+    if (allowClose) {
+      saveWindowState();
+      return;
+    }
+    e.preventDefault();
+    win?.webContents.send('app:close-request');
+    // If the renderer never answers (crashed or hung), close anyway.
+    if (closeAckTimer) clearTimeout(closeAckTimer);
+    closeAckTimer = setTimeout(() => {
+      allowClose = true;
+      win?.close();
+    }, 4000);
+  });
+  win.on('closed', () => { win = null; });
+
+  win.webContents.on('render-process-gone', () => { allowClose = true; });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https:\/\//.test(url)) void shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e, url) => {
+    const ok = DEV_URL ? url.startsWith(DEV_URL) : url.startsWith('app://');
+    if (!ok) e.preventDefault();
+  });
+  win.webContents.on('before-input-event', (_e, input) => {
+    const devtools = input.type === 'keyDown' && (input.key === 'F12' || (input.control && input.shift && input.alt && input.key.toLowerCase() === 'i'));
+    if (devtools) win?.webContents.toggleDevTools();
+  });
+
+  if (DEV_URL) void win.loadURL(DEV_URL);
+  else void win.loadURL('app://maginetic/index.html');
+}
+
+// ---------- IPC ----------
+type FileFilter = { name: string; extensions: string[] };
+interface OpenedFile { path: string; name: string; data: Uint8Array }
+
+function readForRenderer(p: string): OpenedFile {
+  const full = path.resolve(p);
+  const ext = path.extname(full).toLowerCase();
+  if (!SUPPORTED_EXT.has(ext)) throw new Error(`Unsupported file type: ${ext}`);
+  const data = fs.readFileSync(full);
+  if (ext === '.mgn' || ext === '.psd') writablePaths.add(full.toLowerCase());
+  return { path: full, name: path.basename(full), data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) };
+}
+
+function registerIpc() {
+  ipcMain.handle('dialog:openFiles', async (_e, opts: { multi?: boolean; filters?: FileFilter[]; title?: string }) => {
+    if (!win) return [];
+    const res = await dialog.showOpenDialog(win, {
+      title: opts?.title ?? 'Open',
+      properties: opts?.multi ? ['openFile', 'multiSelections'] : ['openFile'],
+      filters: opts?.filters,
+    });
+    if (res.canceled) return [];
+    const files: OpenedFile[] = [];
+    for (const p of res.filePaths) {
+      try { files.push(readForRenderer(p)); } catch { /* skip unreadable */ }
+    }
+    return files;
+  });
+
+  ipcMain.handle('fs:readFile', async (_e, p: string) => readForRenderer(p));
+
+  ipcMain.handle('dialog:save', async (_e, opts: { defaultPath?: string; filters?: FileFilter[]; title?: string }) => {
+    if (!win) return null;
+    const res = await dialog.showSaveDialog(win, {
+      title: opts?.title ?? 'Save',
+      defaultPath: opts?.defaultPath,
+      filters: opts?.filters,
+    });
+    if (res.canceled || !res.filePath) return null;
+    let file = res.filePath;
+    // A name typed without an extension gets the first filter's one, so the file and its name agree.
+    const ext = opts?.filters?.[0]?.extensions?.[0];
+    if (!path.extname(file) && ext && ext !== '*') file += `.${ext}`;
+    writablePaths.add(path.resolve(file).toLowerCase());
+    return file;
+  });
+
+  ipcMain.handle('fs:writeFile', async (_e, p: string, data: Uint8Array) => {
+    const full = path.resolve(p);
+    if (!writablePaths.has(full.toLowerCase())) throw new Error('Writing to this path was not approved by a save dialog.');
+    const tmp = `${full}.tmp-${process.pid}`;
+    await fs.promises.writeFile(tmp, data);
+    await fs.promises.rename(tmp, full);
+    app.addRecentDocument(full);
+    return true;
+  });
+
+  ipcMain.handle('clipboard:readImage', async () => {
+    for (const it of await clipboard.read()) {
+      const type = it.types.includes('image/png') ? 'image/png' : it.types.find((t) => t.startsWith('image/'));
+      if (!type) continue;
+      const blob = (await it.getType(type)) as Blob;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (type === 'image/png') return bytes;
+      // other image types (BMP from older programs): convert to PNG
+      const img = nativeImage.createFromBuffer(Buffer.from(bytes));
+      if (img.isEmpty()) continue;
+      const png = img.toPNG();
+      return new Uint8Array(png.buffer, png.byteOffset, png.byteLength);
+    }
+    return null;
+  });
+
+  ipcMain.handle('clipboard:writeImage', async (_e, png: Uint8Array) => {
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([Buffer.from(png)], { type: 'image/png' }) })]);
+    return true;
+  });
+
+  ipcMain.handle('app:info', async () => ({
+    version: app.getVersion(),
+    isPackaged: app.isPackaged,
+    installed: isInstalled(),
+    platform: process.platform,
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+  }));
+
+  ipcMain.handle('app:pending-files', async () => {
+    const files = pendingFiles;
+    pendingFiles = [];
+    return files;
+  });
+
+  ipcMain.handle('app:uninstall', async (_e, opts: { removeData?: boolean }) => {
+    if (!isInstalled()) return { ok: false, reason: 'not-installed' };
+    try {
+      // The NSIS uninstaller deletes %APPDATA%\Maginetic itself when given this flag.
+      const args = opts?.removeData ? ['--delete-app-data'] : [];
+      const child = spawn(uninstallerPath(), args, { detached: true, stdio: 'ignore' });
+      child.unref();
+    } catch (err) {
+      return { ok: false, reason: String(err) };
+    }
+    allowClose = true;
+    setTimeout(() => app.quit(), 150);
+    return { ok: true };
+  });
+
+  ipcMain.on('app:close-ack', () => {
+    if (closeAckTimer) { clearTimeout(closeAckTimer); closeAckTimer = null; }
+  });
+  ipcMain.on('app:close-confirmed', () => {
+    if (closeAckTimer) { clearTimeout(closeAckTimer); closeAckTimer = null; }
+    allowClose = true;
+    win?.close();
+  });
+
+  ipcMain.on('win:titlebar', (_e, opts: { color: string; symbolColor: string }) => {
+    try { win?.setTitleBarOverlay({ color: opts.color, symbolColor: opts.symbolColor, height: TITLEBAR_HEIGHT }); } catch { /* not supported */ }
+  });
+  ipcMain.on('win:title', (_e, title: string) => { win?.setTitle(String(title).slice(0, 200)); });
+  ipcMain.on('shell:showItemInFolder', (_e, p: string) => { if (typeof p === 'string') shell.showItemInFolder(path.resolve(p)); });
+  ipcMain.on('shell:openExternal', (_e, url: string) => {
+    if (typeof url === 'string' && /^https:\/\/github\.com\//.test(url)) void shell.openExternal(url);
+  });
+}
+
+// ---------- startup ----------
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', (_e, argv) => {
+    const files = filesFromArgv(argv);
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    if (files.length) win.webContents.send('app:open-files', files);
+  });
+
+  app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+    protocol.handle('app', (req) => {
+      const url = new URL(req.url);
+      let rel = decodeURIComponent(url.pathname);
+      if (rel === '/' || rel === '') rel = '/index.html';
+      const filePath = path.normalize(path.join(DIST, rel));
+      if (!filePath.startsWith(DIST)) return new Response('Forbidden', { status: 403 });
+      return net.fetch(pathToFileURL(filePath).toString());
+    });
+    registerIpc();
+    createWindow();
+  });
+
+  app.on('window-all-closed', () => app.quit());
+}

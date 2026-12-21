@@ -1,0 +1,328 @@
+// Document dialogs: New, Image Size, Canvas Size and Rotate Canvas.
+import { app } from '../../app/app';
+import { newDocument } from '../../app/files';
+import { saveSettings, settings } from '../../app/settings';
+import type { RGB } from '../../core/color';
+import { canvasSize, resizeImage, rotateDocument, type Interp } from '../../core/ops';
+import { Dialog, row } from '../dialog';
+import { h } from '../dom';
+import { toast } from '../feedback';
+import { icon } from '../icons';
+import { checkbox, Dropdown, NumberField, segmented } from '../widgets';
+
+export interface DocPreset {
+  label: string;
+  w: number;
+  h: number;
+  group: string;
+  /** Pixel-art sizes open at a high zoom with the pixel grid. */
+  pixel?: boolean;
+}
+
+export const DOC_PRESETS: DocPreset[] = [
+  { group: 'Pixel art', label: 'Sprite 16 × 16', w: 16, h: 16, pixel: true },
+  { group: 'Pixel art', label: 'Sprite 32 × 32', w: 32, h: 32, pixel: true },
+  { group: 'Pixel art', label: 'Sprite 64 × 64', w: 64, h: 64, pixel: true },
+  { group: 'Pixel art', label: 'Tile sheet 128 × 128', w: 128, h: 128, pixel: true },
+  { group: 'Pixel art', label: 'Handheld 160 × 144', w: 160, h: 144, pixel: true },
+  { group: 'Pixel art', label: 'Retro screen 256 × 240', w: 256, h: 240, pixel: true },
+  { group: 'Pixel art', label: 'Widescreen 320 × 180', w: 320, h: 180, pixel: true },
+  { group: 'Pixel art', label: 'Widescreen 480 × 270', w: 480, h: 270, pixel: true },
+  { group: 'Screen', label: 'HD 1280 × 720', w: 1280, h: 720 },
+  { group: 'Screen', label: 'Full HD 1920 × 1080', w: 1920, h: 1080 },
+  { group: 'Screen', label: 'QHD 2560 × 1440', w: 2560, h: 1440 },
+  { group: 'Screen', label: '4K 3840 × 2160', w: 3840, h: 2160 },
+  { group: 'Photo', label: 'Photo 3000 × 2000', w: 3000, h: 2000 },
+  { group: 'Photo', label: 'Photo 4000 × 3000', w: 4000, h: 3000 },
+  { group: 'Social', label: 'Square post 1080 × 1080', w: 1080, h: 1080 },
+  { group: 'Social', label: 'Story 1080 × 1920', w: 1080, h: 1920 },
+  { group: 'Print', label: 'A4 at 300 ppi', w: 2480, h: 3508 },
+  { group: 'Print', label: 'US Letter at 300 ppi', w: 2550, h: 3300 },
+];
+
+type BgChoice = 'white' | 'black' | 'transparent' | 'background' | 'foreground';
+
+function bgColor(b: BgChoice): RGB | 'transparent' {
+  switch (b) {
+    case 'white':
+      return { r: 255, g: 255, b: 255 };
+    case 'black':
+      return { r: 0, g: 0, b: 0 };
+    case 'background':
+      return app.bg;
+    case 'foreground':
+      return app.fg;
+    default:
+      return 'transparent';
+  }
+}
+
+const MAX_SIDE = 30000;
+const MAX_PIXELS = 200_000_000;
+
+const fmtBytes = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+/** Creates a document from a preset with no questions (welcome screen). */
+export function createFromPreset(p: DocPreset, bg: BgChoice = p.pixel ? 'transparent' : 'white') {
+  const doc = newDocument({ width: p.w, height: p.h, background: bgColor(bg) });
+  if (p.pixel) pixelArtStart();
+  return doc;
+}
+
+/** Small canvases are almost always pixel art: show the grid and swap the soft brush for the pencil. */
+function pixelArtStart() {
+  settings.pixelGrid = true;
+  saveSettings();
+  app.events.emit('settings', undefined);
+  if (app.chosenTool.id === 'brush') app.setTool('pencil');
+}
+
+export async function newDocumentDialog() {
+  const last = settings.lastNew;
+  let w = last.w;
+  let hh = last.h;
+  let bg = (last.bg as BgChoice) || 'white';
+  let ppi = 72;
+  const dlg = new Dialog<boolean>('New Document', { icon: 'new-file', className: 'new-dialog', width: 560 });
+  const name = h('input', { class: 'input wide', type: 'text', value: '', placeholder: 'Untitled', spellcheck: false });
+  const wf = new NumberField({ min: 1, max: MAX_SIDE, value: w, width: 76, onChange: (v) => { w = v; info(); } });
+  const hf = new NumberField({ min: 1, max: MAX_SIDE, value: hh, width: 76, onChange: (v) => { hh = v; info(); } });
+  const swap = h('button', { class: 'icon-btn', type: 'button', dataset: { tip: 'Swap width and height' } }, icon('rotate-cw'));
+  swap.addEventListener('click', () => {
+    [w, hh] = [hh, w];
+    wf.set(w);
+    hf.set(hh);
+    info();
+  });
+  const bgSel = new Dropdown<BgChoice>(
+    [
+      { value: 'white', label: 'White' },
+      { value: 'black', label: 'Black' },
+      { value: 'transparent', label: 'Transparent' },
+      { value: 'background', label: 'Background color' },
+      { value: 'foreground', label: 'Foreground color' },
+    ],
+    bg,
+    (v) => (bg = v),
+    170,
+  );
+  const ppiF = new NumberField({ min: 1, max: 4800, value: ppi, width: 60, onChange: (v) => (ppi = v) });
+  const sizeInfo = h('div', { class: 'form-hint' });
+  const info = () => {
+    const px = w * hh;
+    sizeInfo.textContent = `${w} × ${hh} px · ${(px / 1e6).toFixed(px < 1e6 ? 3 : 1)} MP · about ${fmtBytes(px * 4)} per layer`;
+    sizeInfo.classList.toggle('warn', px > MAX_PIXELS);
+    for (const b of presetList.querySelectorAll<HTMLElement>('.preset-item')) b.classList.toggle('on', Number(b.dataset.w) === w && Number(b.dataset.h) === hh);
+  };
+  const presetList = h('div', { class: 'preset-list' });
+  let group = '';
+  for (const p of DOC_PRESETS) {
+    if (p.group !== group) {
+      group = p.group;
+      presetList.appendChild(h('div', { class: 'preset-group' }, group));
+    }
+    const b = h('div', { class: 'preset-item', dataset: { w: String(p.w), h: String(p.h) } }, h('span', {}, p.label.replace(/ \d+ × \d+$/, '')), h('span', { class: 'dim' }, `${p.w}×${p.h}`));
+    b.addEventListener('click', () => {
+      w = p.w;
+      hh = p.h;
+      wf.set(w);
+      hf.set(hh);
+      if (p.pixel && bg === 'white') {
+        bg = 'transparent';
+        bgSel.set(bg);
+      }
+      info();
+    });
+    b.addEventListener('dblclick', () => dlg.close(true));
+    presetList.appendChild(b);
+  }
+  const form = h(
+    'div',
+    { class: 'new-form' },
+    row('Name', name),
+    row('Width', wf.el, h('span', { class: 'unit' }, 'px'), swap),
+    row('Height', hf.el, h('span', { class: 'unit' }, 'px')),
+    row('Resolution', ppiF.el, h('span', { class: 'unit' }, 'ppi')),
+    row('Background', bgSel.el),
+    sizeInfo,
+  );
+  dlg.add(h('div', { class: 'new-grid' }, presetList, form));
+  dlg.button('Cancel', false);
+  dlg.button('Create', true, { primary: true });
+  dlg.beforeClose = (v) => {
+    if (!v) return true;
+    if (w * hh > MAX_PIXELS) {
+      toast('That is too large. Keep documents under 200 megapixels.', 'error');
+      return false;
+    }
+    return true;
+  };
+  info();
+  setTimeout(() => wf.el.focus());
+  if (!(await dlg.open())) return;
+  settings.lastNew = { w, h: hh, bg, unit: 'px' };
+  saveSettings();
+  const doc = newDocument({ name: name.value.trim() || undefined, width: w, height: hh, background: bgColor(bg), ppi });
+  if (Math.max(w, hh) <= 256) pixelArtStart();
+  return doc;
+}
+
+const INTERPS: { value: Interp; label: string }[] = [
+  { value: 'bicubic', label: 'Bicubic (smooth)' },
+  { value: 'bilinear', label: 'Bilinear' },
+  { value: 'nearest', label: 'Nearest neighbour (hard edges)' },
+];
+
+export async function imageSizeDialog() {
+  const doc = app.doc;
+  if (!doc) return;
+  app.finishTool();
+  const W0 = doc.width;
+  const H0 = doc.height;
+  let w = W0;
+  let hh = H0;
+  let link = true;
+  let interp: Interp = Math.max(W0, H0) <= 512 ? 'nearest' : 'bicubic';
+  const dlg = new Dialog<boolean>('Image Size', { icon: 'image', width: 420 });
+  const pct = h('span', { class: 'form-hint' });
+  const wf = new NumberField({ min: 1, max: MAX_SIDE, value: w, width: 76, onChange: (v) => setW(v) });
+  const hf = new NumberField({ min: 1, max: MAX_SIDE, value: hh, width: 76, onChange: (v) => setH(v) });
+  const show = () => {
+    wf.set(w);
+    hf.set(hh);
+    pct.textContent = `${Math.round((w / W0) * 1000) / 10}% × ${Math.round((hh / H0) * 1000) / 10}% · was ${W0} × ${H0}`;
+  };
+  const setW = (v: number) => {
+    w = Math.round(v);
+    if (link) hh = Math.max(1, Math.round((w * H0) / W0));
+    show();
+  };
+  const setH = (v: number) => {
+    hh = Math.round(v);
+    if (link) w = Math.max(1, Math.round((hh * W0) / H0));
+    show();
+  };
+  const linkBox = checkbox('Keep proportions', link, (v) => (link = v));
+  const interpSel = new Dropdown<Interp>(INTERPS, interp, (v) => (interp = v), 220);
+  const scaleBtns = segmented<number>(
+    [
+      { value: 0.5, label: '50%' },
+      { value: 2, label: '2×' },
+      { value: 3, label: '3×' },
+      { value: 4, label: '4×' },
+      { value: 8, label: '8×' },
+    ],
+    0,
+    (k) => {
+      w = Math.max(1, Math.round(W0 * k));
+      hh = Math.max(1, Math.round(H0 * k));
+      if (k >= 2 && Math.max(W0, H0) <= 1024) {
+        interp = 'nearest';
+        interpSel.set(interp);
+      }
+      show();
+    },
+  );
+  dlg.add(
+    row('Width', wf.el, h('span', { class: 'unit' }, 'px')),
+    row('Height', hf.el, h('span', { class: 'unit' }, 'px')),
+    row('', linkBox.el),
+    row('Quick scale', scaleBtns.el),
+    row('Resample', interpSel.el),
+    h('div', { class: 'form-hint' }, 'Use Nearest neighbour to scale pixel art without blurring.'),
+    pct,
+  );
+  dlg.button('Cancel', false);
+  dlg.button('OK', true, { primary: true });
+  show();
+  if (!(await dlg.open())) return;
+  resizeImage(doc, w, hh, interp);
+}
+
+const ANCHORS: [number, number][] = [
+  [0, 0], [0.5, 0], [1, 0],
+  [0, 0.5], [0.5, 0.5], [1, 0.5],
+  [0, 1], [0.5, 1], [1, 1],
+];
+
+type FillChoice = 'transparent' | 'background' | 'foreground' | 'white' | 'black';
+
+export async function canvasSizeDialog() {
+  const doc = app.doc;
+  if (!doc) return;
+  app.finishTool();
+  let w = doc.width;
+  let hh = doc.height;
+  let relative = false;
+  let anchor = 4;
+  let fill: FillChoice = 'transparent';
+  const dlg = new Dialog<boolean>('Canvas Size', { icon: 'crop', width: 420 });
+  const wf = new NumberField({ min: -MAX_SIDE, max: MAX_SIDE, value: w, width: 76, onChange: (v) => (w = v) });
+  const hf = new NumberField({ min: -MAX_SIDE, max: MAX_SIDE, value: hh, width: 76, onChange: (v) => (hh = v) });
+  const rel = checkbox('Relative', relative, (v) => {
+    relative = v;
+    w = v ? 0 : doc.width;
+    hh = v ? 0 : doc.height;
+    wf.set(w);
+    hf.set(hh);
+  });
+  const grid = h('div', { class: 'anchor-grid' });
+  const cells = ANCHORS.map((_, i) => {
+    const b = h('button', { class: 'anchor', type: 'button', tabIndex: -1 });
+    b.addEventListener('click', () => {
+      anchor = i;
+      cells.forEach((c, k) => c.classList.toggle('on', k === anchor));
+    });
+    grid.appendChild(b);
+    return b;
+  });
+  cells[anchor].classList.add('on');
+  const fillSel = new Dropdown<FillChoice>(
+    [
+      { value: 'transparent', label: 'Transparent' },
+      { value: 'background', label: 'Background color' },
+      { value: 'foreground', label: 'Foreground color' },
+      { value: 'white', label: 'White' },
+      { value: 'black', label: 'Black' },
+    ],
+    fill,
+    (v) => (fill = v),
+    170,
+  );
+  dlg.add(
+    h('div', { class: 'form-hint' }, `Current size: ${doc.width} × ${doc.height} px`),
+    row('Width', wf.el, h('span', { class: 'unit' }, 'px')),
+    row('Height', hf.el, h('span', { class: 'unit' }, 'px')),
+    row('', rel.el),
+    row('Anchor', grid),
+    row('Extension', fillSel.el),
+  );
+  dlg.button('Cancel', false);
+  dlg.button('OK', true, { primary: true });
+  if (!(await dlg.open())) return;
+  const nw = relative ? doc.width + w : w;
+  const nh = relative ? doc.height + hh : hh;
+  if (nw < 1 || nh < 1) {
+    toast('The canvas must be at least 1 pixel wide and tall.', 'error');
+    return;
+  }
+  const [ax, ay] = ANCHORS[anchor];
+  const c: RGB | null = fill === 'transparent' ? null : (bgColor(fill as BgChoice) as RGB);
+  canvasSize(doc, nw, nh, ax, ay, c);
+}
+
+export async function rotateDialog() {
+  const doc = app.doc;
+  if (!doc) return;
+  app.finishTool();
+  let angle = 15;
+  let cw = true;
+  const dlg = new Dialog<boolean>('Rotate Canvas', { icon: 'rotate-cw', width: 340 });
+  const f = new NumberField({ min: -359.99, max: 359.99, step: 0.01, value: angle, width: 76, onChange: (v) => (angle = v) });
+  const dir = segmented<boolean>([{ value: true, label: 'Clockwise' }, { value: false, label: 'Counter clockwise' }], cw, (v) => (cw = v));
+  dlg.add(row('Angle', f.el, h('span', { class: 'unit' }, '°')), row('Direction', dir.el));
+  dlg.button('Cancel', false);
+  dlg.button('OK', true, { primary: true });
+  if (!(await dlg.open())) return;
+  rotateDocument(doc, cw ? angle : -angle);
+}

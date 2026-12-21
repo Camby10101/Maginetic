@@ -1,0 +1,940 @@
+// Painting: the dab-based stroke engine and the tools built on it
+// (brush, pixel pencil, eraser, clone stamp, healing brush, spot healing).
+import type { App } from '../app/app';
+import { settings, toolOptions, type Symmetry } from '../app/settings';
+import { cloneCanvas, createCanvas, scratchCanvas, type CanvasPair } from '../core/canvas';
+import { hsvToRgb, luma, rgbToHsv, toHex, type RGB } from '../core/color';
+import { applyStroke } from '../core/compositor';
+import type { Doc, StrokeLive } from '../core/doc';
+import { clamp, inflate, intersect, snapOut, union, type Rect } from '../core/geom';
+import { bestPatchOffset, seamlessClone } from '../core/heal';
+import { isRaster, maskOrigin, type Layer, type RasterLayer } from '../core/layer';
+import { toast } from '../ui/feedback';
+import type { CanvasView } from '../view/view';
+import { Tool, type OptSpec, type ToolPointer } from './tool';
+
+// ---------- dabs ----------
+
+const dabCache = new Map<string, HTMLCanvasElement>();
+
+/** A round brush tip of the given diameter and hardness, filled with `color`. */
+export function getDab(diameter: number, hardness: number, color: string): HTMLCanvasElement {
+  const d = Math.max(0.5, diameter);
+  const hd = Math.round(clamp(hardness, 0, 1) * 100) / 100;
+  const key = `${d.toFixed(2)}|${hd}|${color}`;
+  const hit = dabCache.get(key);
+  if (hit) return hit;
+  if (dabCache.size > 48) dabCache.clear();
+  const size = Math.ceil(d) + 2;
+  const { canvas, ctx } = createCanvas(size, size);
+  const c = size / 2;
+  const r = d / 2;
+  const m = /^#(..)(..)(..)$/.exec(color)!;
+  const [cr, cg, cb] = [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+  if (hd >= 0.99) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(c, c, r, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    const g = ctx.createRadialGradient(c, c, 0, c, c, r);
+    g.addColorStop(0, `rgba(${cr},${cg},${cb},1)`);
+    const steps = 12;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const a = 0.5 + 0.5 * Math.cos(Math.PI * t);
+      g.addColorStop(hd + (1 - hd) * t, `rgba(${cr},${cg},${cb},${a.toFixed(4)})`);
+    }
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  dabCache.set(key, canvas);
+  return canvas;
+}
+
+/** Rounds sizes into buckets so pressure strokes reuse a handful of dab images. */
+export const bucket = (s: number) => (s <= 6 ? Math.max(0.5, Math.round(s * 4) / 4) : Math.pow(1.04, Math.round(Math.log(s) / Math.log(1.04))));
+
+/** Draws a dab into ctx; returns the touched rect. */
+function drawDab(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, hardness: number, color: string, alpha: number): Rect {
+  const b = bucket(size);
+  const dab = getDab(b, hardness, color);
+  const k = size / b;
+  const w = dab.width * k;
+  const h = dab.height * k;
+  const dx = x - w / 2;
+  const dy = y - h / 2;
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.drawImage(dab, dx, dy, w, h);
+  ctx.globalAlpha = 1;
+  return { x: Math.floor(dx) - 1, y: Math.floor(dy) - 1, w: Math.ceil(w) + 3, h: Math.ceil(h) + 3 };
+}
+
+/** Mirrored copies of a point for symmetry painting. */
+export function mirrorPoints(x: number, y: number, sym: Symmetry, W: number, H: number): [number, number][] {
+  const pts: [number, number][] = [[x, y]];
+  if (sym === 'vertical' || sym === 'both') pts.push([W - x, y]);
+  if (sym === 'horizontal' || sym === 'both') pts.push([x, H - y]);
+  if (sym === 'both') pts.push([W - x, H - y]);
+  return pts;
+}
+
+// ---------- stroke engine ----------
+
+export interface Dab {
+  x: number;
+  y: number;
+  size: number;
+  alpha: number;
+  pressure: number;
+}
+
+interface EngineOpts {
+  /** Dab spacing as a fraction of the brush size. */
+  spacing: number;
+  /** 0..1: how much the stroke lags behind the pointer to smooth it. */
+  smoothing: number;
+  size: (pressure: number) => number;
+  alpha: (pressure: number) => number;
+  stamp: (d: Dab) => Rect | null;
+  symmetry: Symmetry;
+  docW: number;
+  docH: number;
+}
+
+/** Turns pointer samples into evenly spaced dabs. */
+export class StrokeEngine {
+  bounds: Rect | null = null;
+  private last: { x: number; y: number; p: number } | null = null;
+  private carry = 0;
+  private sm: { x: number; y: number; p: number } | null = null;
+
+  constructor(private o: EngineOpts) {}
+
+  private stampAll(x: number, y: number, p: number): Rect | null {
+    const size = this.o.size(p);
+    const alpha = this.o.alpha(p);
+    let r: Rect | null = null;
+    for (const [px, py] of mirrorPoints(x, y, this.o.symmetry, this.o.docW, this.o.docH)) r = union(r, this.o.stamp({ x: px, y: py, size, alpha, pressure: p }));
+    this.bounds = union(this.bounds, r);
+    return r;
+  }
+
+  begin(x: number, y: number, p: number, from?: { x: number; y: number }): Rect | null {
+    this.carry = 0;
+    if (from) {
+      this.last = { x: from.x, y: from.y, p };
+      this.sm = { x, y, p };
+      const r = this.stampAll(from.x, from.y, p);
+      return union(r, this.segment(x, y, p));
+    }
+    this.last = { x, y, p };
+    this.sm = { x, y, p };
+    return this.stampAll(x, y, p);
+  }
+
+  add(x: number, y: number, p: number): Rect | null {
+    if (!this.sm) return null;
+    const k = 1 - this.o.smoothing * 0.88;
+    this.sm.x += (x - this.sm.x) * k;
+    this.sm.y += (y - this.sm.y) * k;
+    this.sm.p += (p - this.sm.p) * k;
+    return this.segment(this.sm.x, this.sm.y, this.sm.p);
+  }
+
+  /** Finishes the stroke at the real pointer position (smoothing catches up). */
+  end(x: number, y: number, p: number): Rect | null {
+    if (!this.sm || this.o.smoothing <= 0) return null;
+    return this.segment(x, y, p);
+  }
+
+  private segment(x: number, y: number, p: number): Rect | null {
+    const a = this.last;
+    if (!a) return null;
+    const dx = x - a.x;
+    const dy = y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) return null;
+    let r: Rect | null = null;
+    let t = 0;
+    let since = this.carry;
+    for (let guard = 0; guard < 200000; guard++) {
+      const pAt = a.p + (p - a.p) * (t / len);
+      const step = Math.max(0.35, this.o.spacing * this.o.size(pAt));
+      const need = step - since;
+      if (t + need > len) {
+        this.carry = since + (len - t);
+        break;
+      }
+      t += need;
+      since = 0;
+      const f = t / len;
+      r = union(r, this.stampAll(a.x + dx * f, a.y + dy * f, a.p + (p - a.p) * f));
+    }
+    this.last = { x, y, p };
+    return r;
+  }
+}
+
+// ---------- buffer-based painting ----------
+
+/** The shared doc-sized stroke buffer, cleared for each stroke. */
+function strokeBuffer(doc: Doc): CanvasPair {
+  const c = scratchCanvas('stroke-buffer', doc.width, doc.height);
+  c.ctx.clearRect(0, 0, c.canvas.width, c.canvas.height);
+  return c;
+}
+
+/** Base for tools that paint into a stroke buffer which is composited live and committed on release. */
+export abstract class BufferTool extends Tool {
+  paints = true;
+  brushCursor = true;
+  protected live: StrokeLive | null = null;
+  protected buf: CanvasPair | null = null;
+  protected tgt: { layer: Layer; which: 'layer' | 'mask' } | null = null;
+  protected bounds: Rect | null = null;
+  protected lastEnd: { x: number; y: number } | null = null;
+
+  protected begin(mode: StrokeLive['mode'], opacity: number, maskValue = 1, needPixels = false): boolean {
+    const doc = this.doc;
+    if (!doc) return false;
+    const t = this.app.paintTarget({ needPixels });
+    if (!t) return false;
+    this.tgt = t;
+    this.buf = strokeBuffer(doc);
+    this.bounds = null;
+    const layer = t.layer;
+    let m = mode;
+    if (t.which === 'mask') m = 'mask';
+    else if (m === 'paint' && isRaster(layer) && layer.alphaLocked) m = 'paint-atop';
+    else if (m === 'erase' && isRaster(layer) && layer.alphaLocked) {
+      toast('Transparency is locked on this layer.');
+      return false;
+    }
+    this.live = { kind: 'stroke', layer, target: t.which, buffer: this.buf.canvas, mode: m, opacity, maskValue, clip: doc.selection.active };
+    doc.live = this.live;
+    return true;
+  }
+
+  protected touched(r: Rect | null) {
+    if (!r || !this.doc) return;
+    this.bounds = union(this.bounds, r);
+    this.doc.markPixels(r);
+  }
+
+  /** Writes the stroke into the layer as one undoable step. */
+  protected commit_(label: string, icon: string) {
+    const doc = this.doc;
+    const live = this.live;
+    const tgt = this.tgt;
+    this.live = null;
+    if (!doc || !live || !tgt) return;
+    doc.live = null;
+    const b = this.bounds ? intersect(snapOut(this.bounds), doc.rect) : null;
+    if (!b) {
+      doc.markPixels(null);
+      return;
+    }
+    const tx = doc.beginPixels(tgt.layer, tgt.which, b, label, icon);
+    if (tx) {
+      const layer = tgt.layer;
+      const ctx = tgt.which === 'mask' ? layer.mask!.ctx : (layer as RasterLayer).ctx;
+      const o = tgt.which === 'mask' ? maskOrigin(layer) : { x: (layer as RasterLayer).x, y: (layer as RasterLayer).y };
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, -o.x, -o.y);
+      applyStroke(ctx, live, tx.rect, doc.selection);
+      ctx.restore();
+      tx.commit();
+    } else {
+      doc.markPixels(b);
+    }
+  }
+
+  protected abort() {
+    const doc = this.doc;
+    if (doc && this.live) {
+      doc.live = null;
+      doc.markPixels(this.bounds);
+    }
+    this.live = null;
+  }
+
+  deactivate() {
+    if (this.live) this.abort();
+  }
+
+  keyDown(e: KeyboardEvent): boolean {
+    if (e.key === 'Escape' && this.live) {
+      this.abort();
+      this.pressed = false;
+      return true;
+    }
+    return false;
+  }
+}
+
+/** Size, opacity and pressure controls shared by soft brushes. */
+const sizeOpt = (max = 2500): OptSpec => ({ type: 'number', key: 'size', label: 'Size', min: 1, max, log: true, unit: 'px', tip: 'Brush size ( [ and ] )' });
+const pctOpt = (key: string, label: string, tip?: string): OptSpec => ({ type: 'number', key, label, min: 1, max: 100, unit: '%', tip });
+
+export class BrushTool extends BufferTool {
+  readonly id: string = 'brush';
+  readonly name: string = 'Brush';
+  readonly icon: string = 'brush';
+  readonly group: string = 'brush';
+  hint = 'Drag to paint. Shift-click draws a straight line. Alt picks a colour. [ ] change size.';
+  altPicks = true;
+  opts = toolOptions('brush', { size: 24, hardness: 80, opacity: 100, flow: 100, spacing: 12, smoothing: 15, pressureSize: true, pressureOpacity: false });
+  private engine: StrokeEngine | null = null;
+
+  options(): OptSpec[] {
+    return [
+      sizeOpt(),
+      { type: 'number', key: 'hardness', label: 'Hardness', min: 0, max: 100, unit: '%' },
+      { type: 'sep' },
+      pctOpt('opacity', 'Opacity', 'Maximum stroke opacity (keys 1–0)'),
+      pctOpt('flow', 'Flow', 'How fast paint builds up'),
+      { type: 'number', key: 'smoothing', label: 'Smooth', min: 0, max: 100, unit: '%', tip: 'Stroke smoothing' },
+      { type: 'number', key: 'spacing', label: 'Spacing', min: 1, max: 200, unit: '%' },
+      { type: 'sep' },
+      { type: 'toggle', key: 'pressureSize', icon: 'pressure', tip: 'Pen pressure controls size' },
+      { type: 'toggle', key: 'pressureOpacity', icon: 'alpha', tip: 'Pen pressure controls opacity' },
+    ];
+  }
+
+  brushSize() {
+    return this.opts.size;
+  }
+
+  protected strokeMode(): StrokeLive['mode'] {
+    return 'paint';
+  }
+
+  protected strokeColor(): RGB {
+    return this.app.fg;
+  }
+
+  protected label() {
+    return 'Brush';
+  }
+
+  down(p: ToolPointer) {
+    const doc = this.doc;
+    if (!doc) return;
+    const color = this.strokeColor();
+    if (!this.begin(this.strokeMode(), this.opts.opacity / 100, luma(color) / 255)) return;
+    const dabColor = this.tgt!.which === 'mask' ? '#000000' : toHex(color);
+    const hard = this.opts.hardness / 100;
+    const o = this.opts;
+    this.engine = new StrokeEngine({
+      spacing: o.spacing / 100,
+      smoothing: o.smoothing / 100,
+      size: (pr) => o.size * (o.pressureSize ? Math.max(0.04, pr) : 1),
+      alpha: (pr) => (o.flow / 100) * (o.pressureOpacity ? pr : 1),
+      stamp: (d) => drawDab(this.buf!.ctx, d.x, d.y, d.size, hard, dabColor, d.alpha),
+      symmetry: settings.symmetry,
+      docW: doc.width,
+      docH: doc.height,
+    });
+    const from = p.shift && this.lastEnd ? this.lastEnd : undefined;
+    this.touched(this.engine.begin(p.x, p.y, p.pressure, from));
+    this.lastEnd = { x: p.x, y: p.y };
+  }
+
+  move(p: ToolPointer) {
+    if (!this.engine || !this.live) return;
+    this.touched(this.engine.add(p.x, p.y, p.pressure));
+    this.lastEnd = { x: p.x, y: p.y };
+  }
+
+  up(p: ToolPointer) {
+    if (!this.engine || !this.live) return;
+    this.touched(this.engine.end(p.x, p.y, p.pressure));
+    this.engine = null;
+    this.commit_(this.label(), this.icon);
+  }
+}
+
+// ---------- pixel pencil ----------
+
+function circleOffsets(n: number): [number, number][] {
+  const out: [number, number][] = [];
+  const c = (n - 1) / 2;
+  const r2 = (n / 2) * (n / 2) + (n <= 3 ? 0.6 : 0.2);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if ((x - c) ** 2 + (y - c) ** 2 <= r2) out.push([x, y]);
+  return out;
+}
+
+/** Shades a colour lighter or darker with the classic pixel-art hue shift. */
+export function shadeColor(c: RGB, dir: 1 | -1): RGB {
+  const hsv = rgbToHsv(c);
+  const towards = dir > 0 ? 60 : 240;
+  let dh = ((towards - hsv.h + 540) % 360) - 180;
+  dh = clamp(dh, -8, 8);
+  return hsvToRgb({
+    h: (hsv.h + (hsv.s > 0.05 ? dh : 0) + 360) % 360,
+    s: clamp(hsv.s + (dir > 0 ? -0.04 : 0.06), 0, 1),
+    v: clamp(hsv.v + dir * 0.09, 0, 1),
+  });
+}
+
+/** Plots single pixels with optional pixel-perfect corners, dithering and shading inks. */
+class PixelPlotter {
+  private pts: { x: number; y: number }[] = [];
+  private counts = new Map<number, number>();
+  private shaded = new Set<number>();
+  last: { x: number; y: number } | null = null;
+  private offsets: [number, number][] | null;
+
+  constructor(
+    private ctx: CanvasRenderingContext2D,
+    private o: { size: number; shape: string; pixelPerfect: boolean; ink: string },
+    private color: string,
+    private doc: Doc,
+    private touched: (r: Rect) => void,
+    private shadeSrc: { data: ImageData; x: number; y: number } | null,
+  ) {
+    this.offsets = o.shape === 'round' && o.size > 2 ? circleOffsets(o.size) : null;
+  }
+
+  private footprint(x: number, y: number): Rect {
+    const n = this.o.size;
+    const off = Math.floor((n - 1) / 2);
+    return { x: x - off, y: y - off, w: n, h: n };
+  }
+
+  private plotOne(x: number, y: number) {
+    const f = this.footprint(x, y);
+    const ink = this.o.ink;
+    const ctx = this.ctx;
+    if (ink === 'normal' && !this.offsets) {
+      ctx.fillStyle = this.color;
+      ctx.fillRect(f.x, f.y, f.w, f.h);
+    } else {
+      const cells: [number, number][] = this.offsets ?? [];
+      if (!this.offsets) for (let yy = 0; yy < f.h; yy++) for (let xx = 0; xx < f.w; xx++) cells.push([xx, yy]);
+      for (const [cx, cy] of cells) {
+        const px = f.x + cx;
+        const py = f.y + cy;
+        if (ink === 'dither' && ((px + py) & 1)) continue;
+        if (ink === 'lighten' || ink === 'darken') {
+          const s = this.shadeSrc;
+          if (!s) continue;
+          const key = py * 65536 + px;
+          if (this.shaded.has(key)) continue;
+          const lx = px - s.x;
+          const ly = py - s.y;
+          if (lx < 0 || ly < 0 || lx >= s.data.width || ly >= s.data.height) continue;
+          const i = (ly * s.data.width + lx) * 4;
+          if (s.data.data[i + 3] === 0) continue;
+          this.shaded.add(key);
+          const c = shadeColor({ r: s.data.data[i], g: s.data.data[i + 1], b: s.data.data[i + 2] }, ink === 'lighten' ? 1 : -1);
+          ctx.fillStyle = toHex(c);
+        } else {
+          ctx.fillStyle = this.color;
+        }
+        ctx.fillRect(px, py, 1, 1);
+      }
+    }
+    this.touched(f);
+  }
+
+  private plot(x: number, y: number) {
+    for (const [px, py] of mirrorPoints(x + 0.5, y + 0.5, settings.symmetry, this.doc.width, this.doc.height)) {
+      const ix = Math.floor(px);
+      const iy = Math.floor(py);
+      this.plotOne(ix, iy);
+    }
+  }
+
+  private unplot(x: number, y: number) {
+    for (const [px, py] of mirrorPoints(x + 0.5, y + 0.5, settings.symmetry, this.doc.width, this.doc.height)) {
+      this.ctx.clearRect(Math.floor(px), Math.floor(py), 1, 1);
+      this.touched({ x: Math.floor(px), y: Math.floor(py), w: 1, h: 1 });
+    }
+  }
+
+  point(x: number, y: number) {
+    const key = y * 65536 + x;
+    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    this.pts.push({ x, y });
+    this.plot(x, y);
+    if (this.o.pixelPerfect && this.o.size === 1 && this.o.ink !== 'lighten' && this.o.ink !== 'darken' && this.pts.length >= 3) {
+      const n = this.pts.length;
+      const a = this.pts[n - 3];
+      const b = this.pts[n - 2];
+      const c = this.pts[n - 1];
+      const corner = (a.x === b.x || a.y === b.y) && (c.x === b.x || c.y === b.y) && a.x !== c.x && a.y !== c.y;
+      const bk = b.y * 65536 + b.x;
+      if (corner && this.counts.get(bk) === 1) {
+        this.unplot(b.x, b.y);
+        this.counts.delete(bk);
+        this.pts.splice(n - 2, 1);
+      }
+    }
+    this.last = { x, y };
+  }
+
+  /** Bresenham line from the last point to (x1, y1). */
+  lineTo(x1: number, y1: number) {
+    if (!this.last) {
+      this.point(x1, y1);
+      return;
+    }
+    let { x: x0, y: y0 } = this.last;
+    if (x0 === x1 && y0 === y1) return;
+    const dx = Math.abs(x1 - x0);
+    const dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    for (let guard = 0; guard < 100000; guard++) {
+      const e2 = 2 * err;
+      if (e2 >= dy) {
+        err += dy;
+        x0 += sx;
+      }
+      if (e2 <= dx) {
+        err += dx;
+        y0 += sy;
+      }
+      this.point(x0, y0);
+      if (x0 === x1 && y0 === y1) break;
+    }
+  }
+}
+
+export class PencilTool extends BufferTool {
+  readonly id = 'pencil';
+  readonly name = 'Pencil';
+  readonly icon = 'pencil';
+  readonly group = 'brush';
+  hint = 'Hard-edged pixel painting. Shift-click draws a line. Pixel-perfect removes doubled corners.';
+  altPicks = true;
+  opts = toolOptions('pencil', { size: 1, shape: 'square', opacity: 100, pixelPerfect: true, ink: 'normal' });
+  private plotter: PixelPlotter | null = null;
+
+  options(): OptSpec[] {
+    return [
+      { type: 'number', key: 'size', label: 'Size', min: 1, max: 128, unit: 'px', tip: 'Pencil size ( [ and ] )' },
+      { type: 'seg', key: 'shape', options: [{ value: 'square', label: 'Square', tip: 'Square tip' }, { value: 'round', label: 'Round', tip: 'Round tip' }] },
+      { type: 'sep' },
+      pctOpt('opacity', 'Opacity'),
+      { type: 'select', key: 'ink', label: 'Ink', options: [
+        { value: 'normal', label: 'Normal' },
+        { value: 'dither', label: 'Dither (checker)' },
+        { value: 'lighten', label: 'Shade lighter' },
+        { value: 'darken', label: 'Shade darker' },
+      ], width: 130 },
+      { type: 'check', key: 'pixelPerfect', label: 'Pixel-perfect', tip: 'Removes L-shaped corners from 1px lines' },
+    ];
+  }
+
+  brushSize() {
+    return this.opts.size;
+  }
+
+  brushSquare() {
+    return true;
+  }
+
+  protected colorFor(): RGB {
+    return this.app.fg;
+  }
+
+  protected mode(): StrokeLive['mode'] {
+    return 'paint';
+  }
+
+  protected label() {
+    return 'Pencil';
+  }
+
+  down(p: ToolPointer) {
+    const doc = this.doc;
+    if (!doc) return;
+    const color = this.colorFor();
+    if (!this.begin(this.mode(), this.opts.opacity / 100, luma(color) / 255)) return;
+    let shade: { data: ImageData; x: number; y: number } | null = null;
+    const layer = this.tgt!.layer;
+    if ((this.opts.ink === 'lighten' || this.opts.ink === 'darken') && this.tgt!.which === 'layer' && isRaster(layer)) {
+      shade = { data: layer.ctx.getImageData(0, 0, layer.canvas.width, layer.canvas.height), x: layer.x, y: layer.y };
+    }
+    const hex = this.tgt!.which === 'mask' ? '#000000' : toHex(color);
+    this.plotter = new PixelPlotter(this.buf!.ctx, { size: this.opts.size, shape: this.opts.shape, pixelPerfect: this.opts.pixelPerfect, ink: this.mode() === 'erase' ? 'normal' : this.opts.ink }, hex, doc, (r) => this.touched(r), shade);
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    if (p.shift && this.lastEnd) {
+      this.plotter.point(this.lastEnd.x, this.lastEnd.y);
+      this.plotter.lineTo(x, y);
+    } else this.plotter.point(x, y);
+  }
+
+  move(p: ToolPointer) {
+    if (!this.plotter || !this.live) return;
+    this.plotter.lineTo(Math.floor(p.x), Math.floor(p.y));
+  }
+
+  up() {
+    if (!this.plotter || !this.live) return;
+    this.lastEnd = this.plotter.last;
+    this.plotter = null;
+    this.commit_(this.label(), this.icon);
+  }
+}
+
+// ---------- eraser ----------
+
+export class EraserTool extends BrushTool {
+  readonly id = 'eraser';
+  readonly name = 'Eraser';
+  readonly icon = 'eraser';
+  readonly group = 'eraser';
+  hint = 'Drag to erase to transparency. On a mask it paints the background colour.';
+  altPicks = false;
+  opts = toolOptions('eraser', { size: 40, hardness: 70, opacity: 100, flow: 100, spacing: 12, smoothing: 10, pressureSize: true, pressureOpacity: false, mode: 'brush' });
+  private pencil: PencilTool;
+
+  constructor(app: App) {
+    super(app);
+    this.pencil = new PencilTool(app);
+  }
+
+  options(): OptSpec[] {
+    const base = super.options().filter((o) => !('key' in o) || o.key !== 'spacing');
+    return [
+      { type: 'seg', key: 'mode', options: [{ value: 'brush', label: 'Brush', tip: 'Soft eraser' }, { value: 'pencil', label: 'Pixel', tip: 'Hard pixel eraser' }] },
+      { type: 'sep' },
+      ...(this.opts.mode === 'pencil' ? base.filter((o) => !('key' in o) || ['size', 'opacity'].includes(o.key)) : base),
+    ];
+  }
+
+  brushSquare() {
+    return this.opts.mode === 'pencil';
+  }
+
+  protected strokeMode(): StrokeLive['mode'] {
+    return 'erase';
+  }
+
+  protected strokeColor(): RGB {
+    return this.app.bg;
+  }
+
+  protected label() {
+    return 'Eraser';
+  }
+
+  down(p: ToolPointer) {
+    if (this.opts.mode === 'pencil') {
+      const pt = this.pencil as unknown as { opts: Record<string, unknown>; mode: () => string; colorFor: () => RGB; label: () => string };
+      pt.opts = { size: Math.min(128, Math.round(this.opts.size)), shape: 'square', opacity: this.opts.opacity, pixelPerfect: false, ink: 'normal' };
+      pt.mode = () => 'erase';
+      pt.colorFor = () => this.app.bg;
+      pt.label = () => 'Eraser';
+      this.pencil.pressed = true;
+      this.pencil.down(p);
+      return;
+    }
+    super.down(p);
+  }
+
+  move(p: ToolPointer) {
+    if (this.opts.mode === 'pencil') this.pencil.move(p);
+    else super.move(p);
+  }
+
+  up(p: ToolPointer) {
+    if (this.opts.mode === 'pencil') {
+      this.pencil.pressed = false;
+      this.pencil.up();
+    } else super.up(p);
+  }
+
+  optionChanged(key: string) {
+    if (key === 'mode') this.app.events.emit('tool', undefined);
+  }
+}
+
+// ---------- clone stamp & healing ----------
+
+export class CloneTool extends BufferTool {
+  readonly id: string = 'clone';
+  readonly name: string = 'Clone Stamp';
+  readonly icon: string = 'clone';
+  readonly group: string = 'clone';
+  hint = 'Alt-click to set the source, then paint to copy pixels from it.';
+  opts = toolOptions('clone', { size: 60, hardness: 60, opacity: 100, flow: 100, aligned: true, sample: 'layer' });
+  protected source: { x: number; y: number; docId: string } | null = null;
+  protected offset: { x: number; y: number } | null = null;
+  protected src: { canvas: HTMLCanvasElement; x: number; y: number } | null = null;
+  protected engine: StrokeEngine | null = null;
+
+  options(): OptSpec[] {
+    return [
+      sizeOpt(1500),
+      { type: 'number', key: 'hardness', label: 'Hardness', min: 0, max: 100, unit: '%' },
+      { type: 'sep' },
+      pctOpt('opacity', 'Opacity'),
+      pctOpt('flow', 'Flow'),
+      { type: 'check', key: 'aligned', label: 'Aligned', tip: 'Keep the same offset between strokes' },
+      { type: 'select', key: 'sample', label: 'Sample', options: [{ value: 'layer', label: 'Current layer' }, { value: 'all', label: 'All layers' }], width: 120 },
+    ];
+  }
+
+  brushSize() {
+    return this.opts.size;
+  }
+
+  protected strokeLabel() {
+    return 'Clone Stamp';
+  }
+
+  /** Snapshot of what is cloned from, taken at stroke start. */
+  protected snapshotSource(doc: Doc, layer: Layer, which: 'layer' | 'mask') {
+    if (this.opts.sample === 'all' && which === 'layer') {
+      doc.compositor.render();
+      return { canvas: cloneCanvas(doc.compositor.canvas).canvas, x: 0, y: 0 };
+    }
+    if (which === 'mask') {
+      const o = maskOrigin(layer);
+      return { canvas: cloneCanvas(layer.mask!.canvas).canvas, x: o.x, y: o.y };
+    }
+    const r = layer as RasterLayer;
+    return { canvas: cloneCanvas(r.canvas).canvas, x: r.x, y: r.y };
+  }
+
+  down(p: ToolPointer) {
+    const doc = this.doc;
+    if (!doc) return;
+    if (p.alt) {
+      this.source = { x: Math.round(p.x), y: Math.round(p.y), docId: doc.id };
+      this.offset = null;
+      this.app.status(`Clone source set at ${Math.round(p.x)}, ${Math.round(p.y)}.`);
+      this.pressed = false;
+      return;
+    }
+    if (!this.source || this.source.docId !== doc.id) {
+      toast('Alt-click to choose where to clone from.');
+      this.pressed = false;
+      return;
+    }
+    if (!this.begin('paint', this.opts.opacity / 100, 1)) return;
+    if (!this.opts.aligned || !this.offset) this.offset = { x: Math.round(this.source.x - p.x), y: Math.round(this.source.y - p.y) };
+    this.src = this.snapshotSource(doc, this.tgt!.layer, this.tgt!.which);
+    const hard = this.opts.hardness / 100;
+    const o = this.opts;
+    this.engine = new StrokeEngine({
+      spacing: 0.1,
+      smoothing: 0,
+      size: () => o.size,
+      alpha: () => o.flow / 100,
+      stamp: (d) => this.cloneDab(d, hard),
+      symmetry: 'off',
+      docW: doc.width,
+      docH: doc.height,
+    });
+    this.touched(this.engine.begin(p.x, p.y, 1));
+  }
+
+  protected cloneDab(d: Dab, hard: number): Rect {
+    const b = bucket(d.size);
+    const dab = getDab(b, hard, '#000000');
+    const k = d.size / b;
+    const w = dab.width * k;
+    const h = dab.height * k;
+    const x = d.x - w / 2;
+    const y = d.y - h / 2;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const iw = Math.ceil(x + w) - ix;
+    const ih = Math.ceil(y + h) - iy;
+    const t = scratchCanvas('clone-dab', iw, ih);
+    t.ctx.clearRect(0, 0, iw, ih);
+    const off = this.offset!;
+    const s = this.src!;
+    t.ctx.drawImage(s.canvas, ix + off.x - s.x, iy + off.y - s.y, iw, ih, 0, 0, iw, ih);
+    t.ctx.globalCompositeOperation = 'destination-in';
+    t.ctx.drawImage(dab, x - ix, y - iy, w, h);
+    t.ctx.globalCompositeOperation = 'source-over';
+    const bctx = this.buf!.ctx;
+    bctx.globalAlpha = d.alpha;
+    bctx.drawImage(t.canvas, 0, 0, iw, ih, ix, iy, iw, ih);
+    bctx.globalAlpha = 1;
+    return { x: ix, y: iy, w: iw, h: ih };
+  }
+
+  move(p: ToolPointer) {
+    if (!this.engine || !this.live) return;
+    this.touched(this.engine.add(p.x, p.y, 1));
+  }
+
+  up() {
+    if (!this.engine || !this.live) return;
+    this.engine = null;
+    this.beforeCommit();
+    this.src = null;
+    this.commit_(this.strokeLabel(), this.icon);
+  }
+
+  protected beforeCommit() {}
+
+  overlay(ctx: CanvasRenderingContext2D, view: CanvasView) {
+    const doc = this.doc;
+    if (!doc || !this.source || this.source.docId !== doc.id) return;
+    let sx: number;
+    let sy: number;
+    const ptr = view.pointer;
+    if (this.offset && (this.pressed || this.opts.aligned)) {
+      sx = ptr.x + this.offset.x;
+      sy = ptr.y + this.offset.y;
+    } else {
+      sx = this.source.x;
+      sy = this.source.y;
+    }
+    const s = view.toScreen(sx, sy);
+    const x = Math.round(s.x) + 0.5;
+    const y = Math.round(s.y) + 0.5;
+    ctx.save();
+    ctx.lineWidth = 1;
+    for (const [col, d] of [['rgba(0,0,0,0.8)', 1], ['rgba(255,255,255,0.95)', 0]] as const) {
+      ctx.strokeStyle = col;
+      ctx.beginPath();
+      ctx.moveTo(x - 7 + d, y + d);
+      ctx.lineTo(x + 7 + d, y + d);
+      ctx.moveTo(x + d, y - 7 + d);
+      ctx.lineTo(x + d, y + 7 + d);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+/** Reads a doc-space rect of a layer (or its mask) as RGBA, transparent outside the canvas. */
+function readLayerRect(layer: Layer, which: 'layer' | 'mask', r: Rect): ImageData {
+  const c = createCanvas(r.w, r.h, true);
+  const src = which === 'mask' ? layer.mask!.canvas : (layer as RasterLayer).canvas;
+  const o = which === 'mask' ? maskOrigin(layer) : { x: (layer as RasterLayer).x, y: (layer as RasterLayer).y };
+  c.ctx.drawImage(src, o.x - r.x, o.y - r.y);
+  return c.ctx.getImageData(0, 0, r.w, r.h);
+}
+
+export class HealTool extends CloneTool {
+  readonly id = 'heal';
+  readonly name = 'Healing Brush';
+  readonly icon = 'heal';
+  readonly group = 'heal';
+  hint = 'Alt-click a clean area, then paint over flaws. Texture is copied and blended into the surrounding tone.';
+  opts = toolOptions('heal', { size: 50, hardness: 70, opacity: 100, flow: 100, aligned: true, sample: 'layer' });
+
+  options(): OptSpec[] {
+    return super.options().filter((o) => !('key' in o) || o.key !== 'flow');
+  }
+
+  protected strokeLabel() {
+    return 'Healing Brush';
+  }
+
+  /** Replaces the cloned pixels in the buffer with a seamless blend. */
+  protected beforeCommit() {
+    const doc = this.doc;
+    const tgt = this.tgt;
+    if (!doc || !tgt || !this.bounds || !this.src || !this.offset) return;
+    const R = intersect(inflate(snapOut(this.bounds), 3), doc.rect);
+    if (!R) return;
+    const dst = readLayerRect(tgt.layer, tgt.which, R);
+    // source patch for the whole region (not just under the stroke), so edges blend properly
+    const sc = createCanvas(R.w, R.h, true);
+    sc.ctx.drawImage(this.src.canvas, R.x + this.offset.x - this.src.x, R.y + this.offset.y - this.src.y, R.w, R.h, 0, 0, R.w, R.h);
+    const src = sc.ctx.getImageData(0, 0, R.w, R.h);
+    const bufData = this.buf!.ctx.getImageData(R.x, R.y, R.w, R.h);
+    const n = R.w * R.h;
+    const mask = new Float32Array(n);
+    for (let i = 0; i < n; i++) mask[i] = bufData.data[i * 4 + 3] / 255;
+    const out = seamlessClone(dst.data, src.data, mask, R.w, R.h);
+    for (let i = 0; i < n; i++) {
+      out[i * 4 + 3] = Math.round((out[i * 4 + 3] / 255) * bufData.data[i * 4 + 3]);
+    }
+    this.buf!.ctx.putImageData(new ImageData(out as Uint8ClampedArray<ArrayBuffer>, R.w, R.h), R.x, R.y);
+  }
+}
+
+export class SpotHealTool extends BufferTool {
+  readonly id = 'heal-spot';
+  readonly name = 'Spot Healing Brush';
+  readonly icon = 'heal-spot';
+  readonly group = 'heal';
+  hint = 'Paint over small flaws. Maginetic finds matching texture nearby and blends it in.';
+  opts = toolOptions('heal-spot', { size: 30, hardness: 80 });
+  private engine: StrokeEngine | null = null;
+
+  options(): OptSpec[] {
+    return [sizeOpt(800), { type: 'number', key: 'hardness', label: 'Hardness', min: 0, max: 100, unit: '%' }];
+  }
+
+  brushSize() {
+    return this.opts.size;
+  }
+
+  down(p: ToolPointer) {
+    const doc = this.doc;
+    if (!doc) return;
+    if (!this.begin('paint', 0.55, 1)) return;
+    const hard = this.opts.hardness / 100;
+    this.engine = new StrokeEngine({
+      spacing: 0.1,
+      smoothing: 0,
+      size: () => this.opts.size,
+      alpha: () => 1,
+      stamp: (d) => drawDab(this.buf!.ctx, d.x, d.y, d.size, hard, '#3c3c46', 1),
+      symmetry: 'off',
+      docW: doc.width,
+      docH: doc.height,
+    });
+    this.touched(this.engine.begin(p.x, p.y, 1));
+  }
+
+  move(p: ToolPointer) {
+    if (!this.engine || !this.live) return;
+    this.touched(this.engine.add(p.x, p.y, 1));
+  }
+
+  up() {
+    const doc = this.doc;
+    const tgt = this.tgt;
+    if (!this.engine || !this.live || !doc || !tgt) return;
+    this.engine = null;
+    const hole = this.bounds ? intersect(snapOut(this.bounds), doc.rect) : null;
+    if (hole) {
+      const size = Math.max(hole.w, hole.h);
+      const R = intersect(inflate(hole, Math.ceil(size * 2.4) + 6), doc.rect)!;
+      const img = readLayerRect(tgt.layer, tgt.which, R);
+      const bufData = this.buf!.ctx.getImageData(R.x, R.y, R.w, R.h);
+      const n = R.w * R.h;
+      const mask = new Float32Array(n);
+      for (let i = 0; i < n; i++) mask[i] = bufData.data[i * 4 + 3] / 255;
+      const m = (x: number, y: number) => (x < 0 || y < 0 || x >= R.w || y >= R.h ? 0 : mask[y * R.w + x]);
+      const local = { x: hole.x - R.x, y: hole.y - R.y, w: hole.w, h: hole.h };
+      const off = bestPatchOffset(img.data, R.w, R.h, local, m);
+      // shifted source patch
+      const src = new Uint8ClampedArray(n * 4);
+      for (let y = 0; y < R.h; y++) {
+        const sy = clamp(y + off.dy, 0, R.h - 1);
+        for (let x = 0; x < R.w; x++) {
+          const sx = clamp(x + off.dx, 0, R.w - 1);
+          const i = (y * R.w + x) * 4;
+          const j = (sy * R.w + sx) * 4;
+          src[i] = img.data[j];
+          src[i + 1] = img.data[j + 1];
+          src[i + 2] = img.data[j + 2];
+          src[i + 3] = img.data[j + 3];
+        }
+      }
+      const out = seamlessClone(img.data, src, mask, R.w, R.h);
+      for (let i = 0; i < n; i++) out[i * 4 + 3] = Math.round((out[i * 4 + 3] / 255) * bufData.data[i * 4 + 3]);
+      this.buf!.ctx.putImageData(new ImageData(out as Uint8ClampedArray<ArrayBuffer>, R.w, R.h), R.x, R.y);
+      this.live.opacity = 1;
+    }
+    this.commit_('Spot Healing', this.icon);
+  }
+}

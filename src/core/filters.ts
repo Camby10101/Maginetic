@@ -1,0 +1,866 @@
+// Destructive filters for the Filter menu. GPU filters use canvas/SVG filters; the rest work on
+// ImageData. Each filter maps a source canvas (with `pad` pixels of context) to a new one.
+import { createCanvas } from './canvas';
+import { parseHex, type RGB } from './color';
+import { medianCut, paletteById, quantize, toRGBs, type Dither } from './palette';
+import type { RegionInfo } from './ops';
+import { sharpenFilter, svgFilter } from './svgfilters';
+
+export type FilterControl =
+  | { type: 'slider'; key: string; label: string; min: number; max: number; step?: number; unit?: string; log?: boolean }
+  | { type: 'check'; key: string; label: string }
+  | { type: 'color'; key: string; label: string }
+  | { type: 'select'; key: string; label: string; options: { value: string; label: string }[] }
+  | { type: 'seed'; key: string; label: string };
+
+export interface FilterEnv extends RegionInfo {
+  fg: RGB;
+  bg: RGB;
+  swatches: string[];
+}
+
+export interface FilterDef {
+  id: string;
+  label: string;
+  group: string;
+  /** No controls: the filter runs straight away. */
+  defaults?: () => Record<string, any>;
+  controls?: FilterControl[];
+  pad?: (p: Record<string, any>) => number;
+  /** CPU heavy: previews are debounced. */
+  slow?: boolean;
+  run: (src: HTMLCanvasElement, p: Record<string, any>, env: FilterEnv) => HTMLCanvasElement;
+}
+
+// ---------- helpers ----------
+
+function same(src: HTMLCanvasElement) {
+  return createCanvas(src.width, src.height);
+}
+
+function withFilter(src: HTMLCanvasElement, filter: string): HTMLCanvasElement {
+  const c = same(src);
+  c.ctx.filter = filter;
+  c.ctx.drawImage(src, 0, 0);
+  c.ctx.filter = 'none';
+  return c.canvas;
+}
+
+function getData(src: HTMLCanvasElement): ImageData {
+  return src.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, src.width, src.height);
+}
+
+function fromData(img: ImageData): HTMLCanvasElement {
+  const c = createCanvas(img.width, img.height);
+  c.ctx.putImageData(img, 0, 0);
+  return c.canvas;
+}
+
+/** Averages the source with a transformed copy of itself, doubling the offset each pass. */
+function accumulate(src: HTMLCanvasElement, passes: number, transform: (ctx: CanvasRenderingContext2D, k: number) => void): HTMLCanvasElement {
+  let cur = same(src);
+  cur.ctx.drawImage(src, 0, 0);
+  for (let i = 0; i < passes; i++) {
+    const next = same(src);
+    next.ctx.drawImage(cur.canvas, 0, 0);
+    next.ctx.globalAlpha = 0.5;
+    next.ctx.save();
+    transform(next.ctx, Math.pow(2, i));
+    next.ctx.drawImage(cur.canvas, 0, 0);
+    next.ctx.restore();
+    cur = next;
+  }
+  return cur.canvas;
+}
+
+/** Premultiplied bilinear sample with edge clamping. */
+function sampler(img: ImageData) {
+  const { width: w, height: h, data: d } = img;
+  return (x: number, y: number, out: number[]) => {
+    x = Math.min(w - 1, Math.max(0, x));
+    y = Math.min(h - 1, Math.max(0, y));
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const x1 = Math.min(w - 1, x0 + 1);
+    const y1 = Math.min(h - 1, y0 + 1);
+    const fx = x - x0;
+    const fy = y - y0;
+    let r = 0, g = 0, b = 0, a = 0;
+    const add = (xx: number, yy: number, wt: number) => {
+      const i = (yy * w + xx) * 4;
+      const al = d[i + 3] * wt;
+      r += d[i] * al;
+      g += d[i + 1] * al;
+      b += d[i + 2] * al;
+      a += al;
+    };
+    add(x0, y0, (1 - fx) * (1 - fy));
+    add(x1, y0, fx * (1 - fy));
+    add(x0, y1, (1 - fx) * fy);
+    add(x1, y1, fx * fy);
+    if (a > 0) {
+      out[0] = r / a;
+      out[1] = g / a;
+      out[2] = b / a;
+    } else out[0] = out[1] = out[2] = 0;
+    out[3] = a;
+  };
+}
+
+/** Inverse-maps every pixel through `map` (dest -> source coords, relative to the region centre). */
+function distort(src: HTMLCanvasElement, pad: number, map: (dx: number, dy: number, R: number) => [number, number]): HTMLCanvasElement {
+  const img = getData(src);
+  const out = new ImageData(img.width, img.height);
+  const sample = sampler(img);
+  const w = img.width;
+  const h = img.height;
+  const cx = w / 2;
+  const cy = h / 2;
+  const R = Math.min(w - 2 * pad, h - 2 * pad) / 2;
+  const px = [0, 0, 0, 0];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const [sx, sy] = map(x + 0.5 - cx, y + 0.5 - cy, R);
+      sample(sx + cx - 0.5, sy + cy - 0.5, px);
+      const i = (y * w + x) * 4;
+      out.data[i] = px[0];
+      out.data[i + 1] = px[1];
+      out.data[i + 2] = px[2];
+      out.data[i + 3] = px[3];
+    }
+  }
+  return fromData(out);
+}
+
+function mulberry32(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function rgbOf(v: string | RGB): RGB {
+  return typeof v === 'string' ? parseHex(v) ?? { r: 0, g: 0, b: 0 } : v;
+}
+
+/** Colour choice used by several pixel-art filters. */
+function pickColor(choice: string, custom: string, env: FilterEnv): RGB {
+  if (choice === 'fg') return env.fg;
+  if (choice === 'bg') return env.bg;
+  if (choice === 'black') return { r: 0, g: 0, b: 0 };
+  return rgbOf(custom);
+}
+
+const COLOR_CHOICES = [
+  { value: 'fg', label: 'Foreground color' },
+  { value: 'bg', label: 'Background color' },
+  { value: 'black', label: 'Black' },
+  { value: 'custom', label: 'Custom' },
+];
+
+// ---------- median ----------
+
+function median(img: ImageData, r: number): ImageData {
+  const { width: w, height: h, data: d } = img;
+  const out = new ImageData(w, h);
+  const o = out.data;
+  const size = 2 * r + 1;
+  const half = Math.floor((size * size) / 2);
+  const hist = [new Uint16Array(256), new Uint16Array(256), new Uint16Array(256), new Uint16Array(256)];
+  for (let y = 0; y < h; y++) {
+    for (const hh of hist) hh.fill(0);
+    const med = [0, 0, 0, 0];
+    const below = [0, 0, 0, 0];
+    const addPx = (xx: number, sign: number) => {
+      const cx = Math.min(w - 1, Math.max(0, xx));
+      for (let dy = -r; dy <= r; dy++) {
+        const yy = Math.min(h - 1, Math.max(0, y + dy));
+        const i = (yy * w + cx) * 4;
+        for (let c = 0; c < 4; c++) {
+          const v = d[i + c];
+          hist[c][v] += sign;
+          if (v < med[c]) below[c] += sign;
+        }
+      }
+    };
+    for (let dx = -r; dx <= r; dx++) addPx(dx, 1);
+    for (let x = 0; x < w; x++) {
+      if (x > 0) {
+        addPx(x - r - 1, -1);
+        addPx(x + r, 1);
+      }
+      for (let c = 0; c < 4; c++) {
+        const hc = hist[c];
+        let m = med[c];
+        let lt = below[c];
+        // move the median pointer until `lt` (values below m) brackets the middle element
+        while (lt > half && m > 0) {
+          m--;
+          lt -= hc[m];
+        }
+        while (lt + hc[m] <= half && m < 255) {
+          lt += hc[m];
+          m++;
+        }
+        med[c] = m;
+        below[c] = lt;
+        o[(y * w + x) * 4 + c] = m;
+      }
+    }
+  }
+  return out;
+}
+
+// ---------- 3x3 convolutions ----------
+
+function convolve3(img: ImageData, k: number[], bias: number, gray: boolean): ImageData {
+  const { width: w, height: h, data: d } = img;
+  const out = new ImageData(w, h);
+  const o = out.data;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let r = 0, g = 0, b = 0;
+      let n = 0;
+      for (let j = -1; j <= 1; j++) {
+        const yy = Math.min(h - 1, Math.max(0, y + j));
+        for (let i = -1; i <= 1; i++, n++) {
+          const xx = Math.min(w - 1, Math.max(0, x + i));
+          const p = (yy * w + xx) * 4;
+          const kv = k[n];
+          r += d[p] * kv;
+          g += d[p + 1] * kv;
+          b += d[p + 2] * kv;
+        }
+      }
+      const q = (y * w + x) * 4;
+      if (gray) {
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b + bias;
+        o[q] = o[q + 1] = o[q + 2] = l;
+      } else {
+        o[q] = r + bias;
+        o[q + 1] = g + bias;
+        o[q + 2] = b + bias;
+      }
+      o[q + 3] = d[q + 3];
+    }
+  }
+  return out;
+}
+
+// ---------- definitions ----------
+
+export const FILTERS: FilterDef[] = [
+  // Blur
+  {
+    id: 'gaussian-blur',
+    label: 'Gaussian Blur',
+    group: 'Blur',
+    defaults: () => ({ radius: 4 }),
+    controls: [{ type: 'slider', key: 'radius', label: 'Radius', min: 0.1, max: 250, step: 0.1, unit: 'px', log: true }],
+    pad: (p) => Math.ceil(p.radius * 3),
+    run: (src, p) => withFilter(src, `blur(${p.radius}px)`),
+  },
+  {
+    id: 'motion-blur',
+    label: 'Motion Blur',
+    group: 'Blur',
+    defaults: () => ({ angle: 0, distance: 20 }),
+    controls: [
+      { type: 'slider', key: 'angle', label: 'Angle', min: -180, max: 180, unit: '°' },
+      { type: 'slider', key: 'distance', label: 'Distance', min: 1, max: 500, unit: 'px', log: true },
+    ],
+    pad: (p) => Math.ceil(p.distance),
+    run: (src, p) => {
+      const passes = Math.max(1, Math.ceil(Math.log2(Math.max(2, p.distance))));
+      const step = p.distance / Math.pow(2, passes);
+      const t = (p.angle * Math.PI) / 180;
+      const ux = Math.cos(t) * step;
+      const uy = -Math.sin(t) * step;
+      const out = accumulate(src, passes, (ctx, k) => ctx.translate(ux * k, uy * k));
+      // centre the smear on the original position
+      const c = same(src);
+      c.ctx.drawImage(out, (-ux * (Math.pow(2, passes) - 1)) / 2, (-uy * (Math.pow(2, passes) - 1)) / 2);
+      return c.canvas;
+    },
+  },
+  {
+    id: 'radial-blur',
+    label: 'Radial Blur',
+    group: 'Blur',
+    defaults: () => ({ amount: 10, method: 'spin' }),
+    controls: [
+      { type: 'slider', key: 'amount', label: 'Amount', min: 1, max: 100 },
+      { type: 'select', key: 'method', label: 'Method', options: [{ value: 'spin', label: 'Spin' }, { value: 'zoom', label: 'Zoom' }] },
+    ],
+    run: (src, p) => {
+      const cx = src.width / 2;
+      const cy = src.height / 2;
+      const passes = 6;
+      if (p.method === 'spin') {
+        const total = ((p.amount / 100) * Math.PI) / 4;
+        const step = total / Math.pow(2, passes);
+        const out = accumulate(src, passes, (ctx, k) => {
+          ctx.translate(cx, cy);
+          ctx.rotate(step * k);
+          ctx.translate(-cx, -cy);
+        });
+        const c = same(src);
+        c.ctx.translate(cx, cy);
+        c.ctx.rotate((-step * (Math.pow(2, passes) - 1)) / 2);
+        c.ctx.translate(-cx, -cy);
+        c.ctx.drawImage(out, 0, 0);
+        return c.canvas;
+      }
+      const total = (p.amount / 100) * 0.5;
+      const step = total / Math.pow(2, passes);
+      return accumulate(src, passes, (ctx, k) => {
+        const s = 1 + step * k;
+        ctx.translate(cx, cy);
+        ctx.scale(s, s);
+        ctx.translate(-cx, -cy);
+      });
+    },
+  },
+  // Sharpen
+  {
+    id: 'sharpen',
+    label: 'Sharpen',
+    group: 'Sharpen',
+    pad: () => 3,
+    run: (src) => withFilter(src, sharpenFilter(0.7, 0.8)),
+  },
+  {
+    id: 'unsharp-mask',
+    label: 'Unsharp Mask',
+    group: 'Sharpen',
+    defaults: () => ({ amount: 80, radius: 1.5, threshold: 0 }),
+    controls: [
+      { type: 'slider', key: 'amount', label: 'Amount', min: 1, max: 500, unit: '%' },
+      { type: 'slider', key: 'radius', label: 'Radius', min: 0.1, max: 100, step: 0.1, unit: 'px', log: true },
+      { type: 'slider', key: 'threshold', label: 'Threshold', min: 0, max: 255, unit: 'levels' },
+    ],
+    pad: (p) => Math.ceil(p.radius * 3),
+    run: (src, p) => {
+      const sharp = withFilter(src, sharpenFilter(p.radius, p.amount / 100));
+      if (!p.threshold) return sharp;
+      // only keep sharpening where the detail exceeds the threshold
+      const a = getData(src);
+      const b = getData(sharp);
+      const blur = getData(withFilter(src, `blur(${p.radius}px)`));
+      for (let i = 0; i < a.data.length; i += 4) {
+        const diff = Math.abs(a.data[i] - blur.data[i]) + Math.abs(a.data[i + 1] - blur.data[i + 1]) + Math.abs(a.data[i + 2] - blur.data[i + 2]);
+        if (diff / 3 < p.threshold) {
+          b.data[i] = a.data[i];
+          b.data[i + 1] = a.data[i + 1];
+          b.data[i + 2] = a.data[i + 2];
+        }
+      }
+      return fromData(b);
+    },
+  },
+  // Noise
+  {
+    id: 'add-noise',
+    label: 'Add Noise',
+    group: 'Noise',
+    slow: true,
+    defaults: () => ({ amount: 12, distribution: 'gaussian', mono: false, seed: 1 }),
+    controls: [
+      { type: 'slider', key: 'amount', label: 'Amount', min: 0.1, max: 400, step: 0.1, unit: '%' },
+      { type: 'select', key: 'distribution', label: 'Distribution', options: [{ value: 'uniform', label: 'Uniform' }, { value: 'gaussian', label: 'Gaussian' }] },
+      { type: 'check', key: 'mono', label: 'Monochromatic' },
+      { type: 'seed', key: 'seed', label: 'Seed' },
+    ],
+    run: (src, p) => {
+      const img = getData(src);
+      const d = img.data;
+      const rnd = mulberry32(p.seed * 7919 + 13);
+      const amt = (p.amount / 100) * 255;
+      const gauss = () => {
+        const u = Math.max(1e-9, rnd());
+        return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rnd()) * 0.5;
+      };
+      const noise = p.distribution === 'gaussian' ? gauss : () => rnd() - 0.5;
+      for (let i = 0; i < d.length; i += 4) {
+        if (p.mono) {
+          const n = noise() * amt;
+          d[i] += n;
+          d[i + 1] += n;
+          d[i + 2] += n;
+        } else {
+          d[i] += noise() * amt;
+          d[i + 1] += noise() * amt;
+          d[i + 2] += noise() * amt;
+        }
+      }
+      return fromData(img);
+    },
+  },
+  {
+    id: 'median',
+    label: 'Median',
+    group: 'Noise',
+    slow: true,
+    defaults: () => ({ radius: 2 }),
+    controls: [{ type: 'slider', key: 'radius', label: 'Radius', min: 1, max: 20, unit: 'px' }],
+    pad: (p) => p.radius,
+    run: (src, p) => fromData(median(getData(src), Math.round(p.radius))),
+  },
+  {
+    id: 'despeckle',
+    label: 'Despeckle',
+    group: 'Noise',
+    pad: () => 1,
+    run: (src) => fromData(median(getData(src), 1)),
+  },
+  // Pixelate
+  {
+    id: 'mosaic',
+    label: 'Mosaic',
+    group: 'Pixelate',
+    defaults: () => ({ cell: 8 }),
+    controls: [{ type: 'slider', key: 'cell', label: 'Cell size', min: 2, max: 200, unit: 'px' }],
+    run: (src, p, env) => {
+      const img = getData(src);
+      const { width: w, height: h, data: d } = img;
+      const s = Math.max(1, Math.round(p.cell));
+      // cells line up with the document grid
+      const x0 = -(((env.x % s) + s) % s);
+      const y0 = -(((env.y % s) + s) % s);
+      for (let cy = y0; cy < h; cy += s) {
+        for (let cx = x0; cx < w; cx += s) {
+          const xa = Math.max(0, cx), xb = Math.min(w, cx + s);
+          const ya = Math.max(0, cy), yb = Math.min(h, cy + s);
+          let r = 0, g = 0, b = 0, a = 0, n = 0;
+          for (let y = ya; y < yb; y++)
+            for (let x = xa; x < xb; x++) {
+              const i = (y * w + x) * 4;
+              const al = d[i + 3];
+              r += d[i] * al;
+              g += d[i + 1] * al;
+              b += d[i + 2] * al;
+              a += al;
+              n++;
+            }
+          const R = a ? r / a : 0, G = a ? g / a : 0, B = a ? b / a : 0, A = n ? a / n : 0;
+          for (let y = ya; y < yb; y++)
+            for (let x = xa; x < xb; x++) {
+              const i = (y * w + x) * 4;
+              d[i] = R;
+              d[i + 1] = G;
+              d[i + 2] = B;
+              d[i + 3] = A;
+            }
+        }
+      }
+      return fromData(img);
+    },
+  },
+  // Stylize
+  {
+    id: 'emboss',
+    label: 'Emboss',
+    group: 'Stylize',
+    slow: true,
+    defaults: () => ({ angle: 135, amount: 100 }),
+    controls: [
+      { type: 'slider', key: 'angle', label: 'Angle', min: -180, max: 180, unit: '°' },
+      { type: 'slider', key: 'amount', label: 'Amount', min: 1, max: 500, unit: '%' },
+    ],
+    pad: () => 1,
+    run: (src, p) => {
+      const t = (p.angle * Math.PI) / 180;
+      const dx = Math.round(Math.cos(t));
+      const dy = Math.round(-Math.sin(t));
+      const k = new Array(9).fill(0);
+      const a = p.amount / 100;
+      k[(1 + dy) * 3 + (1 + dx)] = a;
+      k[(1 - dy) * 3 + (1 - dx)] = -a;
+      return fromData(convolve3(getData(src), k, 128, true));
+    },
+  },
+  {
+    id: 'find-edges',
+    label: 'Find Edges',
+    group: 'Stylize',
+    pad: () => 1,
+    run: (src) => {
+      const img = getData(src);
+      const KX = [-1, 0, 1, -2, 0, 2, -1, 0, 1];
+      const KY = [-1, -2, -1, 0, 0, 0, 1, 2, 1];
+      const out = new ImageData(img.width, img.height);
+      const { width: w, height: h, data: d } = img;
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          const q = (y * w + x) * 4;
+          for (let c = 0; c < 3; c++) {
+            let sx = 0, sy = 0, n = 0;
+            for (let j = -1; j <= 1; j++)
+              for (let i = -1; i <= 1; i++, n++) {
+                const xx = Math.min(w - 1, Math.max(0, x + i));
+                const yy = Math.min(h - 1, Math.max(0, y + j));
+                const v = d[(yy * w + xx) * 4 + c];
+                sx += v * KX[n];
+                sy += v * KY[n];
+              }
+            out.data[q + c] = 255 - Math.min(255, Math.hypot(sx, sy) / 2);
+          }
+          out.data[q + 3] = d[q + 3];
+        }
+      return fromData(out);
+    },
+  },
+  {
+    id: 'high-pass',
+    label: 'High Pass',
+    group: 'Stylize',
+    defaults: () => ({ radius: 10 }),
+    controls: [{ type: 'slider', key: 'radius', label: 'Radius', min: 0.1, max: 250, step: 0.1, unit: 'px', log: true }],
+    pad: (p) => Math.ceil(p.radius * 3),
+    run: (src, p) =>
+      withFilter(
+        src,
+        svgFilter([
+          { tag: 'feGaussianBlur', attrs: { in: 'SourceGraphic', stdDeviation: p.radius, result: 'b' } },
+          { tag: 'feComposite', attrs: { in: 'SourceGraphic', in2: 'b', operator: 'arithmetic', k1: 0, k2: 1, k3: -1, k4: 0.5 } },
+        ]),
+      ),
+  },
+  {
+    id: 'solarize',
+    label: 'Solarize',
+    group: 'Stylize',
+    run: (src) => {
+      const vals = Array.from({ length: 64 }, (_, i) => {
+        const v = i / 63;
+        return (v < 0.5 ? v : 1 - v) * 2;
+      }).join(' ');
+      return withFilter(
+        src,
+        svgFilter([{ tag: 'feComponentTransfer', children: ['R', 'G', 'B'].map((c) => ({ tag: `feFunc${c}`, attrs: { type: 'table', tableValues: vals } })) }]),
+      );
+    },
+  },
+  // Distort
+  {
+    id: 'twirl',
+    label: 'Twirl',
+    group: 'Distort',
+    slow: true,
+    defaults: () => ({ angle: 50 }),
+    controls: [{ type: 'slider', key: 'angle', label: 'Angle', min: -999, max: 999, unit: '°' }],
+    run: (src, p, env) =>
+      distort(src, env.pad, (dx, dy, R) => {
+        const r = Math.hypot(dx, dy);
+        if (r >= R) return [dx, dy];
+        const t = 1 - r / R;
+        const a = (-(p.angle * Math.PI) / 180) * t * t;
+        const c = Math.cos(a);
+        const s = Math.sin(a);
+        return [dx * c - dy * s, dx * s + dy * c];
+      }),
+  },
+  {
+    id: 'pinch',
+    label: 'Pinch',
+    group: 'Distort',
+    slow: true,
+    defaults: () => ({ amount: 50 }),
+    controls: [{ type: 'slider', key: 'amount', label: 'Amount', min: -100, max: 100, unit: '%' }],
+    run: (src, p, env) =>
+      distort(src, env.pad, (dx, dy, R) => {
+        const r = Math.hypot(dx, dy);
+        if (r >= R || r === 0) return [dx, dy];
+        const f = Math.pow(Math.sin((Math.PI / 2) * (r / R)), -p.amount / 100);
+        return [dx * f, dy * f];
+      }),
+  },
+  {
+    id: 'wave',
+    label: 'Wave',
+    group: 'Distort',
+    slow: true,
+    defaults: () => ({ amplitude: 8, wavelength: 60, direction: 'both' }),
+    controls: [
+      { type: 'slider', key: 'amplitude', label: 'Amplitude', min: 1, max: 200, unit: 'px' },
+      { type: 'slider', key: 'wavelength', label: 'Wavelength', min: 2, max: 999, unit: 'px', log: true },
+      {
+        type: 'select',
+        key: 'direction',
+        label: 'Direction',
+        options: [{ value: 'both', label: 'Both' }, { value: 'h', label: 'Horizontal' }, { value: 'v', label: 'Vertical' }],
+      },
+    ],
+    pad: (p) => Math.ceil(p.amplitude),
+    run: (src, p) => {
+      const k = (2 * Math.PI) / p.wavelength;
+      return distort(src, 0, (dx, dy) => [
+        dx + (p.direction !== 'v' ? p.amplitude * Math.sin(dy * k) : 0),
+        dy + (p.direction !== 'h' ? p.amplitude * Math.sin(dx * k) : 0),
+      ]);
+    },
+  },
+  // Render
+  {
+    id: 'clouds',
+    label: 'Clouds',
+    group: 'Render',
+    slow: true,
+    defaults: () => ({ scale: 160, detail: 5, seed: 1 }),
+    controls: [
+      { type: 'slider', key: 'scale', label: 'Scale', min: 4, max: 1000, unit: 'px', log: true },
+      { type: 'slider', key: 'detail', label: 'Detail', min: 1, max: 8 },
+      { type: 'seed', key: 'seed', label: 'Seed' },
+    ],
+    run: (src, p, env) => {
+      const w = src.width;
+      const h = src.height;
+      const img = getData(src);
+      const rnd = mulberry32(p.seed * 104729 + 7);
+      const N = 256;
+      const perm = new Uint8Array(N * 2);
+      const vals = new Float32Array(N);
+      for (let i = 0; i < N; i++) {
+        perm[i] = i;
+        vals[i] = rnd();
+      }
+      for (let i = N - 1; i > 0; i--) {
+        const j = Math.floor(rnd() * (i + 1));
+        [perm[i], perm[j]] = [perm[j], perm[i]];
+      }
+      for (let i = 0; i < N; i++) perm[N + i] = perm[i];
+      const lat = (x: number, y: number) => vals[perm[(perm[x & 255] + y) & 511]];
+      const sm = (t: number) => t * t * (3 - 2 * t);
+      const noise = (x: number, y: number) => {
+        const xi = Math.floor(x), yi = Math.floor(y);
+        const fx = sm(x - xi), fy = sm(y - yi);
+        const a = lat(xi, yi), b = lat(xi + 1, yi), c = lat(xi, yi + 1), d = lat(xi + 1, yi + 1);
+        return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+      };
+      const oct = Math.round(p.detail);
+      const fg = env.fg;
+      const bg = env.bg;
+      const d = img.data;
+      for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++) {
+          let amp = 1, f = 1 / p.scale, sum = 0, norm = 0;
+          for (let o = 0; o < oct; o++) {
+            sum += noise((x + env.x) * f, (y + env.y) * f) * amp;
+            norm += amp;
+            amp *= 0.5;
+            f *= 2;
+          }
+          const t = sum / norm;
+          const i = (y * w + x) * 4;
+          d[i] = fg.r + (bg.r - fg.r) * t;
+          d[i + 1] = fg.g + (bg.g - fg.g) * t;
+          d[i + 2] = fg.b + (bg.b - fg.b) * t;
+          d[i + 3] = 255;
+        }
+      return fromData(img);
+    },
+  },
+  // Other
+  {
+    id: 'offset',
+    label: 'Offset',
+    group: 'Other',
+    defaults: () => ({ dx: 0, dy: 0, wrap: 'wrap' }),
+    controls: [
+      { type: 'slider', key: 'dx', label: 'Horizontal', min: -2000, max: 2000, unit: 'px' },
+      { type: 'slider', key: 'dy', label: 'Vertical', min: -2000, max: 2000, unit: 'px' },
+      {
+        type: 'select',
+        key: 'wrap',
+        label: 'Undefined areas',
+        options: [{ value: 'wrap', label: 'Wrap around' }, { value: 'transparent', label: 'Set to transparent' }],
+      },
+    ],
+    run: (src, p) => {
+      const c = same(src);
+      const w = src.width;
+      const h = src.height;
+      const dx = ((Math.round(p.dx) % w) + w) % w;
+      const dy = ((Math.round(p.dy) % h) + h) % h;
+      if (p.wrap === 'wrap') {
+        for (const ox of [dx - w, dx]) for (const oy of [dy - h, dy]) c.ctx.drawImage(src, ox, oy);
+      } else c.ctx.drawImage(src, Math.round(p.dx), Math.round(p.dy));
+      return c.canvas;
+    },
+  },
+  {
+    id: 'maximum',
+    label: 'Maximum',
+    group: 'Other',
+    defaults: () => ({ radius: 1 }),
+    controls: [{ type: 'slider', key: 'radius', label: 'Radius', min: 1, max: 50, unit: 'px' }],
+    pad: (p) => p.radius,
+    run: (src, p) => withFilter(src, svgFilter([{ tag: 'feMorphology', attrs: { operator: 'dilate', radius: p.radius } }])),
+  },
+  {
+    id: 'minimum',
+    label: 'Minimum',
+    group: 'Other',
+    defaults: () => ({ radius: 1 }),
+    controls: [{ type: 'slider', key: 'radius', label: 'Radius', min: 1, max: 50, unit: 'px' }],
+    pad: (p) => p.radius,
+    run: (src, p) => withFilter(src, svgFilter([{ tag: 'feMorphology', attrs: { operator: 'erode', radius: p.radius } }])),
+  },
+  // Pixel Art
+  {
+    id: 'outline',
+    label: 'Outline',
+    group: 'Pixel Art',
+    defaults: () => ({ width: 1, corners: true, position: 'outside', color: 'fg', custom: '#000000' }),
+    controls: [
+      { type: 'slider', key: 'width', label: 'Width', min: 1, max: 16, unit: 'px' },
+      { type: 'check', key: 'corners', label: 'Include corners (8 directions)' },
+      { type: 'select', key: 'position', label: 'Position', options: [{ value: 'outside', label: 'Outside' }, { value: 'inside', label: 'Inside' }] },
+      { type: 'select', key: 'color', label: 'Color', options: COLOR_CHOICES },
+      { type: 'color', key: 'custom', label: 'Custom color' },
+    ],
+    pad: (p) => p.width,
+    run: (src, p, env) => {
+      const img = getData(src);
+      const { width: w, height: h, data: d } = img;
+      const col = pickColor(p.color, p.custom, env);
+      const solid = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) solid[i] = d[i * 4 + 3] >= 128 ? 1 : 0;
+      const inside = p.position === 'inside';
+      const ring = new Uint8Array(w * h);
+      let front = inside ? solid.map((v) => 1 - v) : solid;
+      for (let step = 0; step < Math.round(p.width); step++) {
+        const next = new Uint8Array(front);
+        for (let y = 0; y < h; y++)
+          for (let x = 0; x < w; x++) {
+            const i = y * w + x;
+            if (front[i]) continue;
+            const isTarget = inside ? solid[i] === 1 : solid[i] === 0;
+            if (!isTarget) continue;
+            let hit = false;
+            for (let j = -1; j <= 1 && !hit; j++)
+              for (let k = -1; k <= 1 && !hit; k++) {
+                if (!j && !k) continue;
+                if (!p.corners && j && k) continue;
+                const xx = x + k, yy = y + j;
+                if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                if (front[yy * w + xx]) hit = true;
+              }
+            if (hit) {
+              next[i] = 1;
+              ring[i] = 1;
+            }
+          }
+        front = next;
+      }
+      for (let i = 0; i < w * h; i++)
+        if (ring[i]) {
+          d[i * 4] = col.r;
+          d[i * 4 + 1] = col.g;
+          d[i * 4 + 2] = col.b;
+          d[i * 4 + 3] = 255;
+        }
+      return fromData(img);
+    },
+  },
+  {
+    id: 'alpha-threshold',
+    label: 'Clean Edges (Alpha Threshold)',
+    group: 'Pixel Art',
+    defaults: () => ({ threshold: 128 }),
+    controls: [{ type: 'slider', key: 'threshold', label: 'Opaque from alpha', min: 1, max: 255 }],
+    run: (src, p) => {
+      const img = getData(src);
+      const d = img.data;
+      for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= p.threshold ? 255 : 0;
+      return fromData(img);
+    },
+  },
+  {
+    id: 'reduce-colors',
+    label: 'Reduce Colors…',
+    group: 'Pixel Art',
+    slow: true,
+    defaults: () => ({ palette: 'auto', colors: 16, dither: 'none', strength: 50, alpha: 128 }),
+    controls: [
+      {
+        type: 'select',
+        key: 'palette',
+        label: 'Palette',
+        options: [
+          { value: 'auto', label: 'Automatic (from image)' },
+          { value: 'swatches', label: 'Current swatches' },
+          { value: 'pico8', label: 'PICO-8' },
+          { value: 'db16', label: 'DawnBringer 16' },
+          { value: 'db32', label: 'DawnBringer 32' },
+          { value: 'sweetie16', label: 'Sweetie 16' },
+          { value: 'endesga32', label: 'Endesga 32' },
+          { value: 'gameboy', label: 'Game Boy' },
+          { value: 'cga', label: 'CGA 16' },
+          { value: 'gray8', label: 'Grayscale 8' },
+        ],
+      },
+      { type: 'slider', key: 'colors', label: 'Colors (automatic)', min: 2, max: 256 },
+      {
+        type: 'select',
+        key: 'dither',
+        label: 'Dither',
+        options: [
+          { value: 'none', label: 'None' },
+          { value: 'ordered', label: 'Ordered (Bayer)' },
+          { value: 'floyd', label: 'Diffusion (Floyd–Steinberg)' },
+        ],
+      },
+      { type: 'slider', key: 'strength', label: 'Ordered strength', min: 0, max: 100, unit: '%' },
+      { type: 'slider', key: 'alpha', label: 'Alpha threshold', min: 0, max: 255 },
+    ],
+    run: (src, p, env) => {
+      const img = getData(src);
+      let pal: RGB[];
+      if (p.palette === 'auto') pal = medianCut(img, Math.round(p.colors));
+      else if (p.palette === 'swatches') pal = toRGBs(env.swatches);
+      else pal = toRGBs(paletteById(p.palette)?.colors ?? []);
+      if (!pal.length) return src;
+      quantize(img, pal, { dither: p.dither as Dither, strength: p.strength / 100, alphaThreshold: p.alpha, ox: env.x, oy: env.y });
+      return fromData(img);
+    },
+  },
+  {
+    id: 'hard-shadow',
+    label: 'Hard Shadow',
+    group: 'Pixel Art',
+    defaults: () => ({ dx: 1, dy: 1, opacity: 100, color: 'black', custom: '#000000' }),
+    controls: [
+      { type: 'slider', key: 'dx', label: 'Offset X', min: -32, max: 32, unit: 'px' },
+      { type: 'slider', key: 'dy', label: 'Offset Y', min: -32, max: 32, unit: 'px' },
+      { type: 'slider', key: 'opacity', label: 'Opacity', min: 1, max: 100, unit: '%' },
+      { type: 'select', key: 'color', label: 'Color', options: COLOR_CHOICES },
+      { type: 'color', key: 'custom', label: 'Custom color' },
+    ],
+    pad: (p) => Math.max(Math.abs(p.dx), Math.abs(p.dy)),
+    run: (src, p, env) => {
+      const col = pickColor(p.color, p.custom, env);
+      const sh = same(src);
+      sh.ctx.drawImage(src, 0, 0);
+      sh.ctx.globalCompositeOperation = 'source-in';
+      sh.ctx.fillStyle = `rgb(${col.r},${col.g},${col.b})`;
+      sh.ctx.fillRect(0, 0, src.width, src.height);
+      const c = same(src);
+      c.ctx.globalAlpha = p.opacity / 100;
+      c.ctx.drawImage(sh.canvas, Math.round(p.dx), Math.round(p.dy));
+      c.ctx.globalAlpha = 1;
+      c.ctx.drawImage(src, 0, 0);
+      return c.canvas;
+    },
+  },
+];
+
+export const FILTER_GROUPS = ['Blur', 'Sharpen', 'Noise', 'Pixelate', 'Stylize', 'Distort', 'Render', 'Other', 'Pixel Art'];
+
+export function filterById(id: string): FilterDef | undefined {
+  return FILTERS.find((f) => f.id === id);
+}

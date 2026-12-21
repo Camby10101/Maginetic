@@ -1,0 +1,434 @@
+// Form controls drawn in the pixel style: sliders, number fields, dropdowns, checkboxes.
+import { clamp } from '../core/geom';
+import { drag, h } from './dom';
+import { icon } from './icons';
+import { openMenu, type MenuItem } from './menu';
+
+export interface RangeOpts {
+  min: number;
+  max: number;
+  step?: number;
+  /** Logarithmic mapping for wide ranges such as brush size. */
+  log?: boolean;
+  value: number;
+  decimals?: number;
+  unit?: string;
+  /** Called while dragging/typing. */
+  onInput?: (v: number) => void;
+  /** Called when the change is final (pointer released, Enter, blur). */
+  onChange?: (v: number) => void;
+}
+
+const roundTo = (v: number, step: number) => (step > 0 ? Math.round(v / step) * step : v);
+const fixFloat = (v: number) => Math.round(v * 1e6) / 1e6;
+
+function toPos(o: RangeOpts, v: number) {
+  if (o.log && o.min > 0) return Math.log(v / o.min) / Math.log(o.max / o.min);
+  return (v - o.min) / (o.max - o.min || 1);
+}
+function fromPos(o: RangeOpts, t: number) {
+  t = clamp(t, 0, 1);
+  let v = o.log && o.min > 0 ? o.min * Math.pow(o.max / o.min, t) : o.min + t * (o.max - o.min);
+  const step = o.step ?? (o.log ? 1 : 0);
+  if (o.log && v > 100) v = Math.round(v);
+  return fixFloat(clamp(roundTo(v, step), o.min, o.max));
+}
+
+export class Slider {
+  el: HTMLDivElement;
+  private fill: HTMLDivElement;
+  private thumb: HTMLDivElement;
+  value: number;
+
+  constructor(private o: RangeOpts) {
+    this.value = o.value;
+    this.fill = h('div', { class: 'fill' });
+    this.thumb = h('div', { class: 'thumb' });
+    this.el = h('div', { class: 'slider', tabIndex: 0 }, h('div', { class: 'track' }), this.fill, this.thumb);
+    this.el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      this.el.focus();
+      this.el.classList.add('dragging');
+      const r = this.el.getBoundingClientRect();
+      const upd = (ev: PointerEvent) => this.input(fromPos(this.o, (ev.clientX - r.left) / r.width));
+      upd(e);
+      drag(e, upd, () => {
+        this.el.classList.remove('dragging');
+        this.o.onChange?.(this.value);
+      });
+    });
+    this.el.addEventListener('keydown', (e) => {
+      const step = (this.o.step ?? 1) * (e.shiftKey ? 10 : 1);
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') this.input(clamp(fixFloat(this.value - step), this.o.min, this.o.max));
+      else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') this.input(clamp(fixFloat(this.value + step), this.o.min, this.o.max));
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.o.onChange?.(this.value);
+    });
+    this.render();
+  }
+
+  private input(v: number) {
+    if (v === this.value) return;
+    this.value = v;
+    this.render();
+    this.o.onInput?.(v);
+  }
+
+  set(v: number) {
+    this.value = v;
+    this.render();
+  }
+
+  private render() {
+    const t = clamp(toPos(this.o, this.value), 0, 1);
+    this.fill.style.width = `calc(${t * 100}% )`;
+    this.thumb.style.left = `${t * 100}%`;
+  }
+}
+
+export class NumberField {
+  el: HTMLInputElement;
+  value: number;
+
+  constructor(private o: RangeOpts & { width?: number }) {
+    this.value = o.value;
+    this.el = h('input', { class: 'input num', type: 'text', spellcheck: false, inputMode: 'decimal' });
+    if (o.width) this.el.style.width = `${o.width}px`;
+    this.show();
+    this.el.addEventListener('focus', () => this.el.select());
+    this.el.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        this.commit();
+        this.el.select();
+        e.preventDefault();
+      } else if (e.key === 'Escape') {
+        this.show();
+        this.el.blur();
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const step = (this.o.step ?? 1) * (e.shiftKey ? 10 : 1) * (e.key === 'ArrowUp' ? 1 : -1);
+        this.apply(this.value + step, true);
+        this.el.select();
+      }
+    });
+    this.el.addEventListener('blur', () => this.commit());
+    this.el.addEventListener('wheel', (e) => {
+      if (document.activeElement !== this.el) return;
+      e.preventDefault();
+      const step = (this.o.step ?? 1) * (e.shiftKey ? 10 : 1) * (e.deltaY < 0 ? 1 : -1);
+      this.apply(this.value + step, true);
+    }, { passive: false });
+  }
+
+  private show() {
+    const d = this.o.decimals ?? (this.o.step && this.o.step < 1 ? String(this.o.step).split('.')[1]?.length ?? 0 : 0);
+    this.el.value = Number(this.value.toFixed(d)).toString();
+  }
+
+  private commit() {
+    const raw = this.el.value.replace(',', '.').replace(/[^\d.\-]/g, '');
+    const v = parseFloat(raw);
+    if (Number.isFinite(v)) this.apply(v, true);
+    else this.show();
+  }
+
+  apply(v: number, final: boolean) {
+    v = fixFloat(clamp(v, this.o.min, this.o.max));
+    const changed = v !== this.value;
+    this.value = v;
+    this.show();
+    if (changed) this.o.onInput?.(v);
+    if (final && changed) this.o.onChange?.(v);
+  }
+
+  set(v: number) {
+    this.value = v;
+    if (document.activeElement !== this.el) this.show();
+  }
+}
+
+/** Makes a label scrub its field horizontally (drag left/right to change the value). */
+function scrubby(label: HTMLElement, getV: () => number, setV: (v: number, final: boolean) => void, o: RangeOpts) {
+  label.classList.add('scrub');
+  label.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const x0 = e.clientX;
+    const v0 = getV();
+    const range = o.max - o.min;
+    drag(
+      e,
+      (ev) => {
+        const dx = ev.clientX - x0;
+        let v: number;
+        if (o.log && o.min > 0) v = fromPos(o, toPos(o, v0) + dx / 300);
+        else v = v0 + dx * Math.max(o.step ?? 1, range / 400) * (ev.shiftKey ? 0.1 : 1);
+        setV(fixFloat(clamp(roundTo(v, o.step ?? 0), o.min, o.max)), false);
+      },
+      () => setV(getV(), true),
+    );
+  });
+}
+
+/** Label + slider + number box, for dialogs and panels. */
+export function sliderField(label: string, o: RangeOpts & { inputWidth?: number }) {
+  let value = o.value;
+  const slider = new Slider({
+    ...o,
+    onInput: (v) => {
+      value = v;
+      num.set(v);
+      o.onInput?.(v);
+    },
+    onChange: (v) => o.onChange?.(v),
+  });
+  const num = new NumberField({
+    ...o,
+    width: o.inputWidth,
+    onInput: (v) => {
+      value = v;
+      slider.set(v);
+      o.onInput?.(v);
+    },
+    onChange: (v) => o.onChange?.(v),
+  });
+  const lab = h('label', {}, label);
+  scrubby(lab, () => value, (v, final) => {
+    if (v !== value) {
+      value = v;
+      slider.set(v);
+      num.set(v);
+      o.onInput?.(v);
+    }
+    if (final) o.onChange?.(value);
+  }, o);
+  const el = h('div', { class: 'form-row' }, lab, h('div', { class: 'slider-field' }, slider.el, num.el, o.unit ? h('span', { class: 'unit' }, o.unit) : null));
+  return {
+    el,
+    get value() {
+      return value;
+    },
+    set(v: number) {
+      value = v;
+      slider.set(v);
+      num.set(v);
+    },
+  };
+}
+
+/** Compact control for the options bar: scrubby label, number box and a popup slider. */
+export function numberControl(label: string, o: RangeOpts & { tip?: string; inputWidth?: number }) {
+  let value = o.value;
+  const num = new NumberField({
+    ...o,
+    width: o.inputWidth ?? 40,
+    onInput: (v) => {
+      value = v;
+      o.onInput?.(v);
+    },
+    onChange: (v) => o.onChange?.(v),
+  });
+  const lab = h('span', { class: 'opt-label' }, label);
+  scrubby(lab, () => value, (v, final) => {
+    if (v !== value) {
+      value = v;
+      num.set(v);
+      o.onInput?.(v);
+    }
+    if (final) o.onChange?.(value);
+  }, o);
+  const pop = h('button', { class: 'icon-btn opt-pop', tabIndex: -1 }, icon('chevron-down'));
+  pop.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const r = num.el.getBoundingClientRect();
+    const s = new Slider({
+      ...o,
+      value,
+      onInput: (v) => {
+        value = v;
+        num.set(v);
+        o.onInput?.(v);
+      },
+      onChange: (v) => o.onChange?.(v),
+    });
+    const box = h('div', { class: 'slider-pop' }, s.el);
+    document.body.appendChild(box);
+    box.style.left = `${Math.round(Math.min(innerWidth - 200, r.left - 10))}px`;
+    box.style.top = `${Math.round(r.bottom + 4)}px`;
+    const close = (ev: PointerEvent) => {
+      if (box.contains(ev.target as Node)) return;
+      box.remove();
+      window.removeEventListener('pointerdown', close, true);
+    };
+    window.setTimeout(() => window.addEventListener('pointerdown', close, true));
+  });
+  const el = h('div', { class: 'opt', dataset: o.tip ? { tip: o.tip } : {} }, lab, num.el, o.unit ? h('span', { class: 'unit' }, o.unit) : null, pop);
+  return {
+    el,
+    set(v: number) {
+      value = v;
+      num.set(v);
+    },
+  };
+}
+
+export interface Choice<T> {
+  value: T;
+  label: string;
+  icon?: string;
+  sep?: boolean;
+  swatch?: string;
+}
+
+export class Dropdown<T> {
+  el: HTMLButtonElement;
+  private labelEl: HTMLSpanElement;
+  value: T;
+
+  constructor(private choices: Choice<T>[], value: T, private onChange: (v: T) => void, width?: number) {
+    this.value = value;
+    this.labelEl = h('span', { class: 'dd-label' });
+    this.el = h('button', { class: 'dropdown', type: 'button' }, this.labelEl, icon('chevron-down'));
+    if (width) this.el.style.width = `${width}px`;
+    this.el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      this.open();
+    });
+    this.el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        this.open();
+      }
+    });
+    this.render();
+  }
+
+  setChoices(choices: Choice<T>[]) {
+    this.choices = choices;
+    this.render();
+  }
+
+  private open() {
+    const r = this.el.getBoundingClientRect();
+    const items: MenuItem[] = [];
+    let activeIndex = 0;
+    for (const c of this.choices) {
+      if (c.sep) items.push({ sep: true });
+      if (c.value === this.value) activeIndex = items.length;
+      items.push({ label: c.label, icon: c.icon, swatch: c.swatch, checked: c.value === this.value, action: () => this.pick(c.value) });
+    }
+    openMenu(items, r.left, r.bottom + 1, { minWidth: r.width, owner: this.el, activeIndex });
+  }
+
+  private pick(v: T) {
+    this.value = v;
+    this.render();
+    this.onChange(v);
+  }
+
+  set(v: T) {
+    this.value = v;
+    this.render();
+  }
+
+  private render() {
+    const c = this.choices.find((c) => c.value === this.value);
+    this.labelEl.textContent = c ? c.label : String(this.value);
+  }
+}
+
+export function checkbox(label: string, value: boolean, onChange: (v: boolean) => void, tip?: string) {
+  let v = value;
+  const box = h('span', { class: 'box' });
+  const el = h('label', { class: 'check', tabIndex: 0, dataset: tip ? { tip } : {} }, box, label);
+  const render = () => {
+    el.classList.toggle('on', v);
+    box.replaceChildren(...(v ? [icon('check')] : []));
+  };
+  const toggle = () => {
+    v = !v;
+    render();
+    onChange(v);
+  };
+  el.addEventListener('click', (e) => {
+    e.preventDefault();
+    toggle();
+  });
+  el.addEventListener('keydown', (e) => {
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      toggle();
+    }
+  });
+  render();
+  return {
+    el,
+    set(nv: boolean) {
+      v = nv;
+      render();
+    },
+  };
+}
+
+/** A row of toggle buttons where one is selected. */
+export function segmented<T>(choices: { value: T; label?: string; icon?: string; tip?: string; key?: string }[], value: T, onChange: (v: T) => void) {
+  let v = value;
+  const btns = choices.map((c) => {
+    const b = h('button', { class: `btn small${c.icon && !c.label ? ' icon' : ''}`, type: 'button', tabIndex: -1, dataset: c.tip ? { tip: c.tip, ...(c.key ? { tipKey: c.key } : {}) } : {} }, c.icon ? icon(c.icon) : null, c.label ?? null);
+    b.addEventListener('click', () => {
+      v = c.value;
+      render();
+      onChange(v);
+    });
+    return b;
+  });
+  const el = h('div', { class: 'opt-group' }, btns);
+  const render = () => choices.forEach((c, i) => btns[i].classList.toggle('on', c.value === v));
+  render();
+  return {
+    el,
+    set(nv: T) {
+      v = nv;
+      render();
+    },
+  };
+}
+
+/** A toggle button with an icon. */
+export function toggleButton(iconName: string, value: boolean, onChange: (v: boolean) => void, tip: string, key?: string) {
+  let v = value;
+  const el = h('button', { class: 'icon-btn', type: 'button', tabIndex: -1, dataset: { tip, ...(key ? { tipKey: key } : {}) } }, icon(iconName));
+  const render = () => el.classList.toggle('on', v);
+  el.addEventListener('click', () => {
+    v = !v;
+    render();
+    onChange(v);
+  });
+  render();
+  return {
+    el,
+    set(nv: boolean) {
+      v = nv;
+      render();
+    },
+  };
+}
+
+export function button(label: string, onClick: () => void, opts: { primary?: boolean; danger?: boolean; small?: boolean; icon?: string; tip?: string } = {}) {
+  const cls = ['btn', opts.primary && 'primary', opts.danger && 'danger', opts.small && 'small'].filter(Boolean).join(' ');
+  const b = h('button', { class: cls, type: 'button', dataset: opts.tip ? { tip: opts.tip } : {} }, opts.icon ? icon(opts.icon) : null, label || null);
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+export function iconButton(name: string, tip: string, onClick: (e: MouseEvent) => void, key?: string) {
+  const b = h('button', { class: 'icon-btn', type: 'button', tabIndex: -1, dataset: { tip, ...(key ? { tipKey: key } : {}) } }, icon(name));
+  b.addEventListener('click', onClick);
+  return b;
+}
