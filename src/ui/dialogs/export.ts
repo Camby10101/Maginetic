@@ -142,6 +142,9 @@ export async function exportDialog() {
   );
   if (!SCALES.includes(o.scale)) o.scale = 1;
   dlg.add(row('Format', fmt.el), row('Scale', scale.el), row('Resample', resample.el), specific, sizeInfo);
+  if (doc.frames.length > 1) {
+    dlg.add(h('div', { class: 'form-hint' }, `Saves frame ${doc.frameIndex + 1} of ${doc.frames.length}. For every frame, use Animation › Export Sprite Sheet or Export Animated GIF.`));
+  }
   dlg.button('Cancel', false);
   dlg.button('Export…', true, { primary: true });
   renderSpecific();

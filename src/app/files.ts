@@ -232,7 +232,10 @@ export async function recoverRecord(r: RecoveryRecord) {
     doc.history.clear('Recovered');
     doc.markUnsaved();
     app.addDoc(doc);
-    await recovery.remove(r.id);
+    // keep the work protected until it is saved or closed: the same snapshot, filed under the reopened document
+    await recovery.put({ ...r, id: doc.id });
+    savedVersion.set(doc, doc.revision);
+    if (r.id !== doc.id) await recovery.remove(r.id);
   } catch (err) {
     toast(`Could not recover "${r.name}": ${(err as Error).message}`, 'error');
   }

@@ -24,7 +24,7 @@ export interface AppInfo {
 interface Bridge {
   openFiles(o: { multi?: boolean; filters?: FileFilter[]; title?: string }): Promise<OpenedFile[]>;
   readFile(path: string): Promise<OpenedFile>;
-  saveDialog(o: { defaultPath?: string; filters?: FileFilter[]; title?: string }): Promise<string | null>;
+  saveDialog(o: { defaultPath?: string; filters?: FileFilter[]; title?: string; companions?: string[] }): Promise<string | null>;
   writeFile(path: string, data: Uint8Array): Promise<boolean>;
   clipboardReadImage(): Promise<Uint8Array | null>;
   clipboardWriteImage(png: Uint8Array): Promise<boolean>;
@@ -131,13 +131,22 @@ export const platform = {
     return { path: null, name: o.name };
   },
 
-  /** Asks where to save (desktop app). In the browser the file is downloaded under `name`. */
-  async pickSavePath(o: { name: string; filters: FileFilter[]; title?: string }): Promise<{ path: string | null; name: string } | undefined> {
+  /**
+   * Asks where to save (desktop app). In the browser the file is downloaded under `name`.
+   * `companions` are extensions of files written next to it under the same name (see companion).
+   */
+  async pickSavePath(o: { name: string; filters: FileFilter[]; title?: string; companions?: string[] }): Promise<{ path: string | null; name: string } | undefined> {
     if (bridge) {
-      const p = await bridge.saveDialog({ defaultPath: o.name, filters: o.filters, title: o.title });
+      const p = await bridge.saveDialog({ defaultPath: o.name, filters: o.filters, title: o.title, companions: o.companions });
       return p ? { path: p, name: baseName(p) } : undefined;
     }
     return { path: null, name: o.name };
+  },
+
+  /** The file next to a picked one with the same name and extension `ext` (allowed by pickSavePath's companions). */
+  companion(t: { path: string | null; name: string }, ext: string): { path: string | null; name: string } {
+    const swap = (s: string) => s.replace(/\.[^./\\]*$/, '') + `.${ext}`;
+    return { path: t.path ? swap(t.path) : null, name: swap(t.name) };
   },
 
   /** Writes to a path chosen by pickSavePath (or an opened .mgn/.psd file); downloads in the browser. */

@@ -130,7 +130,8 @@ export class Dialog<T = string> {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       this.close(null);
-    } else if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement)) {
+    } else if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement && e.target.tabIndex >= 0)) {
+      // mouse-only buttons (color chips, presets, segments: tabIndex -1) keep focus after a click; Enter still means OK there
       const primary = this.foot.querySelector<HTMLButtonElement>('[data-primary]');
       if (primary && !primary.disabled) {
         e.preventDefault();

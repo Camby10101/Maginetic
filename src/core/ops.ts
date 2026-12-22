@@ -3,7 +3,7 @@
 import { adjustRegion } from './adjust';
 import { alphaBounds, cloneCanvas, createCanvas, readPixels } from './canvas';
 import type { RGB } from './color';
-import { flattenToCanvas, type Doc } from './doc';
+import type { Doc } from './doc';
 import { FnEntry } from './history';
 import { apply, boundsOfPoints, inflate, intersect, multiply, snapOut, union, type Mat, type Rect } from './geom';
 import {
@@ -91,7 +91,7 @@ function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: num
   doc.structural(
     label,
     () => {
-      for (const l of doc.layers) {
+      doc.forEachCel((l) => {
         if (isRaster(l)) {
           if (l.kind === 'text' && l.text && uniform && !l.mask) {
             const s = l.text;
@@ -102,7 +102,7 @@ function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: num
             const r = renderText(ns, p.x, p.y);
             l.text = ns;
             l.setCanvas(r.canvas, r.x, r.y, null);
-            continue;
+            return;
           }
           const ml = multiply(m, translate(l.x, l.y));
           const r = boundsThrough(ml, l.canvas.width, l.canvas.height);
@@ -114,7 +114,7 @@ function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: num
           l.mask = transformMask(l.mask, m, { x: 0, y: 0, w, h }, interp);
           l.touch();
         }
-      }
+      });
       doc.setSize(w, h);
       if (oldSel) {
         const s = doc.selection;
@@ -174,7 +174,8 @@ export function canvasSize(doc: Doc, w: number, h: number, ax: number, ay: numbe
   doc.structural(
     'Canvas Size',
     () => {
-      doc.layers.forEach((l, i) => {
+      doc.forEachCel((l) => {
+        const i = doc.layers.indexOf(l);
         if (isRaster(l)) {
           if (i === 0 && fill && l.kind === 'raster' && (w > oldW || h > oldH)) {
             const lb = { x: l.x + dx, y: l.y + dy, w: l.canvas.width, h: l.canvas.height };
@@ -222,13 +223,13 @@ export function cropDocument(doc: Doc, r: Rect, deletePixels = true, label = 'Cr
   doc.structural(
     label,
     () => {
-      for (const l of doc.layers) {
+      doc.forEachCel((l) => {
         if (isRaster(l)) {
           if (deletePixels && l.kind === 'raster') {
             const keep = intersect(l.bounds(), r);
             if (!keep) {
               l.setCanvas(createCanvas(1, 1).canvas, 0, 0, l.mask ? createMask(1, 1, true) : null);
-              continue;
+              return;
             }
             const c = createCanvas(keep.w, keep.h);
             c.ctx.drawImage(l.canvas, l.x - keep.x, l.y - keep.y);
@@ -248,7 +249,7 @@ export function cropDocument(doc: Doc, r: Rect, deletePixels = true, label = 'Cr
           l.mask = shiftDocMask(l.mask, r.w, r.h, -r.x, -r.y);
           l.touch();
         }
-      }
+      });
       doc.setSize(r.w, r.h);
       if (oldSel) {
         doc.selection.ctx.drawImage(oldSel, -r.x, -r.y);
@@ -267,7 +268,15 @@ export function cropToSelection(doc: Doc) {
 
 /** Crops away transparent edges, or edges matching the top-left / bottom-right pixel colour. */
 export function trimDocument(doc: Doc, basis: 'transparent' | 'top-left' | 'bottom-right') {
-  const flat = flattenToCanvas(doc);
+  // every frame counts, so trimming never cuts into one of them
+  let b: Rect | null = null;
+  for (let i = 0; i < doc.frames.length; i++) b = union(b, trimBounds(doc, doc.renderFrame(i), basis));
+  if (!b) fail('There is nothing to trim to: the image is empty.');
+  if (b!.x === 0 && b!.y === 0 && b!.w === doc.width && b!.h === doc.height) fail('There are no edges to trim.');
+  cropDocument(doc, b!, true, 'Trim');
+}
+
+function trimBounds(doc: Doc, flat: HTMLCanvasElement, basis: 'transparent' | 'top-left' | 'bottom-right'): Rect | null {
   const ctx = flat.getContext('2d', { willReadFrequently: true })!;
   const img = ctx.getImageData(0, 0, doc.width, doc.height);
   let b: Rect | null;
@@ -284,9 +293,7 @@ export function trimDocument(doc: Doc, basis: 'transparent' | 'top-left' | 'bott
     }
     b = alphaBounds(m, 0);
   }
-  if (!b) fail('There is nothing to trim to: the image is empty.');
-  if (b!.x === 0 && b!.y === 0 && b!.w === doc.width && b!.h === doc.height) fail('There are no edges to trim.');
-  cropDocument(doc, b!, true, 'Trim');
+  return b;
 }
 
 // ---------- layer transforms ----------
@@ -462,27 +469,10 @@ export function mergeDown(doc: Doc) {
   doc.structural(
     'Merge Down',
     () => {
-      const lb = lo.bounds();
-      const ub = isRaster(up) ? intersect(up.bounds(), inflate(doc.rect, Math.max(doc.width, doc.height))) : null;
-      const nb = ub ? union(lb, ub)! : lb;
-      const c = createCanvas(nb.w, nb.h);
-      c.ctx.drawImage(pixelsWithMask(lo), lb.x - nb.x, lb.y - nb.y);
-      if (isRaster(up)) {
-        c.ctx.globalAlpha = up.opacity;
-        c.ctx.globalCompositeOperation = blendOp(up.blend);
-        c.ctx.drawImage(pixelsWithMask(up), up.x - nb.x, up.y - nb.y);
-        c.ctx.globalAlpha = 1;
-        c.ctx.globalCompositeOperation = 'source-over';
-      } else {
-        const mask = up.mask && up.mask.enabled ? { source: up.mask.canvas, x: -nb.x, y: -nb.y } : null;
-        const out = adjustRegion(c.canvas, { x: 0, y: 0, w: nb.w, h: nb.h }, up, mask);
-        c.ctx.globalCompositeOperation = 'copy';
-        c.ctx.drawImage(out, 0, 0, nb.w, nb.h, 0, 0, nb.w, nb.h);
-        c.ctx.globalCompositeOperation = 'source-over';
-      }
-      lo.kind = 'raster';
-      lo.text = null;
-      lo.setCanvas(c.canvas, nb.x, nb.y, null);
+      // the result differs per frame when either layer does
+      if (isRaster(up) && up.animated && !lo.animated && doc.frames.length > 1) doc.makeAnimated(lo, true);
+      if (lo.animated) doc.eachFrame(() => mergeInto(doc, up, lo));
+      else mergeInto(doc, up, lo);
       doc.layers.splice(doc.layers.indexOf(up), 1);
       doc.activeId = lo.id;
       doc.editMask = false;
@@ -491,17 +481,59 @@ export function mergeDown(doc: Doc) {
   );
 }
 
+/** Draws `up` (with its mask, opacity and blend, or its adjustment) into `lo`. */
+function mergeInto(doc: Doc, up: Layer, lo: RasterLayer) {
+  const lb = lo.bounds();
+  const ub = isRaster(up) ? intersect(up.bounds(), inflate(doc.rect, Math.max(doc.width, doc.height))) : null;
+  const nb = ub ? union(lb, ub)! : lb;
+  const c = createCanvas(nb.w, nb.h);
+  c.ctx.drawImage(pixelsWithMask(lo), lb.x - nb.x, lb.y - nb.y);
+  if (isRaster(up)) {
+    c.ctx.globalAlpha = up.opacity;
+    c.ctx.globalCompositeOperation = blendOp(up.blend);
+    c.ctx.drawImage(pixelsWithMask(up), up.x - nb.x, up.y - nb.y);
+    c.ctx.globalAlpha = 1;
+    c.ctx.globalCompositeOperation = 'source-over';
+  } else {
+    const mask = up.mask && up.mask.enabled ? { source: up.mask.canvas, x: -nb.x, y: -nb.y } : null;
+    const out = adjustRegion(c.canvas, { x: 0, y: 0, w: nb.w, h: nb.h }, up, mask);
+    c.ctx.globalCompositeOperation = 'copy';
+    c.ctx.drawImage(out, 0, 0, nb.w, nb.h, 0, 0, nb.w, nb.h);
+    c.ctx.globalCompositeOperation = 'source-over';
+  }
+  lo.kind = 'raster';
+  lo.text = null;
+  lo.setCanvas(c.canvas, nb.x, nb.y, null);
+}
+
+/**
+ * The flattened image as a new layer: one cel per frame when any of the layers is animated,
+ * otherwise a single image shared by every frame.
+ */
+function flattenedLayer(doc: Doc, layers: Layer[], name: string): RasterLayer {
+  const l = new RasterLayer(name, doc.width, doc.height);
+  l.animated = layers.some((x) => isRaster(x) && x.animated);
+  if (l.animated && doc.frames.length > 1) {
+    doc.frames.forEach((f, i) => {
+      const c = cloneCanvas(doc.renderFrame(i)).canvas;
+      l.cels.set(f.id, { canvas: c, x: 0, y: 0, mask: null, kind: 'raster', text: null });
+    });
+    l.setCanvas(l.cels.get(doc.frame.id)!.canvas, 0, 0, null);
+  } else {
+    l.setCanvas(cloneCanvas(doc.renderFrame(doc.frameIndex)).canvas, 0, 0, null);
+  }
+  return l;
+}
+
 export function mergeVisible(doc: Doc) {
   const vis = doc.layers.filter((l) => l.visible);
   if (vis.length < 2) fail('Merging needs at least two visible layers.');
-  const flat = flattenToCanvas(doc);
+  const merged = flattenedLayer(doc, vis, isRaster(vis[0]) ? vis[0].name : 'Merged');
   doc.structural(
     'Merge Visible',
     () => {
       const at = doc.indexOf(vis[0]);
       const keep = doc.layers.filter((l) => !l.visible);
-      const merged = new RasterLayer(isRaster(vis[0]) ? vis[0].name : 'Merged', doc.width, doc.height);
-      merged.setCanvas(flat, 0, 0, null);
       doc.layers = keep;
       doc.layers.splice(Math.min(at, keep.length), 0, merged);
       doc.activeId = merged.id;
@@ -512,12 +544,10 @@ export function mergeVisible(doc: Doc) {
 }
 
 export function flattenImage(doc: Doc) {
-  const flat = flattenToCanvas(doc);
+  const l = flattenedLayer(doc, doc.layers.filter((x) => x.visible), 'Background');
   doc.structural(
     'Flatten Image',
     () => {
-      const l = new RasterLayer('Background', doc.width, doc.height);
-      l.setCanvas(flat, 0, 0, null);
       doc.layers = [l];
       doc.activeId = l.id;
       doc.editMask = false;
@@ -559,6 +589,8 @@ export function layerVia(doc: Doc, cut: boolean) {
       }
       const nl = new RasterLayer(doc.nextLayerName(), r.w, r.h, r.x, r.y);
       nl.setCanvas(c.canvas, r.x, r.y, null);
+      // shared layers give shared copies; from an animated layer only this frame's pixels come
+      nl.animated = src.animated;
       doc.layers.splice(doc.indexOf(src) + 1, 0, nl);
       doc.activeId = nl.id;
       doc.editMask = false;
@@ -573,13 +605,24 @@ export function rasterizeLayer(doc: Doc, layer: Layer) {
   const l = layer as RasterLayer;
   doc.structural(
     'Rasterize Type',
-    () => {
-      l.kind = 'raster';
-      l.text = null;
-      l.setCanvas(cloneCanvas(l.canvas).canvas, l.x, l.y);
-    },
+    () =>
+      eachCelOf(doc, l, () => {
+        if (l.kind !== 'text') return;
+        l.kind = 'raster';
+        l.text = null;
+        l.setCanvas(cloneCanvas(l.canvas).canvas, l.x, l.y);
+      }),
     'text',
   );
+}
+
+/**
+ * Runs fn with each of the layer's cels loaded in turn (once for shared and adjustment layers),
+ * so layer-wide changes such as masks reach every frame. For use inside structural.
+ */
+function eachCelOf(doc: Doc, layer: Layer, fn: () => void) {
+  if (isRaster(layer) && layer.animated && doc.frames.length > 1) doc.eachFrame(() => fn());
+  else fn();
 }
 
 // ---------- masks ----------
@@ -591,22 +634,24 @@ export function addMask(doc: Doc, layer: Layer, mode: MaskMode) {
   if ((mode === 'selection' || mode === 'hide-selection') && !doc.selection.active) mode = mode === 'selection' ? 'reveal' : 'hide';
   doc.structural(
     'Add Layer Mask',
-    () => {
-      if (isRaster(layer)) layer.ensureCovers(doc.rect);
-      const o = maskOrigin(layer);
-      const w = isRaster(layer) ? layer.canvas.width : doc.width;
-      const h = isRaster(layer) ? layer.canvas.height : doc.height;
-      const m = createMask(w, h, mode === 'reveal' || mode === 'hide-selection');
-      if (mode === 'selection') m.ctx.drawImage(doc.selection.canvas, -o.x, -o.y);
-      if (mode === 'hide-selection') {
-        m.ctx.globalCompositeOperation = 'destination-out';
-        m.ctx.drawImage(doc.selection.canvas, -o.x, -o.y);
-        m.ctx.globalCompositeOperation = 'source-over';
-      }
-      layer.mask = m;
-      layer.touch();
-      doc.editMask = true;
-    },
+    () =>
+      eachCelOf(doc, layer, () => {
+        if (layer.mask) return;
+        if (isRaster(layer)) layer.ensureCovers(doc.rect);
+        const o = maskOrigin(layer);
+        const w = isRaster(layer) ? layer.canvas.width : doc.width;
+        const h = isRaster(layer) ? layer.canvas.height : doc.height;
+        const m = createMask(w, h, mode === 'reveal' || mode === 'hide-selection');
+        if (mode === 'selection') m.ctx.drawImage(doc.selection.canvas, -o.x, -o.y);
+        if (mode === 'hide-selection') {
+          m.ctx.globalCompositeOperation = 'destination-out';
+          m.ctx.drawImage(doc.selection.canvas, -o.x, -o.y);
+          m.ctx.globalCompositeOperation = 'source-over';
+        }
+        layer.mask = m;
+        layer.touch();
+        doc.editMask = true;
+      }),
     'mask',
   );
 }
@@ -615,11 +660,12 @@ export function deleteMask(doc: Doc, layer: Layer) {
   if (!layer.mask) fail('This layer has no mask.');
   doc.structural(
     'Delete Layer Mask',
-    () => {
-      layer.mask = null;
-      layer.touch();
-      doc.editMask = false;
-    },
+    () =>
+      eachCelOf(doc, layer, () => {
+        layer.mask = null;
+        layer.touch();
+        doc.editMask = false;
+      }),
     'mask',
   );
 }
@@ -630,15 +676,17 @@ export function applyMask(doc: Doc, layer: Layer) {
   const l = layer as RasterLayer;
   doc.structural(
     'Apply Layer Mask',
-    () => {
-      const c = cloneCanvas(l.canvas);
-      c.ctx.globalCompositeOperation = 'destination-in';
-      c.ctx.drawImage(l.mask!.canvas, 0, 0);
-      l.kind = 'raster';
-      l.text = null;
-      l.setCanvas(c.canvas, l.x, l.y, null);
-      doc.editMask = false;
-    },
+    () =>
+      eachCelOf(doc, l, () => {
+        if (!l.mask) return;
+        const c = cloneCanvas(l.canvas);
+        c.ctx.globalCompositeOperation = 'destination-in';
+        c.ctx.drawImage(l.mask.canvas, 0, 0);
+        l.kind = 'raster';
+        l.text = null;
+        l.setCanvas(c.canvas, l.x, l.y, null);
+        doc.editMask = false;
+      }),
     'mask',
   );
 }
@@ -646,8 +694,12 @@ export function applyMask(doc: Doc, layer: Layer) {
 export function toggleMask(doc: Doc, layer: Layer) {
   const m = layer.mask;
   if (!m) fail('This layer has no mask.');
+  // every frame's mask of an animated layer goes on or off together
+  const all = new Set<LayerMask>([m!]);
+  if (isRaster(layer)) for (const c of layer.cels.values()) if (c.mask) all.add(c.mask);
   const flip = () => {
-    m!.enabled = !m!.enabled;
+    const on = !m!.enabled;
+    for (const x of all) x.enabled = on;
     layer.touch();
     doc.structureChanged();
   };
@@ -660,16 +712,19 @@ export function invertMask(doc: Doc, layer: Layer) {
   if (!m) fail('This layer has no mask.');
   doc.structural(
     'Invert Mask',
-    () => {
-      const c = createCanvas(m!.canvas.width, m!.canvas.height);
-      c.ctx.fillStyle = '#000';
-      c.ctx.fillRect(0, 0, c.canvas.width, c.canvas.height);
-      c.ctx.globalCompositeOperation = 'destination-out';
-      c.ctx.drawImage(m!.canvas, 0, 0);
-      c.ctx.globalCompositeOperation = 'source-over';
-      layer.mask = { canvas: c.canvas, ctx: c.ctx, enabled: m!.enabled };
-      layer.touch();
-    },
+    () =>
+      eachCelOf(doc, layer, () => {
+        const k = layer.mask;
+        if (!k) return;
+        const c = createCanvas(k.canvas.width, k.canvas.height);
+        c.ctx.fillStyle = '#000';
+        c.ctx.fillRect(0, 0, c.canvas.width, c.canvas.height);
+        c.ctx.globalCompositeOperation = 'destination-out';
+        c.ctx.drawImage(k.canvas, 0, 0);
+        c.ctx.globalCompositeOperation = 'source-over';
+        layer.mask = { canvas: c.canvas, ctx: c.ctx, enabled: k.enabled };
+        layer.touch();
+      }),
     'mask',
   );
 }
@@ -720,14 +775,15 @@ export class RegionEdit {
 
   constructor(
     readonly doc: Doc,
-    o: { grow?: boolean; allowText?: boolean; selection?: { canvas: HTMLCanvasElement; bounds: Rect } | null } = {},
+    private readonly o: { grow?: boolean; allowText?: boolean; selection?: { canvas: HTMLCanvasElement; bounds: Rect } | null; which?: 'layer' | 'mask' } = {},
   ) {
     const l = doc.active;
     if (!l) fail('Select a layer first.');
     const layer = l!;
     if (layer.locked) fail(`"${layer.name}" is locked.`);
     if (!layer.visible) fail(`"${layer.name}" is hidden. Show it first.`);
-    const which: 'layer' | 'mask' = doc.editMask && layer.mask ? 'mask' : 'layer';
+    const which: 'layer' | 'mask' = o.which ?? (doc.editMask && layer.mask ? 'mask' : 'layer');
+    if (which === 'mask' && !layer.mask) fail(`"${layer.name}" has no mask here.`);
     if (which === 'layer') {
       if (!isRaster(layer)) fail('Adjustment layers have no pixels. Select its mask, or a pixel layer.');
       if ((layer as RasterLayer).kind === 'text' && !o.allowText) fail('This is a type layer. Rasterize it first (Layer › Rasterize Type).');
@@ -874,6 +930,50 @@ export class RegionEdit {
     const t = this.target();
     this.write(t.ctx, this.rect.x - t.x, this.rect.y - t.y, pixels);
     tx.commit();
+  }
+
+  /** Whether the layer has its own pixels on each frame, so the edit could reach all of them. */
+  get spansFrames(): boolean {
+    return this.doc.frames.length > 1 && isRaster(this.layer) && this.layer.animated;
+  }
+
+  /**
+   * Applies fn to this layer (or its mask) on every frame, as one undo step. Frames with nothing
+   * in the selected area are left alone.
+   */
+  commitAllFrames(label: string, icon: string, fn: RegionFn, pad = 0) {
+    const doc = this.doc;
+    if (doc.live?.kind === 'replace' && doc.live.layer === this.layer) doc.live = null;
+    doc.structural(
+      label,
+      () => {
+        doc.eachFrame(() => {
+          let e: RegionEdit;
+          try {
+            e = new RegionEdit(doc, { ...this.o, which: this.which });
+          } catch {
+            return;
+          }
+          e.replaceTarget(e.compute(fn, pad));
+        });
+      },
+      icon,
+    );
+  }
+
+  /** Writes the new pixels into a copy of the target and puts the copy in its place (undo keeps the old one). */
+  private replaceTarget(pixels: HTMLCanvasElement) {
+    const t = this.target();
+    const copy = createCanvas(t.canvas.width, t.canvas.height);
+    copy.ctx.drawImage(t.canvas, 0, 0);
+    this.write(copy.ctx, this.rect.x - t.x, this.rect.y - t.y, pixels);
+    if (this.which === 'mask') {
+      this.layer.mask = { ...this.layer.mask!, canvas: copy.canvas, ctx: copy.ctx };
+      this.layer.touch();
+    } else {
+      const l = this.layer as RasterLayer;
+      l.setCanvas(copy.canvas, l.x, l.y);
+    }
   }
 }
 

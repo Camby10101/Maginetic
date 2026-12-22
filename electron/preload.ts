@@ -7,7 +7,7 @@ const api = {
   openFiles: (opts: { multi?: boolean; filters?: FileFilter[]; title?: string }) =>
     ipcRenderer.invoke('dialog:openFiles', opts),
   readFile: (path: string) => ipcRenderer.invoke('fs:readFile', path),
-  saveDialog: (opts: { defaultPath?: string; filters?: FileFilter[]; title?: string }) =>
+  saveDialog: (opts: { defaultPath?: string; filters?: FileFilter[]; title?: string; companions?: string[] }) =>
     ipcRenderer.invoke('dialog:save', opts),
   writeFile: (path: string, data: Uint8Array) => ipcRenderer.invoke('fs:writeFile', path, data),
   clipboardReadImage: () => ipcRenderer.invoke('clipboard:readImage'),

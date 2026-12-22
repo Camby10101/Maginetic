@@ -1,9 +1,11 @@
 // The canvas viewport: shows the active document with zoom and pan, draws grids,
 // marching ants and tool overlays, and turns pointer input into tool events.
+import { player } from '../app/animation';
 import type { App } from '../app/app';
 import { settings } from '../app/settings';
-import { checkerPattern, type Ctx } from '../core/canvas';
+import { checkerPattern, createCanvas, type Ctx } from '../core/canvas';
 import type { Doc } from '../core/doc';
+import { isRaster } from '../core/layer';
 import { clamp } from '../core/geom';
 import type { ToolPointer } from '../tools/tool';
 import { cssVar, h } from '../ui/dom';
@@ -74,8 +76,13 @@ export class CanvasView {
       this.app.events.emit('cursor', null);
       this.requestOverlay();
     });
-    o.addEventListener('pointerenter', () => {
-      this.pointer.inside = true;
+    o.addEventListener('pointerenter', (e) => {
+      // also fires when a dialog or the welcome screen closes over a still mouse: take its place now,
+      // or the brush outline would show at the last known spot until the mouse moves
+      const p = this.toPointer(e);
+      Object.assign(this.pointer, { sx: p.sx, sy: p.sy, x: p.x, y: p.y, inside: true });
+      this.lastPointer = p;
+      this.requestOverlay();
     });
     o.addEventListener('dblclick', (e) => {
       if (!this.doc) return;
@@ -148,7 +155,10 @@ export class CanvasView {
       c.width = Math.round(w * dpr);
       c.height = Math.round(h * dpr);
     }
-    if (this.doc && (first || !this.doc.view.initialized)) this.fit();
+    // still showing the fit it opened with (the timeline appearing, the window resized): fit again
+    const d = this.doc;
+    const keptFit = !!d && this.lastFit?.doc === d && d.view.zoom === this.lastFit.zoom && d.view.panX === this.lastFit.panX && d.view.panY === this.lastFit.panY;
+    if (d && (first || !d.view.initialized || keptFit)) this.fit();
     this.clampPan();
     this.requestAll();
     this.app.events.emit('view', undefined);
@@ -233,8 +243,25 @@ export class CanvasView {
     d.view.panX = Math.round((this.w - d.width * z) / 2);
     d.view.panY = Math.round((this.h - d.height * z) / 2);
     d.view.initialized = true;
+    this.lastFit = { doc: d, zoom: d.view.zoom, panX: d.view.panX, panY: d.view.panY };
     this.changed();
   }
+
+  /** Zooms out so half a tile shows on every side of the canvas (for Tile Preview). */
+  fitTiles() {
+    const d = this.doc;
+    if (!d) return;
+    let z = Math.min(this.w / (d.width * 2), this.h / (d.height * 2));
+    if (z >= 1) z = Math.max(1, Math.floor(z));
+    z = clamp(z, MIN_ZOOM, MAX_ZOOM);
+    d.view.zoom = z;
+    d.view.panX = Math.round((this.w - d.width * z) / 2);
+    d.view.panY = Math.round((this.h - d.height * z) / 2);
+    this.changed();
+  }
+
+  /** The view a fit produced, to tell whether the user has zoomed or panned since. */
+  private lastFit: { doc: Doc; zoom: number; panX: number; panY: number } | null = null;
 
   /** 100% zoom, centred on the viewport centre. */
   actualPixels() {
@@ -404,6 +431,32 @@ export class CanvasView {
         vx0, vy0, vx1 - vx0, vy1 - vy0,
         ox + vx0 * z, oy + vy0 * z, (vx1 - vx0) * z, (vy1 - vy0) * z,
       );
+      // onion skin: the neighbouring frames, faint and tinted, behind the current frame's own drawing
+      const onion = this.onionLayer(d);
+      if (onion) ctx.drawImage(onion, vx0, vy0, vx1 - vx0, vy1 - vy0, ox + vx0 * z, oy + vy0 * z, (vx1 - vx0) * z, (vy1 - vy0) * z);
+    }
+
+    // tile preview: the image repeated all around, to check that its edges meet without seams
+    if (settings.tilePreview) {
+      const tw = d.width * z;
+      const th = d.height * z;
+      ctx.imageSmoothingEnabled = z < 1;
+      for (let j = -1; j <= 1; j++) {
+        for (let i = -1; i <= 1; i++) {
+          if (!i && !j) continue;
+          const tx = Math.round(ox + i * tw);
+          const ty = Math.round(oy + j * th);
+          const tw2 = Math.round(ox + (i + 1) * tw) - tx;
+          const th2 = Math.round(oy + (j + 1) * th) - ty;
+          if (tx > W || ty > H || tx + tw2 < 0 || ty + th2 < 0) continue;
+          ctx.save();
+          ctx.translate(tx, ty);
+          ctx.fillStyle = checkerPattern(ctx, settings.checkerSize * s, this.colors.checkerA, this.colors.checkerB);
+          ctx.fillRect(0, 0, tw2, th2);
+          ctx.restore();
+          ctx.drawImage(d.compositor.canvas, tx, ty, tw2, th2);
+        }
+      }
     }
 
     // pixel grid
@@ -428,6 +481,83 @@ export class CanvasView {
     ctx.strokeStyle = this.colors.border;
     ctx.lineWidth = 1;
     ctx.strokeRect(ox - 0.5, oy - 0.5, x1 - ox + 1, y1 - oy + 1);
+  }
+
+  /** Rendered neighbour frames for the onion skin, cached until their pixels change. */
+  private ghosts = new Map<string, { key: string; canvas: HTMLCanvasElement }>();
+  private onion: { key: string; canvas: HTMLCanvasElement } | null = null;
+
+  /**
+   * The onion skin as one doc-sized image: the ghosts together, cut away wherever the current frame
+   * has pixels of its own, so they read as sitting behind it (but still over a shared background).
+   */
+  private onionLayer(d: Doc): HTMLCanvasElement | null {
+    const ghosts = this.onionGhosts(d);
+    if (!ghosts.length) {
+      this.onion = null;
+      return null;
+    }
+    // A stroke being painted changes on every redraw, so then the cut is made afresh each time.
+    const live = !!d.live;
+    const key = `${ghosts.map((g) => `${g.key}@${g.alpha}`).join(',')}|${d.frameStamp(d.frame.id)}|${d.width}x${d.height}`;
+    if (!live && this.onion?.key === key) return this.onion.canvas;
+    const old = this.onion?.canvas;
+    const c = old && old.width === d.width && old.height === d.height ? old : createCanvas(d.width, d.height).canvas;
+    const ctx = c.getContext('2d')!;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.clearRect(0, 0, c.width, c.height);
+    for (const g of ghosts) {
+      ctx.globalAlpha = g.alpha;
+      ctx.drawImage(g.canvas, 0, 0);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.drawImage(d.renderFrame(d.frameIndex, (l) => isRaster(l) && l.animated, live), 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    this.onion = { key: live ? '' : key, canvas: c };
+    return c;
+  }
+
+  private onionGhosts(d: Doc): { canvas: HTMLCanvasElement; alpha: number; key: string }[] {
+    const o = settings.onion;
+    if (!o.on || d.frames.length < 2 || player.playing) {
+      this.ghosts.clear();
+      return [];
+    }
+    const out: { canvas: HTMLCanvasElement; alpha: number; key: string }[] = [];
+    const used = new Set<string>();
+    const add = (i: number, k: number, n: number, tint: string) => {
+      if (i < 0 || i >= d.frames.length || i === d.frameIndex) return;
+      const f = d.frames[i];
+      const id = `${d.id}|${f.id}|${tint}`;
+      const key = `${d.frameStamp(f.id)}|${o.tint}|${d.width}x${d.height}`;
+      used.add(id);
+      let g = this.ghosts.get(id);
+      if (!g || g.key !== key) {
+        // only layers that change from frame to frame: a shared background would just cover the view
+        const src = d.renderFrame(i, (l) => isRaster(l) && l.animated);
+        const c = g && g.canvas.width === d.width && g.canvas.height === d.height ? g.canvas : createCanvas(d.width, d.height).canvas;
+        const gc = c.getContext('2d')!;
+        gc.globalCompositeOperation = 'copy';
+        gc.drawImage(src, 0, 0);
+        if (o.tint) {
+          gc.globalCompositeOperation = 'source-atop';
+          gc.globalAlpha = 0.6;
+          gc.fillStyle = tint;
+          gc.fillRect(0, 0, c.width, c.height);
+          gc.globalAlpha = 1;
+        }
+        gc.globalCompositeOperation = 'source-over';
+        g = { key, canvas: c };
+        this.ghosts.set(id, g);
+      }
+      // nearer frames show stronger
+      out.push({ canvas: g.canvas, alpha: (o.opacity * (n - k + 1)) / n, key: `${id}:${key}` });
+    };
+    for (let k = o.before; k >= 1; k--) add(d.frameIndex - k, k, o.before, '#ff2a2a');
+    for (let k = o.after; k >= 1; k--) add(d.frameIndex + k, k, o.after, '#2a7bff');
+    for (const id of [...this.ghosts.keys()]) if (!used.has(id)) this.ghosts.delete(id);
+    return out;
   }
 
   private drawOverlay() {

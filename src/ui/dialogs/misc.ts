@@ -54,6 +54,19 @@ const EXTRA_KEYS: { label: string; key: string }[] = [
   { label: 'Apply / cancel transform or crop', key: 'Enter / Esc' },
 ];
 
+/** The timeline's mouse actions, listed with the animation keys. */
+const TIMELINE_KEYS: { label: string; key: string }[] = [
+  { label: 'Stop playing', key: 'Esc' },
+  { label: 'Select a run of frames', key: 'Shift+click' },
+  { label: 'Move a frame', key: 'Drag it' },
+  { label: 'Frame duration', key: 'Double-click it' },
+  { label: 'Frame and tag menus', key: 'Right-click' },
+  { label: 'Select a tag\'s frames', key: 'Click the tag' },
+];
+
+/** Animation commands in the order the Animation menu has them. */
+const ANIM_ORDER = ['anim.play', 'anim.first', 'anim.prev', 'anim.next', 'anim.last', 'anim.newFrame', 'anim.newEmptyFrame', 'anim.deleteFrame', 'anim.newTag', 'anim.onion', 'anim.exportSheet', 'anim.exportGif'];
+
 export async function shortcutsDialog() {
   const dlg = new Dialog<boolean>('Keyboard Shortcuts', { icon: 'keyboard', width: 640, className: 'shortcuts-dialog' });
   const search = h('input', { class: 'input wide', type: 'text', placeholder: 'Search shortcuts…', spellcheck: false });
@@ -62,9 +75,16 @@ export async function shortcutsDialog() {
     label: g.tools.map((id) => app.tools.get(id)?.name ?? id).join(' / '),
     key: g.key,
   }));
+  const menus = allShortcuts().sort((a, b) => a.label.localeCompare(b.label));
+  const rank = (id: string) => (ANIM_ORDER.includes(id) ? ANIM_ORDER.indexOf(id) : ANIM_ORDER.length);
+  const anim = menus
+    .filter((m) => m.id.startsWith('anim.'))
+    .sort((a, b) => rank(a.id) - rank(b.id))
+    .map((m) => (m.id === 'anim.play' ? { ...m, label: 'Play / stop' } : m));
   const sections: [string, { label: string; key: string }[]][] = [
     ['Tools', tools],
-    ['Menus', allShortcuts().sort((a, b) => a.label.localeCompare(b.label))],
+    ['Animation', [...anim, ...TIMELINE_KEYS]],
+    ['Menus', menus.filter((m) => !m.id.startsWith('anim.'))],
     ['Canvas & painting', EXTRA_KEYS],
   ];
   const render = () => {

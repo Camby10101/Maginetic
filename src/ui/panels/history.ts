@@ -2,7 +2,7 @@
 import type { App } from '../../app/app';
 import { runCommand } from '../../app/commands';
 import type { PanelContent } from '../dock';
-import { h } from '../dom';
+import { h, reveal } from '../dom';
 import { icon } from '../icons';
 import { iconButton } from '../widgets';
 
@@ -64,6 +64,6 @@ export class HistoryPanel implements PanelContent {
       rows.push(r);
     });
     this.el.replaceChildren(...rows);
-    this.el.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
+    reveal(this.el.querySelector('.current'));
   }
 }

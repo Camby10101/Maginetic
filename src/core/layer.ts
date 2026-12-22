@@ -75,6 +75,7 @@ export type AdjustmentType =
   | 'color-balance'
   | 'black-white'
   | 'photo-filter'
+  | 'channel-mixer'
   | 'invert'
   | 'posterize'
   | 'threshold'
@@ -129,6 +130,20 @@ export abstract class LayerBase {
   }
 }
 
+/**
+ * One frame's pixels of an animated layer. The current frame's cel lives in the layer's own
+ * fields (canvas, x, y, mask, kind, text); the document swaps cels in and out as frames change,
+ * so tools and filters only ever see an ordinary layer.
+ */
+export interface Cel {
+  canvas: HTMLCanvasElement;
+  x: number;
+  y: number;
+  mask: LayerMask | null;
+  kind: 'raster' | 'text';
+  text: TextStyle | null;
+}
+
 export class RasterLayer extends LayerBase {
   kind: 'raster' | 'text' = 'raster';
   canvas: HTMLCanvasElement;
@@ -137,6 +152,13 @@ export class RasterLayer extends LayerBase {
   y = 0;
   alphaLocked = false;
   text: TextStyle | null = null;
+  /**
+   * False when one image is shared by every frame (a background, say). Animated layers keep a
+   * cel per frame in `cels`, keyed by frame id; the entry for the current frame may be stale,
+   * the layer's own fields are the truth for it.
+   */
+  animated = true;
+  cels = new Map<string, Cel>();
 
   constructor(name: string, w: number, h: number, x = 0, y = 0) {
     super(name);
@@ -242,7 +264,47 @@ export function duplicateLayer(l: Layer): Layer {
   d.kind = l.kind;
   d.text = l.text ? { ...l.text, color: { ...l.text.color } } : null;
   if (l.mask) d.mask = cloneMask(l.mask);
+  // the other frames come along; the current frame's entry may be stale (the layer's own fields
+  // are the truth for it), so the copy just made stands in for it
+  d.animated = l.animated;
+  for (const [id, c] of l.cels) d.cels.set(id, c.canvas === l.canvas ? celOf(d) : cloneCel(c));
   return d;
+}
+
+/** The layer's current pixels as a cel. */
+export function celOf(l: RasterLayer): Cel {
+  return { canvas: l.canvas, x: l.x, y: l.y, mask: l.mask, kind: l.kind, text: l.text };
+}
+
+/** Loads a cel into the layer's own fields. `touch` bumps the version (thumbnails refresh). */
+export function applyCel(l: RasterLayer, c: Cel, touch = true) {
+  l.canvas = c.canvas;
+  l.ctx = c.canvas.getContext('2d')!;
+  l.x = c.x;
+  l.y = c.y;
+  l.mask = c.mask;
+  l.kind = c.kind;
+  l.text = c.text;
+  if (touch) l.touch();
+}
+
+/**
+ * The cel with its own copy of the type settings, which the Type tool edits in place. Undo
+ * snapshots keep cels this way so later edits cannot reach back into them. Pixels are shared.
+ */
+export function celWithOwnText(c: Cel): Cel {
+  return c.text ? { ...c, text: { ...c.text, color: { ...c.text.color } } } : c;
+}
+
+export function emptyCel(): Cel {
+  return { canvas: createCanvas(1, 1).canvas, x: 0, y: 0, mask: null, kind: 'raster', text: null };
+}
+
+/** A deep copy of a cel: new canvases, so painting one frame leaves the other alone. */
+export function cloneCel(c: Cel): Cel {
+  const k = createCanvas(c.canvas.width, c.canvas.height);
+  k.ctx.drawImage(c.canvas, 0, 0);
+  return { canvas: k.canvas, x: c.x, y: c.y, mask: c.mask ? cloneMask(c.mask) : null, kind: c.kind, text: c.text ? { ...c.text, color: { ...c.text.color } } : null };
 }
 
 /** Origin (doc coords) of the pixels a mask covers. */

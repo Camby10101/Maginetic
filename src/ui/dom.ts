@@ -111,10 +111,29 @@ export function isTyping(): boolean {
 
 export const isMac = /Mac/.test(navigator.platform);
 
+/** Key names shown in words, where the character alone is too small to see in the pixel font. */
+const KEY_WORDS: Record<string, string> = { ',': 'Comma', '.': 'Period' };
+
 /** Formats a shortcut like "Ctrl+Shift+S" for display. */
 export function fmtKey(k: string): string {
   return k
     .split('+')
-    .map((p) => (p === 'Mod' ? (isMac ? '⌘' : 'Ctrl') : p))
+    .map((p) => (p === 'Mod' ? (isMac ? '⌘' : 'Ctrl') : KEY_WORDS[p] ?? p))
     .join('+');
+}
+
+/**
+ * Scrolls the nearest scrolling box around `el` just enough to show it. Unlike scrollIntoView it
+ * never scrolls anything further out: the window itself must stay put.
+ */
+export function reveal(el: Element | null | undefined) {
+  if (!el) return;
+  let box = el.parentElement;
+  while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+  if (!box || box === document.body || box === document.documentElement) return;
+  const top = box.getBoundingClientRect().top + box.clientTop;
+  const bottom = top + box.clientHeight;
+  const r = el.getBoundingClientRect();
+  if (r.top < top) box.scrollTop -= top - r.top;
+  else if (r.bottom > bottom) box.scrollTop += Math.min(r.bottom - bottom, r.top - top);
 }

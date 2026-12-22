@@ -8,7 +8,7 @@ import { BLEND_MODES, isRaster, maskOrigin, type BlendMode, type Layer } from '.
 import { toggleMask } from '../../core/ops';
 import { editAdjustmentLayer } from '../dialogs/adjust';
 import type { PanelContent } from '../dock';
-import { cssVar, drag, h } from '../dom';
+import { cssVar, drag, h, reveal } from '../dom';
 import { icon } from '../icons';
 import { contextMenu, openMenu, type MenuItem } from '../menu';
 import { Dropdown, iconButton, numberControl } from '../widgets';
@@ -101,6 +101,9 @@ export class LayersPanel implements PanelContent {
     app.onDoc('layers', queue);
     app.onDoc('active', queue);
     app.onDoc('history', queue);
+    // each frame has its own pixels, type and masks
+    app.onDoc('frame', queue);
+    app.onDoc('frames', queue);
     app.onDoc('pixels', () => this.queueThumbs());
     app.events.on('settings', () => {
       this.thumbs.clear();
@@ -243,7 +246,7 @@ export class LayersPanel implements PanelContent {
     const rows: HTMLElement[] = [];
     for (let i = doc.layers.length - 1; i >= 0; i--) rows.push(this.row(doc, doc.layers[i], i));
     this.list.replaceChildren(...rows);
-    this.list.querySelector('.layer-row.active')?.scrollIntoView({ block: 'nearest' });
+    reveal(this.list.querySelector('.layer-row.active'));
   }
 
   private row(doc: Doc, l: Layer, index: number): HTMLElement {
@@ -276,6 +279,12 @@ export class LayersPanel implements PanelContent {
     });
     const flags = h('div', { class: 'lr-flags' });
     if (l.kind === 'text') flags.append(icon('text'));
+    if (isRaster(l) && !l.animated && doc.frames.length > 1) {
+      const pin = icon('pin');
+      pin.classList.add('shared');
+      pin.dataset.tip = 'Same on all frames';
+      flags.append(pin);
+    }
     if (isRaster(l) && l.alphaLocked) flags.append(icon('alpha'));
     if (l.locked) flags.append(icon('lock'));
     const meta: string[] = [];
@@ -424,6 +433,7 @@ export class LayersPanel implements PanelContent {
     }
     items.push({ sep: true }, item('layer.selectPixels'));
     if (raster && l.kind === 'text') items.push(item('layer.rasterize'));
+    if (raster) items.push(item('anim.shared'));
     items.push({ sep: true }, item('layer.mergeDown'), item('layer.mergeVisible'), item('image.flatten'));
     return items;
   }

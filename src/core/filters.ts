@@ -27,6 +27,8 @@ export interface FilterDef {
   id: string;
   label: string;
   group: string;
+  /** Menu shortcut. */
+  key?: string;
   /** No controls: the filter runs straight away. */
   defaults?: () => Record<string, any>;
   controls?: FilterControl[];
@@ -253,6 +255,63 @@ function convolve3(img: ImageData, k: number[], bias: number, gray: boolean): Im
     }
   }
   return out;
+}
+
+// ---------- pixel helpers (pure, so they can be tested without a canvas) ----------
+
+/**
+ * Darkens (amount < 0) or lightens (amount > 0) toward the edges, in an ellipse that fits the
+ * w×h area inside `pad`. Midpoint moves where the falloff starts; feather is how soft it is.
+ */
+export function vignetteData(d: Uint8ClampedArray, w: number, h: number, p: { amount: number; midpoint: number; feather: number }, pad = 0) {
+  const a = Math.min(1, Math.abs(p.amount) / 100);
+  if (!a) return;
+  const rx = Math.max(0.5, (w - 2 * pad) / 2);
+  const ry = Math.max(0.5, (h - 2 * pad) / 2);
+  // distance 1 is the middle of an edge, about 1.41 a corner: by default the falloff runs from
+  // halfway out to the corners, so the corners end up darkest
+  const e0 = 0.15 + (0.7 * p.midpoint) / 100;
+  const e1 = e0 + 0.1 + (1.62 * p.feather) / 100;
+  const lighten = p.amount > 0;
+  for (let y = 0; y < h; y++) {
+    const dy = (y + 0.5 - h / 2) / ry;
+    for (let x = 0; x < w; x++) {
+      const dx = (x + 0.5 - w / 2) / rx;
+      let t = (Math.sqrt(dx * dx + dy * dy) - e0) / (e1 - e0);
+      if (t <= 0) continue;
+      t = t >= 1 ? 1 : t * t * (3 - 2 * t);
+      const k = t * a;
+      const i = (y * w + x) * 4;
+      if (lighten) {
+        d[i] += (255 - d[i]) * k;
+        d[i + 1] += (255 - d[i + 1]) * k;
+        d[i + 2] += (255 - d[i + 2]) * k;
+      } else {
+        d[i] *= 1 - k;
+        d[i + 1] *= 1 - k;
+        d[i + 2] *= 1 - k;
+      }
+    }
+  }
+}
+
+/**
+ * Swaps every visible pixel within `tolerance` (per channel, 0 = exact) of `from` for `to`,
+ * keeping its alpha; `to` null clears them. Returns how many pixels changed.
+ */
+export function replaceColorData(d: Uint8ClampedArray, from: RGB, to: RGB | null, tolerance: number): number {
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    if (!d[i + 3]) continue;
+    if (Math.abs(d[i] - from.r) > tolerance || Math.abs(d[i + 1] - from.g) > tolerance || Math.abs(d[i + 2] - from.b) > tolerance) continue;
+    if (to) {
+      d[i] = to.r;
+      d[i + 1] = to.g;
+      d[i + 2] = to.b;
+    } else d[i + 3] = 0;
+    n++;
+  }
+  return n;
 }
 
 // ---------- definitions ----------
@@ -668,6 +727,22 @@ export const FILTERS: FilterDef[] = [
       return fromData(img);
     },
   },
+  {
+    id: 'vignette',
+    label: 'Vignette',
+    group: 'Render',
+    defaults: () => ({ amount: -50, midpoint: 50, feather: 50 }),
+    controls: [
+      { type: 'slider', key: 'amount', label: 'Amount', min: -100, max: 100 },
+      { type: 'slider', key: 'midpoint', label: 'Midpoint', min: 0, max: 100 },
+      { type: 'slider', key: 'feather', label: 'Feather', min: 0, max: 100 },
+    ],
+    run: (src, p, env) => {
+      const img = getData(src);
+      if (!env.mask) vignetteData(img.data, img.width, img.height, p as { amount: number; midpoint: number; feather: number }, env.pad);
+      return fromData(img);
+    },
+  },
   // Other
   {
     id: 'offset',
@@ -830,6 +905,31 @@ export const FILTERS: FilterDef[] = [
       else pal = toRGBs(paletteById(p.palette)?.colors ?? []);
       if (!pal.length) return src;
       quantize(img, pal, { dither: p.dither as Dither, strength: p.strength / 100, alphaThreshold: p.alpha, ox: env.x, oy: env.y });
+      return fromData(img);
+    },
+  },
+  {
+    id: 'replace-color',
+    label: 'Replace Color',
+    group: 'Pixel Art',
+    key: 'Mod+Shift+R',
+    defaults: () => ({ from: 'fg', fromCustom: '#ffffff', to: 'bg', toCustom: '#000000', tolerance: 0 }),
+    controls: [
+      { type: 'select', key: 'from', label: 'Replace', options: [{ value: 'fg', label: 'Foreground color' }, { value: 'bg', label: 'Background color' }, { value: 'custom', label: 'Custom' }] },
+      { type: 'color', key: 'fromCustom', label: 'Custom color', show: (p) => p.from === 'custom' },
+      {
+        type: 'select',
+        key: 'to',
+        label: 'With',
+        options: [{ value: 'bg', label: 'Background color' }, { value: 'fg', label: 'Foreground color' }, { value: 'clear', label: 'Transparent' }, { value: 'custom', label: 'Custom' }],
+      },
+      { type: 'color', key: 'toCustom', label: 'Custom color', show: (p) => p.to === 'custom' },
+      { type: 'slider', key: 'tolerance', label: 'Tolerance', min: 0, max: 255 },
+    ],
+    run: (src, p, env) => {
+      const img = getData(src);
+      const pick = (v: string, custom: string) => (v === 'fg' ? env.fg : v === 'bg' ? env.bg : rgbOf(custom));
+      replaceColorData(img.data, pick(p.from, p.fromCustom), p.to === 'clear' ? null : pick(p.to, p.toCustom), p.tolerance);
       return fromData(img);
     },
   },

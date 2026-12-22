@@ -1,5 +1,5 @@
 // Popup menus with submenus and keyboard navigation (menubar, dropdowns, context menus).
-import { fmtKey, h } from './dom';
+import { fmtKey, h, reveal } from './dom';
 import { icon } from './icons';
 
 export interface MenuItem {
@@ -93,7 +93,7 @@ class Popup {
     const row = this.rows[i];
     if (row) {
       row.classList.add('active');
-      row.scrollIntoView({ block: 'nearest' });
+      reveal(row);
     }
   }
 

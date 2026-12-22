@@ -3,15 +3,20 @@
 import { readPsd, writePsd, type Layer as PsdLayer, type Psd } from 'ag-psd';
 import { strFromU8, strToU8, unzipSync, zipSync, zlibSync } from 'fflate';
 import { ADJ_DEFS } from '../core/adjust';
-import { canvasToBlob, createCanvas } from '../core/canvas';
-import { Doc, flattenToCanvas } from '../core/doc';
+import { canvasToBlob, cloneCanvas, createCanvas } from '../core/canvas';
+import { Doc, flattenToCanvas, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc';
+import { uid } from '../core/events';
 import {
   AdjustmentLayer,
+  applyCel,
+  celOf,
+  emptyCel,
   isRaster,
   RasterLayer,
   type AdjustmentSpec,
   type AdjustmentType,
   type BlendMode,
+  type Cel,
   type Layer,
   type LayerMask,
   type TextStyle,
@@ -46,6 +51,17 @@ export function sniff(bytes: Uint8Array, ext: string): 'mgn' | 'psd' | 'image' {
 
 // ---------- .mgn ----------
 
+/** One frame's pixels of an animated layer. */
+interface MgnCel {
+  /** Missing: the layer is empty on that frame. */
+  file?: string;
+  x: number;
+  y: number;
+  kind?: 'raster' | 'text';
+  text?: TextStyle | null;
+  mask?: { file: string; enabled: boolean };
+}
+
 interface MgnLayer {
   name: string;
   kind: 'raster' | 'text' | 'adjustment';
@@ -53,6 +69,7 @@ interface MgnLayer {
   locked: boolean;
   opacity: number;
   blend: BlendMode;
+  /** Frame 0's pixels (all a version 1 reader sees). */
   x?: number;
   y?: number;
   alphaLocked?: boolean;
@@ -60,51 +77,108 @@ interface MgnLayer {
   text?: TextStyle | null;
   adj?: AdjustmentSpec;
   mask?: { file: string; enabled: boolean };
+  /** Version 2: false when one image is shared by every frame. */
+  animated?: boolean;
+  /** Version 2: one entry per frame, for animated layers of documents with more than one frame. */
+  cels?: (MgnCel | null)[];
 }
 
 interface MgnDoc {
   format: 'maginetic';
-  version: 1;
+  /** 2 added frames, tags and per-frame layer pixels; version 1 readers open frame 0. */
+  version: 1 | 2;
   app: string;
   width: number;
   height: number;
   ppi: number;
   active: number;
   layers: MgnLayer[];
+  frames?: { duration: number }[];
+  /** The current frame. */
+  frame?: number;
+  tags?: { name: string; from: number; to: number; color: string; dir: TagDir }[];
 }
+
+/** FNV-1a, to spot frames whose pixels are identical. */
+function hashBytes(b: Uint8Array): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < b.length; i++) h = Math.imul(h ^ b[i], 0x01000193);
+  return `${b.length}:${(h >>> 0).toString(16)}`;
+}
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array> {
   const files: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
+  // identical images (unchanged copies of a frame) are stored once
+  const stored = new Map<string, { path: string; png: Uint8Array }[]>();
+  const byCanvas = new Map<HTMLCanvasElement, string>();
+  const put = async (canvas: HTMLCanvasElement, path: string): Promise<string> => {
+    const known = byCanvas.get(canvas);
+    if (known) return known;
+    const p = await putNew(canvas, path);
+    byCanvas.set(canvas, p);
+    return p;
+  };
+  const putNew = async (canvas: HTMLCanvasElement, path: string): Promise<string> => {
+    const png = await encodePNG(canvas);
+    const key = hashBytes(png);
+    const same = stored.get(key)?.find((x) => sameBytes(x.png, png));
+    if (same) return same.path;
+    files[path] = [png, { level: 0 }];
+    stored.set(key, [...(stored.get(key) ?? []), { path, png }]);
+    return path;
+  };
+  doc.stash();
+  const multi = doc.frames.length > 1;
   const layers: MgnLayer[] = [];
   let i = 0;
   for (const l of doc.layers) {
     const e: MgnLayer = { name: l.name, kind: l.kind, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend };
+    let mask = l.mask;
     if (isRaster(l)) {
-      e.x = l.x;
-      e.y = l.y;
+      const c0 = l.animated ? (l.cels.get(doc.frames[0].id) ?? celOf(l)) : celOf(l);
+      e.kind = c0.kind;
+      e.x = c0.x;
+      e.y = c0.y;
       e.alphaLocked = l.alphaLocked;
-      e.file = `layers/${i}.png`;
-      files[e.file] = [await encodePNG(l.canvas), { level: 0 }];
-      if (l.text) e.text = l.text;
+      e.file = await put(c0.canvas, `layers/${i}.png`);
+      if (c0.text) e.text = c0.text;
+      mask = c0.mask;
+      e.animated = l.animated;
+      if (multi && l.animated) {
+        e.cels = [];
+        for (let f = 0; f < doc.frames.length; f++) {
+          const c = l.cels.get(doc.frames[f].id);
+          if (!c) {
+            e.cels.push(null);
+            continue;
+          }
+          const mc: MgnCel = { file: await put(c.canvas, `cels/${i}/${f}.png`), x: c.x, y: c.y, kind: c.kind };
+          if (c.text) mc.text = c.text;
+          if (c.mask) mc.mask = { file: await put(c.mask.canvas, `cels/${i}/${f}-mask.png`), enabled: c.mask.enabled };
+          e.cels.push(mc);
+        }
+      }
     } else {
       e.adj = l.adj;
     }
-    if (l.mask) {
-      e.mask = { file: `masks/${i}.png`, enabled: l.mask.enabled };
-      files[e.mask.file] = [await encodePNG(l.mask.canvas), { level: 0 }];
-    }
+    if (mask) e.mask = { file: await put(mask.canvas, `masks/${i}.png`), enabled: mask.enabled };
     layers.push(e);
     i++;
   }
   const meta: MgnDoc = {
     format: 'maginetic',
-    version: 1,
+    version: 2,
     app: `Maginetic ${appVersion}`,
     width: doc.width,
     height: doc.height,
     ppi: doc.ppi,
     active: Math.max(0, doc.layers.findIndex((l) => l.id === doc.activeId)),
     layers,
+    frames: doc.frames.map((f) => ({ duration: f.duration })),
+    frame: doc.frameIndex,
+    tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, color: t.color, dir: t.dir })),
   };
   files['document.json'] = strToU8(JSON.stringify(meta, null, 1));
   // small preview for file browsers and the recovery list
@@ -135,18 +209,61 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
   if (meta.format !== 'maginetic') throw new Error('This file is not a Maginetic document.');
   const doc = new Doc(name, meta.width, meta.height);
   doc.ppi = meta.ppi || 72;
+  const frames: Frame[] = (Array.isArray(meta.frames) && meta.frames.length ? meta.frames : [{ duration: 100 }]).map((f) => ({
+    id: uid('F'),
+    duration: Math.max(10, Math.min(65_000, Math.round(Number(f?.duration) || 100))),
+  }));
+  const last = frames.length - 1;
+  const tags: Tag[] = (Array.isArray(meta.tags) ? meta.tags : []).flatMap((t, k) => {
+    const from = Math.max(0, Math.min(last, Math.round(Number(t?.from) || 0)));
+    const to = Math.max(from, Math.min(last, Math.round(Number(t?.to) || 0)));
+    const dir: TagDir = t?.dir === 'reverse' || t?.dir === 'pingpong' ? t.dir : 'forward';
+    const color = typeof t?.color === 'string' && /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : TAG_COLORS[k % TAG_COLORS.length];
+    return [{ id: uid('T'), name: String(t?.name ?? `Tag ${k + 1}`).slice(0, 64), from, to, color, dir }];
+  });
+  doc.initFrames(frames, Math.round(Number(meta.frame) || 0), tags);
+  // a file stores identical frames once; every cel still gets its own canvas
+  const decoded = new Map<string, HTMLCanvasElement>();
+  const image = async (path: string | undefined): Promise<HTMLCanvasElement> => {
+    if (!path || !files[path]) return createCanvas(1, 1).canvas;
+    const have = decoded.get(path);
+    if (have) return cloneCanvas(have).canvas;
+    const c = await canvasFromPNG(files[path]);
+    decoded.set(path, c);
+    return c;
+  };
+  const maskOf = async (m: { file: string; enabled: boolean } | undefined): Promise<LayerMask | null> => {
+    if (!m || !files[m.file]) return null;
+    const c = await image(m.file);
+    return { canvas: c, ctx: c.getContext('2d')!, enabled: m.enabled !== false };
+  };
+  const textOf = (t: TextStyle | null | undefined) => (t ? { ...t, color: { ...t.color } } : null);
   for (const e of meta.layers) {
     let layer: Layer;
     if (e.kind === 'adjustment' && e.adj && ADJ_DEFS[e.adj.type]) {
       layer = new AdjustmentLayer(e.name, { type: e.adj.type, params: { ...ADJ_DEFS[e.adj.type].defaults(), ...e.adj.params } });
+      layer.mask = await maskOf(e.mask);
     } else {
-      const c = await canvasFromPNG(e.file ? files[e.file] : undefined);
-      const r = new RasterLayer(e.name, 1, 1, e.x ?? 0, e.y ?? 0);
-      r.setCanvas(c, e.x ?? 0, e.y ?? 0, null);
+      const r = new RasterLayer(e.name, 1, 1);
       r.alphaLocked = !!e.alphaLocked;
-      if (e.kind === 'text' && e.text) {
-        r.kind = 'text';
-        r.text = { ...e.text, color: { ...e.text.color } };
+      r.animated = e.animated !== false;
+      const text0 = e.kind === 'text' ? textOf(e.text) : null;
+      const c0: Cel = { canvas: await image(e.file), x: e.x ?? 0, y: e.y ?? 0, mask: await maskOf(e.mask), kind: text0 ? 'text' : 'raster', text: text0 };
+      if (frames.length > 1 && r.animated && Array.isArray(e.cels)) {
+        for (let f = 0; f < frames.length; f++) {
+          const mc = e.cels[f];
+          let cel: Cel;
+          if (!mc) cel = emptyCel();
+          else {
+            const text = mc.kind === 'text' ? textOf(mc.text) : null;
+            cel = { canvas: await image(mc.file), x: mc.x ?? 0, y: mc.y ?? 0, mask: await maskOf(mc.mask), kind: text ? 'text' : 'raster', text };
+          }
+          r.cels.set(frames[f].id, cel);
+        }
+        applyCel(r, r.cels.get(doc.frame.id)!);
+      } else {
+        // a shared layer, or a file without frames: frame 0's pixels everywhere
+        applyCel(r, c0);
       }
       layer = r;
     }
@@ -154,10 +271,6 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     layer.locked = !!e.locked;
     layer.opacity = typeof e.opacity === 'number' ? e.opacity : 1;
     layer.blend = e.blend ?? 'normal';
-    if (e.mask && files[e.mask.file]) {
-      const mc = await canvasFromPNG(files[e.mask.file]);
-      layer.mask = { canvas: mc, ctx: mc.getContext('2d')!, enabled: e.mask.enabled !== false };
-    }
     doc.layers.push(layer);
     doc.layerCounter++;
   }
@@ -339,6 +452,9 @@ export function importPSD(bytes: Uint8Array, name: string): { doc: Doc; warnings
 
 export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
   const warnings: string[] = [];
+  if (doc.frames.length > 1) {
+    warnings.push(`PSD files have no frames, so only frame ${doc.frameIndex + 1} of ${doc.frames.length} was saved. Keep a .mgn copy for the animation.`);
+  }
   const children: PsdLayer[] = [];
   for (const l of doc.layers) {
     if (!isRaster(l)) {

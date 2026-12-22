@@ -403,6 +403,21 @@ export const ADJ_DEFS: Record<AdjustmentType, AdjDef> = {
       return [matrixPrim([fr, 0, 0, 0, 0, 0, fg, 0, 0, 0, 0, 0, fb, 0, 0, 0, 0, 0, 1, 0])];
     },
   },
+  'channel-mixer': {
+    type: 'channel-mixer',
+    label: 'Channel Mixer',
+    defaults: () => ({ red: [100, 0, 0], green: [0, 100, 0], blue: [0, 0, 100] }),
+    controls: (['red', 'green', 'blue'] as const).flatMap((out): AdjControl[] => [
+      { type: 'heading', label: `${out[0].toUpperCase()}${out.slice(1)} output` },
+      { type: 'slider', key: `${out}.0`, label: 'From red', min: -200, max: 200, unit: '%' },
+      { type: 'slider', key: `${out}.1`, label: 'From green', min: -200, max: 200, unit: '%' },
+      { type: 'slider', key: `${out}.2`, label: 'From blue', min: -200, max: 200, unit: '%' },
+    ]),
+    prims: (p) => {
+      const row = (v: number[]) => [v[0] / 100, v[1] / 100, v[2] / 100, 0, 0];
+      return [matrixPrim([...row(p.red), ...row(p.green), ...row(p.blue), 0, 0, 0, 1, 0])];
+    },
+  },
   invert: {
     type: 'invert',
     label: 'Invert',
@@ -472,6 +487,7 @@ export const ADJ_ORDER: AdjustmentType[] = [
   'color-balance',
   'black-white',
   'photo-filter',
+  'channel-mixer',
   'invert',
   'posterize',
   'threshold',

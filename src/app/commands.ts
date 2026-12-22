@@ -113,8 +113,8 @@ export function commandForCombo(combo: string): string | undefined {
   return byKey.get(combo);
 }
 
-export function allShortcuts(): { label: string; key: string }[] {
-  const out: { label: string; key: string }[] = [];
-  for (const c of commands.values()) if (c.key) out.push({ label: c.label.replace(/…$/, ''), key: c.key });
+export function allShortcuts(): { id: string; label: string; key: string }[] {
+  const out: { id: string; label: string; key: string }[] = [];
+  for (const c of commands.values()) if (c.key) out.push({ id: c.id, label: c.label.replace(/…$/, ''), key: c.key });
   return out;
 }

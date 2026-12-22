@@ -12,12 +12,18 @@ import {
   type PixelTarget,
 } from './history';
 import {
+  applyCel,
+  celOf,
+  celWithOwnText,
+  cloneCel,
+  emptyCel,
   getProps,
   isRaster,
   maskOrigin,
   RasterLayer,
   setProps,
   type AdjustmentSpec,
+  type Cel,
   type Layer,
   type LayerMask,
   type LayerProps,
@@ -70,6 +76,50 @@ export interface DocEvents extends Record<string, unknown> {
   resize: void;
   active: void;
   dirty: void;
+  /** The current frame changed (emitted before the 'pixels' that redraws it). */
+  frame: void;
+  /** Frames or tags were added, removed, reordered or retimed. */
+  frames: void;
+}
+
+/** One animation frame. Layers keep their pixels for it in their cels, keyed by `id`. */
+export interface Frame {
+  id: string;
+  /** How long the frame shows, in milliseconds. */
+  duration: number;
+}
+
+export type TagDir = 'forward' | 'reverse' | 'pingpong';
+
+/** A named run of frames (walk, idle, attack...), exported as its own animation. */
+export interface Tag {
+  id: string;
+  name: string;
+  /** First and last frame index, inclusive. */
+  from: number;
+  to: number;
+  color: string;
+  dir: TagDir;
+}
+
+export const TAG_COLORS = ['#e0565b', '#f2a541', '#f7e26b', '#5fcf80', '#4fa3e0', '#9a6bd8', '#e86fb3', '#8a8f9e'];
+
+/** Tags after a frame is inserted right after index `after` (-1: at the start). Tags holding `after` grow. */
+export function tagsAfterInsert(tags: Tag[], after: number): Tag[] {
+  return tags.map((t) =>
+    t.from > after ? { ...t, from: t.from + 1, to: t.to + 1 } : t.to >= after ? { ...t, to: t.to + 1 } : { ...t },
+  );
+}
+
+/** Tags after frame `i` is deleted. A tag left with no frames goes. */
+export function tagsAfterDelete(tags: Tag[], i: number): Tag[] {
+  const out: Tag[] = [];
+  for (const t of tags) {
+    const from = t.from > i ? t.from - 1 : t.from;
+    const to = t.to >= i ? t.to - 1 : t.to;
+    if (to >= from) out.push({ ...t, from, to });
+  }
+  return out;
 }
 
 interface LayerSnapshot {
@@ -83,6 +133,8 @@ interface LayerSnapshot {
   kind?: 'raster' | 'text';
   text?: TextStyle | null;
   adj?: AdjustmentSpec;
+  animated?: boolean;
+  cels?: [string, Cel][];
 }
 
 export interface DocState {
@@ -91,6 +143,9 @@ export interface DocState {
   layers: LayerSnapshot[];
   activeId: string | null;
   selection: SelSnapshot | null;
+  frames: Frame[];
+  frameIndex: number;
+  tags: Tag[];
 }
 
 export class PixelTx {
@@ -138,7 +193,8 @@ export class Doc {
   filePath: string | null = null;
   /** Resolution in pixels per inch (metadata only). */
   ppi = 72;
-  view = { zoom: 1, panX: 0, panY: 0, initialized: false };
+  /** View state. `timeline` overrides whether the timeline shows (undefined: automatic). */
+  view: { zoom: number; panX: number; panY: number; initialized: boolean; timeline?: boolean } = { zoom: 1, panX: 0, panY: 0, initialized: false };
   layerCounter = 0;
   private savedMarker: HistoryEntry | 'base' | null = 'base';
   /** Set when the document was created from scratch and never saved. */
@@ -146,16 +202,37 @@ export class Doc {
   /** Goes up on every history change (push, merge, undo, redo, jump), for autosave. */
   revision = 0;
 
+  // ---------- animation ----------
+  /** Always at least one. A photo is a one-frame document. */
+  frames: Frame[] = [{ id: uid('F'), duration: 100 }];
+  frameIndex = 0;
+  tags: Tag[] = [];
+  /** The frame whose cels the layers hold right now (it differs from the current one only inside withFrame). */
+  private loaded: string;
+  /** True while the layers hold another frame for a moment (rendering thumbnails, onion skins, exports). */
+  switchingFrame = false;
+  private frameComp: Compositor | null = null;
+  private liveComp: Compositor | null = null;
+  private stamps = new Map<string, number>();
+  private stampAll = 0;
+  private stampSig = '';
+
   constructor(name: string, width: number, height: number) {
     this.name = name;
     this.width = width;
     this.height = height;
+    this.loaded = this.frames[0].id;
     this.selection = new Selection(width, height);
     this.history = new History('New');
     this.history.onChange = () => {
       this.revision++;
       this.events.emit('history', undefined);
       this.events.emit('dirty', undefined);
+    };
+    this.history.frameOf = () => this.loaded;
+    this.history.gotoFrame = (id) => {
+      const i = this.frames.findIndex((f) => f.id === id);
+      if (i >= 0) this.gotoFrame(i);
     };
     this.compositor = new Compositor(this);
   }
@@ -221,14 +298,373 @@ export class Doc {
   markPixels(rect: Rect | null) {
     const r = rect ? intersect(rect, this.rect) : null;
     if (rect && !r) return;
+    this.bumpFrame();
     this.compositor.invalidate(r);
     this.events.emit('pixels', r);
   }
 
   structureChanged() {
+    this.bumpFrame();
     this.compositor.invalidate(null);
     this.events.emit('layers', undefined);
     this.events.emit('pixels', null);
+  }
+
+  private bumpFrame() {
+    if (this.switchingFrame) return;
+    this.stamps.set(this.loaded, (this.stamps.get(this.loaded) ?? 0) + 1);
+  }
+
+  /**
+   * Changes whenever frame `id` may look different, for caches of frame renders (timeline
+   * thumbnails, onion skins). Edits to animated layers touch only their frame; edits to shared
+   * layers, adjustments, layer properties or the canvas touch every frame.
+   */
+  frameStamp(id: string): string {
+    let sig = `${this.width}x${this.height}`;
+    for (const l of this.layers) {
+      sig += `|${l.id}${l.visible ? 'v' : 'h'}${l.opacity}${l.blend}${l.mask?.enabled ? 'm' : ''}`;
+      sig += isRaster(l) && l.animated ? 'a' : l.version;
+    }
+    if (sig !== this.stampSig) {
+      this.stampSig = sig;
+      this.stampAll++;
+    }
+    return `${this.stampAll}.${this.stamps.get(id) ?? 0}`;
+  }
+
+  // ---------- animation frames ----------
+
+  get frame(): Frame {
+    return this.frames[this.frameIndex];
+  }
+
+  get loadedFrameId(): string {
+    return this.loaded;
+  }
+
+  /** Total running time in milliseconds. */
+  get duration(): number {
+    return this.frames.reduce((s, f) => s + f.duration, 0);
+  }
+
+  /** Saves the animated layers' pixels into their cels for the frame they hold. */
+  stash() {
+    for (const l of this.layers) if (isRaster(l) && l.animated) l.cels.set(this.loaded, celOf(l));
+  }
+
+  /** Loads frame `id` into the animated layers (stash first). A layer with no cel there gets an empty one. */
+  private load(id: string, touch: boolean) {
+    for (const l of this.layers) {
+      if (!isRaster(l) || !l.animated) continue;
+      let c = l.cels.get(id);
+      if (!c) {
+        c = emptyCel();
+        l.cels.set(id, c);
+      }
+      applyCel(l, c, touch);
+    }
+    this.loaded = id;
+  }
+
+  /** Sets the frames of a document being built (opening a file). Not undoable. */
+  initFrames(frames: Frame[], index: number, tags: Tag[]) {
+    this.frames = frames.length ? frames : [{ id: uid('F'), duration: 100 }];
+    this.frameIndex = Math.max(0, Math.min(this.frames.length - 1, index));
+    this.tags = tags;
+    this.loaded = this.frame.id;
+  }
+
+  /** Makes frame i current. Refused (false) while a live edit (a stroke, a transform) is in progress. */
+  gotoFrame(i: number): boolean {
+    i = Math.max(0, Math.min(this.frames.length - 1, Math.round(i)));
+    const f = this.frames[i];
+    if (f.id === this.loaded) {
+      if (this.frameIndex !== i) {
+        this.frameIndex = i;
+        this.events.emit('frame', undefined);
+      }
+      return true;
+    }
+    if (this.live) return false;
+    this.stash();
+    this.frameIndex = i;
+    this.load(f.id, true);
+    const a = this.active;
+    if (this.editMask && a && !a.mask) this.editMask = false;
+    this.compositor.invalidate(null);
+    this.switchingFrame = true;
+    try {
+      this.events.emit('frame', undefined);
+      this.events.emit('pixels', null);
+    } finally {
+      this.switchingFrame = false;
+    }
+    return true;
+  }
+
+  /**
+   * Runs fn with frame i's cels loaded into the layers, then puts the current frame back.
+   * For reading and rendering only: changes fn makes to the layers are not kept.
+   */
+  withFrame<T>(i: number, fn: () => T): T {
+    const f = this.frames[i];
+    if (!f || f.id === this.loaded) return fn();
+    const home = this.loaded;
+    this.stash();
+    const was = this.switchingFrame;
+    this.switchingFrame = true;
+    try {
+      this.load(f.id, false);
+      return fn();
+    } finally {
+      this.load(home, false);
+      this.switchingFrame = was;
+    }
+  }
+
+  /**
+   * Loads each frame in turn for a whole-document change (inside structural), keeping what fn
+   * does to the layers on that frame, then goes back to the current frame.
+   */
+  eachFrame(fn: (index: number, frame: Frame) => void) {
+    const home = this.loaded;
+    this.stash();
+    try {
+      this.frames.forEach((f, i) => {
+        this.load(f.id, false);
+        fn(i, f);
+        this.stash();
+      });
+    } finally {
+      this.load(home, false);
+    }
+  }
+
+  /**
+   * Runs fn on every layer's pixels on every frame, for whole-document changes (inside
+   * structural): adjustment and shared layers once, animated layers once per frame.
+   */
+  forEachCel(fn: (l: Layer) => void) {
+    const layers = [...this.layers];
+    const anim = (l: Layer) => isRaster(l) && l.animated;
+    for (const l of layers) if (!anim(l)) fn(l);
+    this.eachFrame(() => {
+      for (const l of layers) if (anim(l)) fn(l);
+    });
+  }
+
+  /**
+   * Frame i flattened, without live previews. `only` limits the layers drawn (onion skins draw
+   * animated layers only). The canvas is shared: copy it before the next call.
+   * `live` draws the edit in progress (a stroke being painted), for the current frame only.
+   */
+  renderFrame(i: number, only?: (l: Layer) => boolean, live = false): HTMLCanvasElement {
+    live = live && i === this.frameIndex && !!this.live;
+    let c = live ? this.liveComp : this.frameComp;
+    if (!c) {
+      c = new Compositor(this, { live });
+      if (live) this.liveComp = c;
+      else this.frameComp = c;
+    }
+    if (c.canvas.width !== this.width || c.canvas.height !== this.height) c.resize();
+    c.only = only ?? null;
+    c.invalidate(null);
+    this.withFrame(i, () => c.render());
+    return c.canvas;
+  }
+
+  /**
+   * Makes a raster layer shared by all frames (keeping this frame's pixels) or animated (copying
+   * them to every frame). Not undoable by itself: for use inside structural.
+   */
+  makeAnimated(l: RasterLayer, animated: boolean) {
+    if (l.animated === animated) return;
+    if (!animated) {
+      l.animated = false;
+      l.cels.clear();
+      return;
+    }
+    l.animated = true;
+    l.cels.clear();
+    const cur = celOf(l);
+    for (const f of this.frames) l.cels.set(f.id, f.id === this.loaded ? cur : cloneCel(cur));
+  }
+
+  /** "Same on All Frames" (false) or "Different on Each Frame" (true), undoable. */
+  setLayerAnimated(l: RasterLayer, animated: boolean) {
+    if (l.animated === animated) return;
+    const bytes = animated ? l.canvas.width * l.canvas.height * 4 * (this.frames.length - 1) : 0;
+    this.structural(
+      animated ? 'Different on Each Frame' : 'Same on All Frames',
+      () => {
+        this.stash();
+        this.makeAnimated(l, animated);
+      },
+      'film',
+      bytes,
+    );
+  }
+
+  /** Inserts a frame after the current one, a copy of it or empty, and goes to it. */
+  addFrame(copy = true) {
+    this.stash();
+    let bytes = 0;
+    if (copy) {
+      for (const l of this.layers) if (isRaster(l) && l.animated) bytes += l.canvas.width * l.canvas.height * 4;
+    }
+    this.structural(
+      copy ? 'New Frame' : 'New Empty Frame',
+      () => {
+        const src = this.frame;
+        const f: Frame = { id: uid('F'), duration: src.duration };
+        for (const l of this.layers) {
+          if (!isRaster(l) || !l.animated) continue;
+          const c = l.cels.get(src.id);
+          l.cels.set(f.id, copy && c ? cloneCel(c) : emptyCel());
+        }
+        this.tags = tagsAfterInsert(this.tags, this.frameIndex);
+        this.frames.splice(this.frameIndex + 1, 0, f);
+        this.frameIndex++;
+        this.load(f.id, true);
+      },
+      copy ? 'frame-add' : 'frame-empty',
+      bytes,
+    );
+  }
+
+  /** Deletes frame i (the current one by default). The last frame cannot go. */
+  deleteFrame(i = this.frameIndex): boolean {
+    return this.deleteFrames([i]);
+  }
+
+  /** Deletes frames; at least one must stay. If the current frame goes, the one before the run becomes current. */
+  deleteFrames(indices: number[]): boolean {
+    const list = [...new Set(indices)].filter((i) => !!this.frames[i]).sort((a, b) => b - a);
+    if (!list.length || list.length >= this.frames.length) return false;
+    this.structural(
+      list.length > 1 ? 'Delete Frames' : 'Delete Frame',
+      () => {
+        this.stash();
+        const cur = this.frame;
+        for (const i of list) {
+          const f = this.frames[i];
+          for (const l of this.layers) if (isRaster(l)) l.cels.delete(f.id);
+          this.frames.splice(i, 1);
+          this.tags = tagsAfterDelete(this.tags, i);
+        }
+        let idx = this.frames.indexOf(cur);
+        if (idx < 0) idx = Math.max(0, Math.min(this.frames.length - 1, list[list.length - 1] - 1));
+        this.frameIndex = idx;
+        this.load(this.frame.id, true);
+      },
+      'trash',
+      0,
+    );
+    return true;
+  }
+
+  /** Reverses the order of frames a..b. Tags keep their positions. */
+  reverseFrames(a: number, b: number) {
+    const lo = Math.max(0, Math.min(a, b));
+    const hi = Math.min(this.frames.length - 1, Math.max(a, b));
+    if (hi <= lo) return;
+    this.structural(
+      'Reverse Frames',
+      () => {
+        const cur = this.frame;
+        const run = this.frames.slice(lo, hi + 1).reverse();
+        this.frames.splice(lo, run.length, ...run);
+        this.frameIndex = this.frames.indexOf(cur);
+      },
+      'film',
+      0,
+    );
+  }
+
+  /**
+   * Moves the run of frames a..b so it starts at index `to`. The current frame stays current, and
+   * tags keep their positions.
+   */
+  moveFrames(a: number, b: number, to: number) {
+    if (a > b) [a, b] = [b, a];
+    if (!this.frames[a] || !this.frames[b]) return;
+    const n = b - a + 1;
+    to = Math.max(0, Math.min(this.frames.length - n, to));
+    if (to === a) return;
+    this.structural(
+      n > 1 ? 'Move Frames' : 'Move Frame',
+      () => {
+        this.stash();
+        const cur = this.frame.id;
+        const run = this.frames.splice(a, n);
+        this.frames.splice(to, 0, ...run);
+        this.frameIndex = this.frames.findIndex((f) => f.id === cur);
+        this.load(cur, true);
+      },
+      'film',
+      0,
+    );
+  }
+
+  /** Sets how long the given frames show, in milliseconds. */
+  setFrameDuration(indices: number[], ms: number) {
+    ms = Math.max(10, Math.min(65_000, Math.round(ms)));
+    const list = indices.filter((i) => this.frames[i] && this.frames[i].duration !== ms);
+    if (!list.length) return;
+    this.structural(
+      list.length > 1 ? 'Frame Durations' : 'Frame Duration',
+      () => {
+        for (const i of list) this.frames[i].duration = ms;
+      },
+      'film',
+      0,
+    );
+  }
+
+  /** Adds a tag over frames from..to (one undo step) and returns it. */
+  addTag(from: number, to: number, name?: string, o: { color?: string; dir?: TagDir } = {}): Tag {
+    const lo = Math.max(0, Math.min(from, to));
+    const hi = Math.min(this.frames.length - 1, Math.max(from, to));
+    const used = new Set(this.tags.map((t) => t.color));
+    const color = o.color ?? TAG_COLORS.find((c) => !used.has(c)) ?? TAG_COLORS[this.tags.length % TAG_COLORS.length];
+    const t: Tag = { id: uid('T'), name: name ?? this.nextTagName(), from: lo, to: hi, color, dir: o.dir ?? 'forward' };
+    this.structural('New Tag', () => this.tags.push(t), 'tag', 0);
+    return t;
+  }
+
+  private nextTagName() {
+    const names = new Set(this.tags.map((t) => t.name));
+    for (let i = 1; ; i++) if (!names.has(`Tag ${i}`)) return `Tag ${i}`;
+  }
+
+  updateTag(id: string, patch: Partial<Omit<Tag, 'id'>>, label = 'Tag Properties') {
+    const t = this.tags.find((x) => x.id === id);
+    if (!t) return;
+    this.structural(
+      label,
+      () => {
+        const i = this.tags.indexOf(t);
+        const n = { ...t, ...patch };
+        n.from = Math.max(0, Math.min(this.frames.length - 1, Math.min(n.from, n.to)));
+        n.to = Math.max(n.from, Math.min(this.frames.length - 1, Math.max(patch.from ?? t.from, patch.to ?? t.to)));
+        this.tags[i] = n;
+      },
+      'tag',
+      0,
+    );
+  }
+
+  removeTag(id: string) {
+    if (!this.tags.some((t) => t.id === id)) return;
+    this.structural('Delete Tag', () => (this.tags = this.tags.filter((t) => t.id !== id)), 'tag', 0);
+  }
+
+  /** The tag the current frame is in (the innermost one when tags overlap). */
+  tagAt(i = this.frameIndex): Tag | null {
+    let best: Tag | null = null;
+    for (const t of this.tags) if (i >= t.from && i <= t.to && (!best || t.to - t.from < best.to - best.from)) best = t;
+    return best;
   }
 
   // ---------- pixel targets & transactions ----------
@@ -454,11 +890,15 @@ export class Doc {
   // ---------- whole-document state ----------
 
   captureState(): DocState {
+    this.stash();
     return {
       width: this.width,
       height: this.height,
       activeId: this.activeId,
       selection: this.selection.snapshot(),
+      frames: this.frames.map((f) => ({ ...f })),
+      frameIndex: this.frameIndex,
+      tags: this.tags.map((t) => ({ ...t })),
       layers: this.layers.map((layer) => {
         const s: LayerSnapshot = {
           layer,
@@ -472,6 +912,8 @@ export class Doc {
           s.y = layer.y;
           s.kind = layer.kind;
           s.text = layer.text ? { ...layer.text, color: { ...layer.text.color } } : null;
+          s.animated = layer.animated;
+          s.cels = [...layer.cels].map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]);
         } else {
           s.adj = JSON.parse(JSON.stringify(layer.adj));
         }
@@ -488,6 +930,11 @@ export class Doc {
       this.selection.resize(s.width, s.height);
       this.compositor.resize();
     }
+    this.frames = s.frames.map((f) => ({ ...f }));
+    this.frameIndex = s.frameIndex;
+    this.tags = s.tags.map((t) => ({ ...t }));
+    this.loaded = this.frames[this.frameIndex].id;
+    this.stampAll++;
     this.layers = s.layers.map((ls) => {
       const l = ls.layer;
       setProps(l, ls.props);
@@ -497,6 +944,8 @@ export class Doc {
         l.setCanvas(ls.canvas!, ls.x!, ls.y!, ls.mask);
         l.kind = ls.kind!;
         l.text = ls.text ? { ...ls.text, color: { ...ls.text.color } } : null;
+        l.animated = ls.animated ?? true;
+        l.cels = new Map((ls.cels ?? []).map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]));
       } else if (ls.adj) {
         l.adj = JSON.parse(JSON.stringify(ls.adj));
         l.touch();
@@ -509,21 +958,45 @@ export class Doc {
     this.structureChanged();
     this.events.emit('selection', undefined);
     this.events.emit('active', undefined);
+    this.events.emit('frames', undefined);
+    this.events.emit('frame', undefined);
   }
 
   /**
    * Runs a whole-document operation (resize, crop, flatten...) as one undoable step.
    * The operation must replace canvases rather than draw into existing ones.
    */
-  structural(label: string, fn: () => void, icon?: string) {
+  structural(label: string, fn: () => void, icon?: string, bytes?: number) {
     const before = this.captureState();
     fn();
     const after = this.captureState();
     if (after.width !== before.width || after.height !== before.height) this.events.emit('resize', undefined);
+    this.stampAll++;
     this.structureChanged();
     this.events.emit('selection', undefined);
-    const bytes = after.layers.reduce((s, l) => s + (l.canvas ? l.canvas.width * l.canvas.height * 4 : 0), 0);
-    this.record(label, () => this.restoreState(before), () => this.restoreState(after), bytes, icon);
+    this.events.emit('frames', undefined);
+    this.events.emit('frame', undefined);
+    if (bytes === undefined) {
+      // canvases the operation made: the after state's, counting each once
+      const seen = new Set<HTMLCanvasElement>();
+      const old = new Set<HTMLCanvasElement>();
+      for (const l of before.layers) {
+        if (l.canvas) old.add(l.canvas);
+        for (const [, c] of l.cels ?? []) old.add(c.canvas);
+      }
+      bytes = 0;
+      for (const l of after.layers) {
+        for (const c of [l.canvas, ...(l.cels ?? []).map(([, x]) => x.canvas)]) {
+          if (!c || seen.has(c) || old.has(c)) continue;
+          seen.add(c);
+          bytes += c.width * c.height * 4;
+        }
+      }
+    }
+    // restoring a whole state puts back its own frame: no need to go to the entry's frame first
+    const entry = new FnEntry(label, () => this.restoreState(before), () => this.restoreState(after), bytes, icon);
+    entry.frame = null;
+    this.history.push(entry);
   }
 
   /** Sets document size and resizes internal buffers (used inside structural operations). */

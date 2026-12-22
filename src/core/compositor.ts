@@ -1,7 +1,7 @@
 import { createCanvas, resetCtx, scratchCanvas, type Ctx } from './canvas';
 import type { Doc, StrokeLive } from './doc';
 import { intersect, union, type Rect } from './geom';
-import { blendOp, isRaster, maskOrigin, type AdjustmentLayer, type RasterLayer } from './layer';
+import { blendOp, isRaster, maskOrigin, type AdjustmentLayer, type Layer, type RasterLayer } from './layer';
 import type { Selection } from './selection';
 
 /**
@@ -59,8 +59,13 @@ export class Compositor {
   version = 0;
   private dirty: Rect | null = null;
   static adjustHook: AdjustHook | null = null;
+  /** Draws live edits (strokes, previews). Off for renders of other frames. */
+  private useLive: boolean;
+  /** When set, only layers it accepts are drawn. */
+  only: ((l: Layer) => boolean) | null = null;
 
-  constructor(private doc: Doc) {
+  constructor(private doc: Doc, opts: { live?: boolean } = {}) {
+    this.useLive = opts.live ?? true;
     const c = createCanvas(doc.width, doc.height);
     this.canvas = c.canvas;
     this.ctx = c.ctx;
@@ -98,6 +103,7 @@ export class Compositor {
     ctx.clearRect(R.x, R.y, R.w, R.h);
     for (const layer of this.doc.layers) {
       if (!layer.visible) continue;
+      if (this.only && !this.only(layer)) continue;
       if (isRaster(layer)) this.drawRaster(layer, R);
       else this.drawAdjustment(layer, R);
     }
@@ -108,7 +114,7 @@ export class Compositor {
 
   private drawRaster(layer: RasterLayer, R: Rect) {
     const doc = this.doc;
-    const live = doc.live && doc.live.layer === layer ? doc.live : null;
+    const live = this.useLive && doc.live && doc.live.layer === layer ? doc.live : null;
     const ctx = this.ctx;
     const hasMask = !!(layer.mask && layer.mask.enabled);
     const lb = layer.bounds();
@@ -189,7 +195,7 @@ export class Compositor {
     const hook = Compositor.adjustHook;
     if (!hook || layer.opacity <= 0) return;
     const doc = this.doc;
-    const live = doc.live && doc.live.layer === layer ? doc.live : null;
+    const live = this.useLive && doc.live && doc.live.layer === layer ? doc.live : null;
     let mask: { source: CanvasImageSource; x: number; y: number } | null = null;
     if (layer.mask && layer.mask.enabled) {
       mask = { source: layer.mask.canvas, x: 0, y: 0 };

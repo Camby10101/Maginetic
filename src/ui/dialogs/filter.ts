@@ -3,7 +3,7 @@ import { app } from '../../app/app';
 import { parseHex, toHex } from '../../core/color';
 import { debounce, rafThrottle } from '../../core/events';
 import type { FilterDef, FilterEnv } from '../../core/filters';
-import { RegionEdit, type RegionInfo } from '../../core/ops';
+import { RegionEdit, type RegionFn, type RegionInfo } from '../../core/ops';
 import { pickColor } from '../colorpicker';
 import { Dialog, row } from '../dialog';
 import { h } from '../dom';
@@ -12,9 +12,44 @@ import { currentSwatches } from '../panels/color';
 import { checkbox, Dropdown, NumberField, sliderField } from '../widgets';
 
 const lastParams = new Map<string, Record<string, any>>();
-let lastFilter: { def: FilterDef; params: Record<string, any> } | null = null;
+let lastFilter: { def: FilterDef; params: Record<string, any>; all: boolean } | null = null;
 
 export const lastFilterLabel = () => (lastFilter ? lastFilter.def.label.replace(/…$/, '') : null);
+
+/** "All frames" in filter and adjustment dialogs, remembered for the session. */
+const frameScope = { all: false };
+
+/** Whether filters and adjustments change a layer on every frame (the "All frames" box, Animation › Filters on All Frames). */
+export const filtersAllFrames = () => frameScope.all;
+export function setFiltersAllFrames(v: boolean) {
+  frameScope.all = v;
+}
+
+/** The "All frames" checkbox, shown when the layer has its own pixels on each frame. */
+export function allFramesBox(edit: RegionEdit): HTMLElement | null {
+  if (!edit.spansFrames) return null;
+  const n = edit.doc.frames.length;
+  const box = checkbox(`All ${n} frames`, frameScope.all, (v) => (frameScope.all = v)).el;
+  box.dataset.tip = 'Apply to this layer on every frame. The preview shows the current frame.';
+  return box;
+}
+
+/** Commits on the current frame, or on every frame when "All frames" is ticked. Returns whether it went to all. */
+export function commitScoped(edit: RegionEdit, label: string, icon: string, fn: RegionFn, pad = 0, all = frameScope.all): boolean {
+  if (all && edit.spansFrames) {
+    edit.commitAllFrames(label, icon, fn, pad);
+    return true;
+  }
+  edit.commit(label, icon, fn, pad);
+  return false;
+}
+
+/** For a change made without a dialog: like commitScoped, and says so when every frame changed. */
+export function commitNow(edit: RegionEdit, label: string, icon: string, fn: RegionFn, pad = 0): boolean {
+  const all = commitScoped(edit, label, icon, fn, pad);
+  if (all) toast(`${label}: changed "${edit.layer.name}" on all ${edit.doc.frames.length} frames.`, 'info', 3000);
+  return all;
+}
 
 function env(info: RegionInfo): FilterEnv {
   return { ...info, fg: app.fg, bg: app.bg, swatches: currentSwatches() };
@@ -32,19 +67,20 @@ function makeEdit(): RegionEdit | null {
   }
 }
 
-function apply(edit: RegionEdit, def: FilterDef, p: Record<string, any>) {
+function apply(edit: RegionEdit, def: FilterDef, p: Record<string, any>, all: boolean, say = false) {
   const label = def.label.replace(/…$/, '');
   const pad = def.pad?.(p) ?? 0;
-  edit.commit(label, 'filter', (src, info) => def.run(src, p, env(info)), pad);
-  lastFilter = { def, params: JSON.parse(JSON.stringify(p)) };
+  const fn: RegionFn = (src, info) => def.run(src, p, env(info));
+  const went = say && all ? commitNow(edit, label, 'filter', fn, pad) : commitScoped(edit, label, 'filter', fn, pad, all);
+  lastFilter = { def, params: JSON.parse(JSON.stringify(p)), all: went };
 }
 
-/** Filter › Repeat: runs the last filter again with the same settings. */
+/** Filter › Repeat: runs the last filter again with the same settings (and on all frames again, if it was). */
 export function repeatFilter() {
   if (!lastFilter) return;
-  const { def, params } = lastFilter;
+  const { def, params, all } = lastFilter;
   const edit = makeEdit();
-  if (edit) withBusy(() => apply(edit, def, params));
+  if (edit) withBusy(() => apply(edit, def, params, all));
 }
 
 function withBusy(fn: () => void) {
@@ -68,7 +104,7 @@ export async function runFilter(def: FilterDef) {
   const edit = makeEdit();
   if (!edit) return;
   if (!def.controls?.length || !def.defaults) {
-    withBusy(() => apply(edit, def, {}));
+    withBusy(() => apply(edit, def, {}, frameScope.all, true));
     return;
   }
   const defaults = def.defaults();
@@ -166,6 +202,8 @@ export async function runFilter(def: FilterDef) {
     previewOn = v;
     doPreview();
   }).el);
+  const frames = allFramesBox(edit);
+  if (frames) dlg.footLeft.append(frames);
   dlg.button('Reset', null, {
     left: true,
     onClick: () => {
@@ -184,5 +222,5 @@ export async function runFilter(def: FilterDef) {
     return;
   }
   lastParams.set(def.id, { ...p });
-  withBusy(() => apply(edit, def, p));
+  withBusy(() => apply(edit, def, p, frameScope.all));
 }

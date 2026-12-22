@@ -5,6 +5,7 @@ import type { OptSpec } from '../tools/tool';
 import { dialogOpen } from '../ui/dialog';
 import { isTyping } from '../ui/dom';
 import { menuOpen } from '../ui/menu';
+import { player } from './animation';
 import { app } from './app';
 import { comboOf, commandForCombo, runCommand } from './commands';
 import { saveSettings } from './settings';
@@ -118,10 +119,19 @@ function onKeyDown(e: KeyboardEvent) {
 
   if (e.key === 'Enter' && !e.ctrlKey && !e.altKey) {
     if (app.doc && tool.commit()) e.preventDefault();
+    else if (app.doc && !e.shiftKey && !e.repeat && !tool.pressed && app.doc.frames.length > 1) {
+      // nothing to apply: Enter plays and stops the animation
+      e.preventDefault();
+      player.toggle();
+    }
     return;
   }
   if (e.key === 'Escape') {
     if (app.doc && tool.cancel()) e.preventDefault();
+    else if (player.playing) {
+      e.preventDefault();
+      player.stop();
+    }
     return;
   }
 

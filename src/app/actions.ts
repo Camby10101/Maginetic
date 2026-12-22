@@ -39,13 +39,15 @@ import { adjustDestructive, adjustNow, autoLevelsSpec, editAdjustmentLayer, newA
 import { canvasSizeDialog, imageSizeDialog, newDocumentDialog, rotateDialog } from '../ui/dialogs/document';
 import { fillDialog, modifySelection, strokeDialog } from '../ui/dialogs/edit';
 import { exportDialog, quickExportPNG } from '../ui/dialogs/export';
-import { lastFilterLabel, repeatFilter, runFilter } from '../ui/dialogs/filter';
+import { filtersAllFrames, lastFilterLabel, repeatFilter, runFilter, setFiltersAllFrames } from '../ui/dialogs/filter';
 import { aboutDialog, recoveryDialog, REPO, shortcutsDialog, uninstallDialog } from '../ui/dialogs/misc';
 import { preferencesDialog } from '../ui/dialogs/prefs';
 import { h } from '../ui/dom';
 import { toast } from '../ui/feedback';
 import type { MenuItem } from '../ui/menu';
 import { NumberField } from '../ui/widgets';
+import { frameDurationDialog, gifDialog, importSheetDialog, onionDialog, spriteSheetDialog, tagDialog } from '../ui/dialogs/animation';
+import { goFrame, player, selectedFrames, selectFrames, stepFrame, timelineShown } from './animation';
 import { app } from './app';
 import { applyAppearance, THEMES } from './appearance';
 import { copy, cut, paste, pasteNewDocument, placeImage } from './clipboard';
@@ -516,6 +518,19 @@ export function registerCommands() {
       },
     },
     { id: 'view.tileSize', label: 'Tile Grid Size…', run: () => tileSizeDialog() },
+    {
+      id: 'view.tilePreview',
+      label: 'Tile Preview',
+      key: 'Mod+Shift+T',
+      icon: 'tile',
+      checked: () => settings.tilePreview,
+      run: () => {
+        settings.tilePreview = !settings.tilePreview;
+        emitSettings();
+        // the copies sit around the canvas: make room for them the first time
+        if (settings.tilePreview && app.doc && app.view.zoom * Math.max(app.doc.width, app.doc.height) > Math.min(app.view.w, app.view.h) * 0.6) app.view.fitTiles();
+      },
+    },
     { id: 'view.panels', label: 'Hide Panels', key: 'Tab', checked: () => shellHooks.panelsHidden(), run: () => shellHooks.togglePanels() },
     { id: 'view.resetLayout', label: 'Reset Panel Layout', run: () => shellHooks.resetLayout() },
     {
@@ -540,6 +555,127 @@ export function registerCommands() {
     { id: 'window.nextDoc', label: 'Next Document', key: 'Mod+Tab', enabled: () => app.docs.length > 1, run: () => cycleDoc(1) },
     { id: 'window.prevDoc', label: 'Previous Document', key: 'Mod+Shift+Tab', enabled: () => app.docs.length > 1, run: () => cycleDoc(-1) },
 
+    // Animation
+    {
+      id: 'anim.play',
+      label: 'Play',
+      key: 'Enter',
+      icon: 'play',
+      enabled: () => (app.doc?.frames.length ?? 0) > 1,
+      checked: () => player.playing,
+      run: () => player.toggle(),
+    },
+    { id: 'anim.first', label: 'First Frame', key: 'Home', icon: 'frame-first', enabled: hasDoc, run: () => goFrame(0) },
+    { id: 'anim.prev', label: 'Previous Frame', key: ',', icon: 'frame-prev', enabled: hasDoc, run: () => stepFrame(-1) },
+    { id: 'anim.next', label: 'Next Frame', key: '.', icon: 'frame-next', enabled: hasDoc, run: () => stepFrame(1) },
+    { id: 'anim.last', label: 'Last Frame', key: 'End', icon: 'frame-last', enabled: hasDoc, run: () => goFrame((app.doc?.frames.length ?? 1) - 1) },
+    { id: 'anim.newFrame', label: 'New Frame', key: 'Alt+N', icon: 'frame-add', enabled: hasDoc, run: op((d) => newFrame(d, true)) },
+    { id: 'anim.newEmptyFrame', label: 'New Empty Frame', key: 'Alt+Shift+N', icon: 'frame-empty', enabled: hasDoc, run: op((d) => newFrame(d, false)) },
+    {
+      id: 'anim.deleteFrame',
+      label: 'Delete Frame',
+      key: 'Alt+C',
+      icon: 'trash',
+      enabled: () => (app.doc?.frames.length ?? 0) > 1,
+      run: op((d) => {
+        player.stop();
+        const sel = selectedFrames(d);
+        if (sel.length >= d.frames.length) throw new OpError('An animation needs at least one frame.');
+        d.deleteFrames(sel);
+        selectFrames(d, d.frameIndex, d.frameIndex);
+      }),
+    },
+    { id: 'anim.duration', label: 'Frame Duration…', icon: 'film', enabled: hasDoc, run: op((d) => frameDurationDialog(d, selectedFrames(d))) },
+    {
+      id: 'anim.reverse',
+      label: 'Reverse Frames',
+      enabled: () => !!app.doc && selectedFrames(app.doc).length > 1,
+      run: op((d) => {
+        const sel = selectedFrames(d);
+        d.reverseFrames(sel[0], sel[sel.length - 1]);
+      }),
+    },
+    {
+      id: 'anim.newTag',
+      label: 'New Tag…',
+      key: 'Alt+T',
+      icon: 'tag',
+      enabled: hasDoc,
+      run: op((d) => {
+        const sel = selectedFrames(d);
+        return tagDialog(d, null, [sel[0], sel[sel.length - 1]]);
+      }),
+    },
+    { id: 'anim.tagProps', label: 'Tag Properties…', enabled: () => !!app.doc?.tagAt(), run: op((d) => d.tagAt() && tagDialog(d, d.tagAt())) },
+    {
+      id: 'anim.onion',
+      label: 'Onion Skin',
+      key: 'F3',
+      icon: 'onion',
+      checked: () => settings.onion.on,
+      run: () => {
+        settings.onion.on = !settings.onion.on;
+        emitSettings();
+        app.view?.requestMain();
+        if (settings.onion.on && app.doc && app.doc.frames.length < 2) toast('Onion skin shows the frames before and after this one: add a frame first (Alt+N).', 'info', 3000);
+      },
+    },
+    { id: 'anim.onionSettings', label: 'Onion Skin Settings…', run: () => onionDialog() },
+    {
+      id: 'anim.playTag',
+      label: 'Loop Current Tag',
+      icon: 'loop',
+      checked: () => settings.playTag,
+      run: () => {
+        settings.playTag = !settings.playTag;
+        emitSettings();
+      },
+    },
+    {
+      id: 'anim.timeline',
+      label: 'Timeline',
+      icon: 'film',
+      enabled: hasDoc,
+      checked: () => timelineShown(app.doc),
+      run: () => {
+        const d = app.doc;
+        if (!d) return;
+        d.view.timeline = !timelineShown(d);
+        d.events.emit('frames', undefined);
+      },
+    },
+    {
+      id: 'anim.shared',
+      label: 'Same on All Frames',
+      icon: 'pin',
+      enabled: rasterActive,
+      checked: () => {
+        const l = app.doc?.active;
+        return isRaster(l) && !l.animated;
+      },
+      run: rasterOp((d, l) => {
+        d.setLayerAnimated(l, !l.animated);
+        toast(l.animated ? `"${l.name}" now has its own pixels on each frame.` : `"${l.name}" now shows the same pixels on every frame.`, 'info', 2600);
+      }),
+    },
+    {
+      id: 'anim.filtersAllFrames',
+      label: 'Filters on All Frames',
+      icon: 'filter',
+      checked: () => filtersAllFrames(),
+      run: () => {
+        setFiltersAllFrames(!filtersAllFrames());
+        toast(
+          filtersAllFrames() ? 'Filters and adjustments now change the layer on every frame.' : 'Filters and adjustments now change the current frame only.',
+          'info',
+          2600,
+        );
+      },
+    },
+    { id: 'anim.exportSheet', label: 'Export Sprite Sheet…', key: 'Mod+Alt+E', icon: 'sheet', enabled: hasDoc, run: op((d) => spriteSheetDialog(d)) },
+    { id: 'anim.exportGif', label: 'Export Animated GIF…', key: 'Mod+Alt+G', icon: 'gif', enabled: hasDoc, run: op((d) => gifDialog(d)) },
+    { id: 'anim.importSheet', label: 'Import Sprite Sheet…', icon: 'sheet', run: () => importSheetDialog() },
+
     // Help
     { id: 'help.shortcuts', label: 'Keyboard Shortcuts', key: 'F1', icon: 'keyboard', run: () => shortcutsDialog() },
     { id: 'help.about', label: 'About Maginetic', icon: 'info', run: () => aboutDialog() },
@@ -554,7 +690,7 @@ export function registerCommands() {
     list.push({ id: `image.adj.${t}`, label: `${def.label}${dots}`, key: def.key, enabled: hasDoc, run: () => adjustDestructive(t) });
     list.push({ id: `layer.adj.${t}`, label: `${def.label}${dots}`, enabled: hasDoc, run: () => newAdjustmentLayer(t) });
   }
-  for (const f of FILTERS) list.push({ id: `filter.${f.id}`, label: filterLabel(f), enabled: hasDoc, run: () => runFilter(f) });
+  for (const f of FILTERS) list.push({ id: `filter.${f.id}`, label: filterLabel(f), key: f.key, enabled: hasDoc, run: () => runFilter(f) });
   for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
 
   defineCommands(list);
@@ -576,6 +712,7 @@ const ADJ_MENU: (AdjustmentType | null)[] = [
   'color-balance',
   'black-white',
   'photo-filter',
+  'channel-mixer',
   null,
   'invert',
   'posterize',
@@ -599,6 +736,17 @@ function recentItems(): MenuItem[] {
       },
     },
   ];
+}
+
+/** New frame after the current one; shows the timeline the first time a document gets frames. */
+function newFrame(d: Doc, copy: boolean) {
+  player.stop();
+  d.addFrame(copy);
+  selectFrames(d, d.frameIndex, d.frameIndex);
+  if (d.view.timeline === false) {
+    d.view.timeline = true;
+    d.events.emit('frames', undefined);
+  }
 }
 
 const symmetryItems = (): MenuItem[] => SYMMETRY.map((s) => ({ label: s.label, checked: () => settings.symmetry === s.id, action: () => setSymmetry(s.id) }));
@@ -732,6 +880,7 @@ export const MENUS: MenuDef[] = [
         item('layer.toggleVisible', { label: l && !l.visible ? 'Show Layer' : 'Hide Layer' }),
         item('layer.lock'),
         item('layer.alphaLock'),
+        item('anim.shared'),
         sep,
         item('layer.mergeDown'),
         item('layer.mergeVisible'),
@@ -776,6 +925,7 @@ export const MENUS: MenuDef[] = [
       item('view.pixelGrid'),
       item('view.tileGrid'),
       item('view.tileSize'),
+      item('view.tilePreview'),
       { label: 'Symmetry', icon: 'symmetry', submenu: symmetryItems },
       sep,
       ...filterGroup('Pixel Art'),
@@ -790,6 +940,38 @@ export const MENUS: MenuDef[] = [
     ],
   },
   {
+    id: 'anim',
+    label: 'Animation',
+    items: () => [
+      item('anim.play', { label: player.playing ? 'Stop' : 'Play', icon: player.playing ? 'stop' : 'play', checked: undefined }),
+      item('anim.first'),
+      item('anim.prev'),
+      item('anim.next'),
+      item('anim.last'),
+      sep,
+      item('anim.newFrame'),
+      item('anim.newEmptyFrame'),
+      item('anim.deleteFrame'),
+      item('anim.duration'),
+      item('anim.reverse'),
+      sep,
+      item('anim.newTag'),
+      item('anim.tagProps'),
+      item('anim.playTag'),
+      sep,
+      item('anim.onion'),
+      item('anim.onionSettings'),
+      item('anim.shared'),
+      item('anim.filtersAllFrames'),
+      sep,
+      item('anim.exportSheet'),
+      item('anim.exportGif'),
+      item('anim.importSheet'),
+      sep,
+      item('anim.timeline'),
+    ],
+  },
+  {
     id: 'view',
     label: 'View',
     items: () => [
@@ -801,6 +983,7 @@ export const MENUS: MenuDef[] = [
       sep,
       item('view.pixelGrid'),
       item('view.tileGrid'),
+      item('view.tilePreview'),
       item('select.showEdges'),
       { label: 'Symmetry', icon: 'symmetry', submenu: symmetryItems },
       sep,
@@ -814,6 +997,7 @@ export const MENUS: MenuDef[] = [
     label: 'Window',
     items: () => [
       ...PANELS.map((p) => item(`window.${p.id}`)),
+      item('anim.timeline'),
       sep,
       item('view.panels'),
       item('view.resetLayout'),

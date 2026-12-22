@@ -378,8 +378,9 @@ export function checkbox(label: string, value: boolean, onChange: (v: boolean) =
     e.preventDefault();
     toggle();
   });
+  // Space toggles; Enter is left to the dialog (it means OK, and must not flip the box on the way)
   el.addEventListener('keydown', (e) => {
-    if (e.key === ' ' || e.key === 'Enter') {
+    if (e.key === ' ') {
       e.preventDefault();
       toggle();
     }

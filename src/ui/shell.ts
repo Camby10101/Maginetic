@@ -22,6 +22,7 @@ import { HistoryPanel } from './panels/history';
 import { LayersPanel } from './panels/layers';
 import { HistogramPanel, NavigatorPanel } from './panels/navigator';
 import { Toolbox } from './toolbox';
+import { Timeline } from './timeline';
 
 // ---------- menu bar ----------
 
@@ -49,7 +50,7 @@ class MenuBar {
       this.menus.appendChild(b);
     });
     this.title = h('div', { class: 'doc-title' });
-    this.el = h('div', { class: 'menubar' }, h('div', { class: 'logo' }, icon('logo'), 'Maginetic'), this.menus, this.title);
+    this.el = h('div', { class: 'menubar' }, h('div', { class: 'logo' }, icon('logo'), h('span', { class: 'logo-name' }, 'Maginetic')), this.menus, this.title);
     app.events.on('doc', () => this.updateTitle());
     app.events.on('docs', () => this.updateTitle());
     app.events.on('view', () => this.updateTitle());
@@ -361,7 +362,8 @@ export function buildShell(app: App, root: HTMLElement) {
     ),
   ];
   const dock = h('div', { class: 'dock' }, ...groups.map((g) => g.el));
-  const center = h('div', { class: 'center' }, tabs.el, view.el);
+  const timeline = new Timeline(app);
+  const center = h('div', { class: 'center' }, tabs.el, view.el, timeline.el);
   const status = new StatusBar(app);
   const shell = h('div', { class: 'shell' }, menubar.el, options.el, h('div', { class: 'main' }, toolbox.el, center, dock), status.el);
   root.replaceChildren(shell);

@@ -197,7 +197,7 @@ function registerIpc() {
 
   ipcMain.handle('fs:readFile', async (_e, p: string) => readForRenderer(p));
 
-  ipcMain.handle('dialog:save', async (_e, opts: { defaultPath?: string; filters?: FileFilter[]; title?: string }) => {
+  ipcMain.handle('dialog:save', async (_e, opts: { defaultPath?: string; filters?: FileFilter[]; title?: string; companions?: string[] }) => {
     if (!win) return null;
     const res = await dialog.showSaveDialog(win, {
       title: opts?.title ?? 'Save',
@@ -210,6 +210,12 @@ function registerIpc() {
     const ext = opts?.filters?.[0]?.extensions?.[0];
     if (!path.extname(file) && ext && ext !== '*') file += `.${ext}`;
     writablePaths.add(path.resolve(file).toLowerCase());
+    // files that belong with the chosen one (a sprite sheet's frame data): same folder and name
+    for (const c of opts?.companions ?? []) {
+      if (!/^[a-z0-9]{1,8}$/i.test(c)) continue;
+      const parsed = path.parse(path.resolve(file));
+      writablePaths.add(path.join(parsed.dir, `${parsed.name}.${c}`).toLowerCase());
+    }
     return file;
   });
 

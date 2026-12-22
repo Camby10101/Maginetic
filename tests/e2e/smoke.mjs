@@ -1,9 +1,11 @@
 // End-to-end smoke test for the built Electron app, run with throwaway profiles.
 //   1. Core flow: new sprite, paint, undo/redo, a menu, a dialog, clipboard, layers,
 //      .mgn and PSD round trips, and the unsaved-changes prompt on close.
-//   2. Crash recovery: autosave, kill the app, relaunch, recover.
+//   2. Crash recovery: autosave an animation, kill the app, relaunch, recover.
+//   3. Animation: frames, playback keys, tags, durations, sprite sheet + JSON and GIF export,
+//      a .mgn round trip with frames, and importing the sheet back.
 // Needs a build first: `npm run build && npm run test:e2e`.
-// `node tests/e2e/smoke.mjs core` or `... recovery` runs one scenario.
+// `node tests/e2e/smoke.mjs core`, `... recovery` or `... animation` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -85,6 +87,41 @@ const pixelState = (page) =>
       total: rasters.reduce((s, l) => s + count(l), 0),
     };
   });
+
+/** Frames, tags and each frame's opaque pixel count (all layers flattened). */
+const frameState = (page) =>
+  page.evaluate(() => {
+    const d = window.__maginetic.doc;
+    if (!d) return { frames: 0, index: -1, durations: [], tags: [], pixels: [] };
+    const opaque = (c) => {
+      const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 3; i < px.length; i += 4) if (px[i]) n++;
+      return n;
+    };
+    return {
+      name: d.name,
+      frames: d.frames.length,
+      index: d.frameIndex,
+      durations: d.frames.map((f) => f.duration),
+      tags: d.tags.map((t) => `${t.name} ${t.from + 1}-${t.to + 1} ${t.dir}`),
+      pixels: d.frames.map((_, i) => opaque(d.renderFrame(i))),
+    };
+  });
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Answers the next native save or open dialog with a path (stubbed in the main process). */
+const answerSave = (app, file) => app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: f }); }, file);
+const answerOpen = (app, file) => app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }); }, file);
+
+/** Waits up to 5 s for a file to appear and returns its bytes. */
+async function waitForFile(page, file) {
+  for (let i = 0; i < 50 && !fs.existsSync(file); i++) await page.waitForTimeout(100);
+  // a moment more, so a file still being written is read whole
+  await page.waitForTimeout(150);
+  return fs.existsSync(file) ? fs.readFileSync(file) : null;
+}
 
 async function drawLine(page, dx, dy) {
   const box = await page.locator('.viewport').boundingBox();
@@ -168,17 +205,11 @@ async function coreFlow() {
     check(/Untitled-1 \*/.test(title), `window title shows the unsaved document (${title})`);
 
     // Files: native dialogs are stubbed in the main process to answer with paths in the profile.
-    const answerSave = (file) => app.evaluate(({ dialog }, f) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: f }); }, file);
-    const answerOpen = (file) => app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }); }, file);
-    const waitForFile = async (file) => {
-      for (let i = 0; i < 50 && !fs.existsSync(file); i++) await page.waitForTimeout(100);
-      return fs.existsSync(file) ? fs.readFileSync(file) : null;
-    };
     const saved = await pixelState(page);
     const mgn = path.join(profile, 'sprite.mgn');
-    await answerSave(mgn);
+    await answerSave(app, mgn);
     await page.keyboard.press('Control+s');
-    check((await waitForFile(mgn))?.subarray(0, 2).toString() === 'PK', 'Ctrl+S writes a .mgn project');
+    check((await waitForFile(page, mgn))?.subarray(0, 2).toString() === 'PK', 'Ctrl+S writes a .mgn project');
     await page.waitForTimeout(200);
     check((await pixelState(page)).dirty === false, 'the document is clean after saving');
 
@@ -186,21 +217,21 @@ async function coreFlow() {
     await page.waitForFunction(() => window.__maginetic.docs.length === 0);
     check(true, 'Ctrl+W closes a saved document without asking');
 
-    await answerOpen(mgn);
+    await answerOpen(app, mgn);
     await page.keyboard.press('Control+o');
     await page.waitForFunction(() => window.__maginetic.doc?.name === 'sprite.mgn');
     let back = await pixelState(page);
     check(back.layers === saved.layers && back.total === saved.total, `.mgn reopens with the same layers and pixels (${back.layers}/${saved.layers} layers, ${back.total}/${saved.total} px)`);
 
     const psd = path.join(profile, 'sprite.psd');
-    await answerSave(psd);
+    await answerSave(app, psd);
     await page.keyboard.press('Control+Shift+s');
-    check((await waitForFile(psd))?.subarray(0, 4).toString() === '8BPS', 'Save As writes a PSD');
+    check((await waitForFile(page, psd))?.subarray(0, 4).toString() === '8BPS', 'Save As writes a PSD');
     // Opening a file that is already open only switches to it, so close it first.
     await page.waitForTimeout(200);
     await page.keyboard.press('Control+w');
     await page.waitForFunction(() => window.__maginetic.docs.length === 0);
-    await answerOpen(psd);
+    await answerOpen(app, psd);
     await page.keyboard.press('Control+o');
     await page.waitForFunction(() => window.__maginetic.doc?.name === 'sprite.psd');
     back = await pixelState(page);
@@ -240,17 +271,25 @@ async function crashRecovery() {
     await page.reload();
     await page.waitForSelector('.welcome', { timeout: 20000 });
     await page.locator('.welcome .btn.preset').first().click();
-    // Paint through the app (this scenario is about autosave, not mouse input).
+    // Paint two frames and tag them through the app (this scenario is about autosave, not input).
     await page.evaluate(() => {
       const doc = window.__maginetic.doc;
-      const layer = doc.activeRaster;
-      const tx = doc.beginPixels(layer, 'layer', { x: 0, y: 0, w: doc.width, h: doc.height }, 'Test paint');
-      layer.ctx.fillStyle = '#ff0000';
-      layer.ctx.fillRect(4 - layer.x, 4 - layer.y, 6, 3);
-      tx.commit();
+      const paint = (color, x, y, w, h) => {
+        const layer = doc.activeRaster;
+        const tx = doc.beginPixels(layer, 'layer', { x: 0, y: 0, w: doc.width, h: doc.height }, 'Test paint');
+        layer.ctx.fillStyle = color;
+        layer.ctx.fillRect(x - layer.x, y - layer.y, w, h);
+        tx.commit();
+      };
+      paint('#ff0000', 4, 4, 6, 3);
+      doc.addFrame(false);
+      paint('#0000ff', 10, 12, 5, 5);
+      doc.setFrameDuration([1], 180);
+      doc.addTag(0, 1, 'idle');
+      doc.gotoFrame(0);
     });
-    const before = (await pixelState(page)).painted;
-    check(before > 0, `painted before the crash (${before} px)`);
+    const before = await frameState(page);
+    check(before.frames === 2 && before.pixels[0] === 18 && before.pixels[1] === 25, `painted two frames before the crash (${before.pixels.join(' and ')} px)`);
     await page.waitForTimeout(9000);
 
     const gone = app.waitForEvent('close', { timeout: 10000 }).catch(() => {});
@@ -265,8 +304,32 @@ async function crashRecovery() {
     check(true, 'the next launch offers to recover unsaved work');
     await page.getByRole('button', { name: 'Recover All' }).click();
     await page.waitForFunction(() => window.__maginetic.docs.length === 1);
-    const after = (await pixelState(page)).painted;
-    check(after === before, `the recovered document has the painting (${after}/${before} px)`);
+    const after = await frameState(page);
+    check(same(after.pixels, before.pixels), `the recovered document has the painting on each frame (${after.pixels.join(' and ')} px)`);
+    check(same(after.durations, before.durations) && same(after.tags, before.tags), `frame durations and tags come back too (${after.durations.join(', ')} ms; ${after.tags.join(', ')})`);
+    // The recovered work stays protected: its snapshot is kept (under the new document) until it is saved.
+    let kept = false;
+    for (let i = 0; i < 30 && !kept; i++) {
+      kept = await page.evaluate(async () => {
+        const id = window.__maginetic.doc.id;
+        const db = await new Promise((res, rej) => {
+          const r = indexedDB.open('maginetic', 1);
+          r.onsuccess = () => res(r.result);
+          r.onerror = () => rej(r.error);
+        });
+        try {
+          return await new Promise((res, rej) => {
+            const r = db.transaction('recovery').objectStore('recovery').get(id);
+            r.onsuccess = () => res(!!r.result);
+            r.onerror = () => rej(r.error);
+          });
+        } finally {
+          db.close();
+        }
+      });
+      if (!kept) await page.waitForTimeout(100);
+    }
+    check(kept, 'the recovered document keeps a recovery snapshot until it is saved');
   } catch (err) {
     check(false, `crash recovery stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
@@ -275,8 +338,167 @@ async function crashRecovery() {
   }
 }
 
+// ---------- 3. animation and sprite sheets ----------
+async function animation() {
+  console.log('\nanimation');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const index = () => page.evaluate(() => window.__maginetic.doc.frameIndex);
+  const cell = (i) => page.locator(`.timeline .tl-cell[data-i="${i}"]`);
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await page.waitForSelector('.timeline:not(.hidden)');
+    check(true, 'the timeline shows for a sprite');
+
+    // Three frames: a stroke, a copy with a second stroke, and an empty frame with a third.
+    await drawLine(page, 80, 40);
+    const first = (await frameState(page)).pixels[0];
+    await page.keyboard.press('Alt+n');
+    let a = await frameState(page);
+    check(a.frames === 2 && a.index === 1 && a.pixels[1] === first, `Alt+N adds a copy of the frame and goes to it (${a.frames} frames, on frame ${a.index + 1})`);
+    await drawLine(page, 80, 0);
+    await page.keyboard.press('Alt+Shift+n');
+    a = await frameState(page);
+    check(a.frames === 3 && a.index === 2 && a.pixels[2] === 0, `Alt+Shift+N adds an empty frame (${a.pixels[2]} px)`);
+    await drawLine(page, 0, 80);
+    a = await frameState(page);
+    check(a.pixels[0] === first && a.pixels[1] > first && a.pixels[2] > 0, `painting changes only the current frame (${a.pixels.join(', ')} px)`);
+    check((await page.locator('.timeline .tl-cell[data-i]').count()) === 3, 'the timeline shows the three frames');
+
+    await page.keyboard.press(',');
+    check((await index()) === 1, ', goes to the previous frame');
+    await page.keyboard.press('Home');
+    check((await index()) === 0, 'Home goes to the first frame');
+    await page.keyboard.press('End');
+    check((await index()) === 2, 'End goes to the last frame');
+    await page.keyboard.press('.');
+    check((await index()) === 0, '. goes to the next frame, wrapping round to the first');
+
+    // Enter plays and Escape stops.
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.timeline.playing');
+    await page.waitForFunction(() => window.__maginetic.doc.frameIndex !== 0, null, { timeout: 5000 });
+    check(true, 'Enter plays the animation');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.timeline.playing', { state: 'detached' });
+    const stopped = await index();
+    await page.waitForTimeout(400);
+    check((await index()) === stopped, 'Escape stops it');
+
+    // A tag over frames 1-2: select them in the timeline, then Alt+T.
+    await cell(0).click();
+    await cell(1).click({ modifiers: ['Shift'] });
+    await page.keyboard.press('Alt+t');
+    await page.waitForSelector('.dialog');
+    await page.locator('.dialog input.input:not(.num)').fill('walk');
+    await page.locator('.dialog input.input:not(.num)').press('Enter');
+    await page.waitForSelector('.dialog', { state: 'detached' });
+    a = await frameState(page);
+    check(same(a.tags, ['walk 1-2 forward']), `Alt+T tags the selected frames (${a.tags.join(', ')})`);
+    check((await page.locator('.timeline .tl-tag', { hasText: 'walk' }).count()) === 1, 'the tag shows on the timeline');
+
+    // Double-clicking a frame's duration changes it.
+    await cell(2).locator('.tl-dur').dblclick();
+    await page.waitForSelector('.dialog');
+    await page.locator('.dialog input.num').fill('250');
+    await page.locator('.dialog input.num').press('Enter');
+    await page.waitForSelector('.dialog', { state: 'detached' });
+    a = await frameState(page);
+    check(same(a.durations, [100, 100, 250]), `the frame duration dialog sets frame 3 to 250 ms (${a.durations.join(', ')})`);
+
+    // Dragging a run of selected frames moves the whole run; undo puts it back.
+    const order = a.pixels;
+    await cell(1).click();
+    await cell(2).click({ modifiers: ['Shift'] });
+    const grab = await cell(1).boundingBox();
+    const front = await cell(0).boundingBox();
+    await page.mouse.move(grab.x + grab.width / 2, grab.y + grab.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(front.x + 3, grab.y + grab.height / 2, { steps: 10 });
+    await page.mouse.up();
+    a = await frameState(page);
+    check(same(a.pixels, [order[1], order[2], order[0]]) && same(a.durations, [100, 250, 100]) && a.index === 0, `dragging frames 2-3 to the front moves both (${a.pixels.join(', ')} px, on frame ${a.index + 1})`);
+    await page.keyboard.press('Control+z');
+    a = await frameState(page);
+    check(same(a.pixels, order) && same(a.durations, [100, 100, 250]), 'Ctrl+Z puts the frames back in order');
+
+    // Sprite sheet: a PNG and, next to it, the frame data a game engine reads.
+    const sheet = path.join(profile, 'hero.png');
+    const json = path.join(profile, 'hero.json');
+    await answerSave(app, sheet);
+    await page.keyboard.press('Control+Alt+e');
+    await page.waitForSelector('.dialog');
+    await page.locator('.dialog').getByRole('button', { name: 'Export…', exact: true }).click();
+    const png = await waitForFile(page, sheet);
+    const pw = png?.readUInt32BE(16);
+    const ph = png?.readUInt32BE(20);
+    check(png?.subarray(1, 4).toString() === 'PNG' && pw === 96 && ph === 32, `Ctrl+Alt+E exports a sprite sheet with the frames in a row (${pw} x ${ph})`);
+    let data = null;
+    try {
+      data = JSON.parse((await waitForFile(page, json))?.toString() ?? 'null');
+    } catch { /* checked below */ }
+    const entries = data ? Object.values(data.frames ?? {}) : [];
+    check(entries.length === 3 && same(entries.map((f) => f.frame.x), [0, 32, 64]) && same(entries.map((f) => f.duration), [100, 100, 250]), `the JSON lists each frame's place and duration (${entries.length} frames)`);
+    // Phaser's createFromAseprite finds a tag's frames by number
+    check(same(Object.keys(data?.frames ?? {}), ['0', '1', '2']), `the JSON names frames by number, as Phaser expects (${Object.keys(data?.frames ?? {}).join(', ')})`);
+    check(data?.meta?.image === 'hero.png' && same(data?.meta?.size, { w: 96, h: 32 }), `the JSON names the image and its size (${data?.meta?.image})`);
+    const tag = data?.meta?.frameTags?.[0];
+    check(data?.meta?.frameTags?.length === 1 && tag.name === 'walk' && tag.from === 0 && tag.to === 1 && tag.direction === 'forward', `the JSON has the tag (${JSON.stringify(tag)})`);
+    await page.waitForSelector('.dialog', { state: 'detached' });
+
+    // Animated GIF.
+    const gifFile = path.join(profile, 'hero.gif');
+    await answerSave(app, gifFile);
+    await page.keyboard.press('Control+Alt+g');
+    await page.waitForSelector('.dialog');
+    await page.locator('.dialog').getByRole('button', { name: 'Export…', exact: true }).click();
+    const gif = await waitForFile(page, gifFile);
+    // graphic control blocks: 21 F9 04, flags, delay (hundredths, little-endian), index, 00, then an image (2C)
+    const delays = [];
+    for (let i = 0; gif && i + 8 < gif.length; i++) {
+      if (gif[i] === 0x21 && gif[i + 1] === 0xf9 && gif[i + 2] === 4 && gif[i + 7] === 0 && gif[i + 8] === 0x2c) delays.push(gif[i + 4] | (gif[i + 5] << 8));
+    }
+    check(gif?.subarray(0, 6).toString() === 'GIF89a' && gif.includes('NETSCAPE2.0'), 'Ctrl+Alt+G exports a looping animated GIF');
+    check(same(delays, [10, 10, 25]), `the GIF has every frame with its timing (${delays.join(', ')} hundredths)`);
+
+    // .mgn keeps the frames, durations and tags.
+    const saved = await frameState(page);
+    const mgn = path.join(profile, 'hero.mgn');
+    await answerSave(app, mgn);
+    await page.keyboard.press('Control+s');
+    check((await waitForFile(page, mgn))?.subarray(0, 2).toString() === 'PK', 'Ctrl+S saves the animation as .mgn');
+    await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+    await page.keyboard.press('Control+w');
+    await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+    await answerOpen(app, mgn);
+    await page.keyboard.press('Control+o');
+    await page.waitForFunction(() => window.__maginetic.doc?.name === 'hero.mgn');
+    const back = await frameState(page);
+    check(same(back.pixels, saved.pixels) && same(back.durations, saved.durations) && same(back.tags, saved.tags), `the .mgn reopens with every frame, duration and tag (${back.frames} frames, ${back.pixels.join(', ')} px)`);
+
+    // Importing the sheet cuts it back into the same frames.
+    await answerOpen(app, sheet);
+    await page.locator('.menu-btn', { hasText: 'Animation' }).click();
+    await page.getByRole('menuitem', { name: /Import Sprite Sheet/ }).click();
+    await page.waitForSelector('.dialog');
+    const info = await page.locator('.dialog .anim-info').textContent();
+    check(/3 frames of 32 × 32/.test(info ?? ''), `Import Sprite Sheet guesses the frame size (${info})`);
+    await page.locator('.dialog').getByRole('button', { name: 'Import', exact: true }).click();
+    await page.waitForFunction(() => window.__maginetic.doc?.name === 'hero');
+    const imported = await frameState(page);
+    check(same(imported.pixels, saved.pixels), `the imported frames match the originals (${imported.pixels.join(', ')} px)`);
+  } catch (err) {
+    check(false, `animation stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
+if (!only || only === 'animation') await animation();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

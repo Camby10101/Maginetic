@@ -13,6 +13,7 @@ import { pickColor } from '../colorpicker';
 import { Dialog } from '../dialog';
 import { cssVar, drag, h } from '../dom';
 import { toast } from '../feedback';
+import { allFramesBox, commitNow, commitScoped } from './filter';
 import { checkbox, Dropdown, NumberField, sliderField } from '../widgets';
 
 type Hist = ReturnType<typeof histogram>;
@@ -536,6 +537,8 @@ interface DialogHooks {
   /** Apply the current params as a preview (or remove the preview when `on` is false). */
   preview(on: boolean): void;
   hist: () => { hist: Hist; img: ImageData };
+  /** More controls for the footer (the "All frames" checkbox). */
+  extra?: HTMLElement | null;
 }
 
 function paramsEqual(a: Params, b: Params) {
@@ -611,6 +614,7 @@ async function adjDialog(type: AdjustmentType, p: Params, hooks: DialogHooks, ti
     hooks.preview(v);
   });
   dlg.footLeft.append(prev.el);
+  if (hooks.extra) dlg.footLeft.append(hooks.extra);
   dlg.button('Reset', null, {
     left: true,
     onClick: () => {
@@ -648,15 +652,16 @@ export async function adjustDestructive(type: AdjustmentType) {
   const def = ADJ_DEFS[type];
   const spec: AdjustmentSpec = newSpec(type);
   if (!def.controls.length) {
-    edit.commit(def.label, 'adjust', (src) => adjustCanvas(src, spec));
+    commitNow(edit, def.label, 'adjust', (src) => adjustCanvas(src, spec));
     return;
   }
   const defaults = clone(spec.params);
   const ok = await adjDialog(type, spec.params, {
     preview: (on) => (on ? edit.preview((src) => adjustCanvas(src, spec)) : edit.cancel()),
     hist: () => canvasHistogram(edit.sourcePixels()),
+    extra: allFramesBox(edit),
   });
-  if (ok && !paramsEqual(spec.params, defaults)) edit.commit(def.label, type === 'curves' ? 'curves' : type === 'levels' ? 'levels' : 'adjust', (src) => adjustCanvas(src, spec));
+  if (ok && !paramsEqual(spec.params, defaults)) commitScoped(edit, def.label, type === 'curves' ? 'curves' : type === 'levels' ? 'levels' : 'adjust', (src) => adjustCanvas(src, spec));
   else edit.cancel();
 }
 
@@ -667,8 +672,9 @@ export function adjustNow(label: string, spec: AdjustmentSpec | ((src: HTMLCanva
   app.finishTool();
   try {
     const edit = new RegionEdit(doc);
+    // worked out once, from this frame, so every frame gets the same change (no flicker)
     const s = typeof spec === 'function' ? spec(edit.sourcePixels()) : spec;
-    edit.commit(label, 'adjust', (src) => adjustCanvas(src, s));
+    commitNow(edit, label, 'adjust', (src) => adjustCanvas(src, s));
   } catch (err) {
     toast((err as Error).message);
   }

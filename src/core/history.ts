@@ -11,9 +11,16 @@ export interface HistoryEntry {
   /** Lets consecutive tiny edits (like arrow-key nudges) fold into one entry. */
   mergeKey?: string;
   mergeWith?(next: HistoryEntry): boolean;
+  /**
+   * The animation frame (id) the change was made on: undo and redo go back to that frame first,
+   * because layers hold that frame's pixels only while it is current. null: not tied to a frame.
+   * Set by History.push when left undefined.
+   */
+  frame?: string | null;
 }
 
 export class FnEntry implements HistoryEntry {
+  frame?: string | null;
   constructor(
     public label: string,
     private undoFn: () => void,
@@ -30,6 +37,7 @@ export class FnEntry implements HistoryEntry {
 }
 
 export class CompoundEntry implements HistoryEntry {
+  frame?: string | null;
   constructor(public label: string, public parts: HistoryEntry[], public icon?: string) {}
   get bytes() {
     return this.parts.reduce((s, p) => s + p.bytes, 0);
@@ -53,6 +61,7 @@ export interface PixelTarget {
 
 export class PixelEntry implements HistoryEntry {
   bytes: number;
+  frame?: string | null;
   constructor(
     public label: string,
     private target: PixelTarget,
@@ -92,6 +101,10 @@ export class History {
   limit = 60;
   byteLimit = 1024 * 1024 * 1024;
   onChange: () => void = () => {};
+  /** The current frame id, used to stamp new entries (set by the document). */
+  frameOf?: () => string | null;
+  /** Makes a frame current before an entry made on it is undone or redone. */
+  gotoFrame?: (id: string) => void;
 
   constructor(public baseLabel: string) {}
 
@@ -103,10 +116,11 @@ export class History {
   }
 
   push(e: HistoryEntry) {
+    if (e.frame === undefined) e.frame = this.frameOf?.() ?? null;
     // Drop the redo branch.
     this.entries.length = this.index;
     const last = this.entries[this.index - 1];
-    if (last && e.mergeKey && last.mergeKey === e.mergeKey && last.mergeWith?.(e)) {
+    if (last && e.mergeKey && last.mergeKey === e.mergeKey && last.frame === e.frame && last.mergeWith?.(e)) {
       this.onChange();
       return;
     }
@@ -116,16 +130,24 @@ export class History {
     this.onChange();
   }
 
+  private visit(e: HistoryEntry) {
+    if (e.frame && this.gotoFrame) this.gotoFrame(e.frame);
+  }
+
   undo() {
     if (!this.canUndo) return;
     this.index--;
-    this.entries[this.index].undo();
+    const e = this.entries[this.index];
+    this.visit(e);
+    e.undo();
     this.onChange();
   }
 
   redo() {
     if (!this.canRedo) return;
-    this.entries[this.index].redo();
+    const e = this.entries[this.index];
+    this.visit(e);
+    e.redo();
     this.index++;
     this.onChange();
   }
@@ -134,10 +156,14 @@ export class History {
     i = Math.max(0, Math.min(this.entries.length, i));
     while (this.index > i) {
       this.index--;
-      this.entries[this.index].undo();
+      const e = this.entries[this.index];
+      this.visit(e);
+      e.undo();
     }
     while (this.index < i) {
-      this.entries[this.index].redo();
+      const e = this.entries[this.index];
+      this.visit(e);
+      e.redo();
       this.index++;
     }
     this.onChange();
