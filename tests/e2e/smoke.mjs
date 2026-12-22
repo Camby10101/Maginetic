@@ -4,8 +4,11 @@
 //   2. Crash recovery: autosave an animation, kill the app, relaunch, recover.
 //   3. Animation: frames, playback keys, tags, durations, sprite sheet + JSON and GIF export,
 //      a .mgn round trip with frames, and importing the sheet back.
+//   4. Game art: a template, the preview panel, the dither ink, pixel-art filters and Scale2x, palette
+//      tools (ramp, Lospec, swap), Godot / Tiled / bitmap font / PNG frame exports, an Aseprite round
+//      trip and wrap-around painting on a seamless tile.
 // Needs a build first: `npm run build && npm run test:e2e`.
-// `node tests/e2e/smoke.mjs core`, `... recovery` or `... animation` runs one scenario.
+// `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation` or `... gameart` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -496,9 +499,306 @@ async function animation() {
   }
 }
 
+// ---------- 4. game art ----------
+
+/** Opaque pixels of the active layer on the current frame, in document coordinates: [x, y, r, g, b]. */
+/** The painted pixels of the active layer, or of the layer with this name, on the current frame. */
+const layerPixels = (page, name) =>
+  page.evaluate((name) => {
+    const d = window.__maginetic.doc;
+    const l = name ? d.layers.find((x) => x.name === name) : d.activeRaster;
+    const { width: w, height: h } = l.canvas;
+    const px = l.ctx.getImageData(0, 0, w, h).data;
+    const out = [];
+    for (let i = 0; i < w * h; i++) if (px[i * 4 + 3]) out.push([l.x + (i % w), l.y + Math.floor(i / w), px[i * 4], px[i * 4 + 1], px[i * 4 + 2]]);
+    return out;
+  }, name);
+
+const docInfo = (page) =>
+  page.evaluate(() => {
+    const d = window.__maginetic.doc;
+    return d && { name: d.name, w: d.width, h: d.height, frames: d.frames.length, tags: d.tags.map((t) => t.name), layers: d.layers.map((l) => l.name) };
+  });
+
+/** A stroke between two document points. */
+async function strokeDoc(page, x0, y0, x1, y1) {
+  // Wait for the view to stop moving first: a panel or the options bar changing size shifts the canvas on screen,
+  // and a stroke aimed before that would land in the wrong place.
+  const where = () =>
+    page.evaluate(() => {
+      const r = document.querySelector('.viewport').getBoundingClientRect();
+      const v = window.__maginetic.view;
+      return JSON.stringify([r.x, r.y, r.width, r.height, v.toScreen(0, 0), v.toScreen(1, 1)]);
+    });
+  for (let i = 0, last = ''; i < 30; i++) {
+    const now = await where();
+    if (now === last) break;
+    last = now;
+    await page.waitForTimeout(60);
+  }
+  const box = await page.locator('.viewport').boundingBox();
+  const at = (x, y) => page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x, y]);
+  const a = await at(x0, y0);
+  const b = await at(x1, y1);
+  await page.mouse.move(box.x + a.x, box.y + a.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + b.x, box.y + b.y, { steps: 16 });
+  await page.mouse.up();
+}
+
+/** Polls fn until it returns something truthy (or ms pass), and returns that. */
+async function until(page, fn, ms = 5000) {
+  let v;
+  for (const end = Date.now() + ms; !(v = await fn()) && Date.now() < end; ) await page.waitForTimeout(100);
+  return v;
+}
+
+async function gameArt() {
+  console.log('\ngame art');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  // each part reports on its own, so one failure doesn't hide the rest
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu').count()); i++) await page.keyboard.press('Escape');
+  };
+  const menu = async (top, name) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    await page.getByRole('menuitem', { name }).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const swatches = async () => {
+    await page.locator('.panel-tab', { hasText: 'Swatches' }).click();
+    return page.locator('.swatches-panel .swatch').evaluateAll((els) => els.map((e) => e.dataset.tip));
+  };
+  const key = (p) => p.map(([x, y]) => `${x},${y}`).sort().join(' ');
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+
+    await part('the platformer template', async () => {
+      await page.locator('.welcome .btn.preset', { hasText: 'Platformer hero' }).click();
+      const d = await until(page, () => docInfo(page));
+      check(d.w === 32 && d.h === 32 && d.frames === 18, `the Platformer hero template makes a 32 x 32 sprite with 18 frames (${d.w} x ${d.h}, ${d.frames})`);
+      check(same(d.tags, ['idle', 'run', 'jump', 'fall', 'attack']) && same(d.layers, ['Body', 'Weapon']), `with a tag per move and its layers (${d.tags.join(', ')}; ${d.layers.join(', ')})`);
+    });
+
+    await part('the animation preview', async () => {
+      await page.locator('.panel-tab', { hasText: 'Preview' }).click();
+      const first = await page.locator('.pv-frame').textContent();
+      const moved = await until(page, async () => (await page.locator('.pv-frame').textContent()) !== first, 3000);
+      check(moved, `the Animation Preview panel plays the current tag (${first} → ${await page.locator('.pv-frame').textContent()})`);
+    });
+
+    await part('the dither ink', async () => {
+      await page.locator('.optionsbar .dropdown', { hasText: 'Normal' }).click();
+      await page.getByRole('menuitem', { name: 'Dither 50% (checker)' }).click();
+      await strokeDoc(page, 4.5, 20.5, 27.5, 20.5);
+      const p = await layerPixels(page);
+      const parity = new Set(p.map(([x, y]) => (x + y) % 2));
+      check(p.length >= 8 && p.length <= 13 && parity.size === 1, `the Dither 50% ink paints every other pixel of a line (${p.length} px of 24)`);
+      await page.keyboard.press('Control+z');
+      await page.locator('.optionsbar .dropdown', { hasText: 'Dither' }).click();
+      await page.getByRole('menuitem', { name: 'Normal' }).click();
+    });
+
+    let stroke = [];
+    await part('Offset by Half', async () => {
+      await strokeDoc(page, 3.5, 3.5, 12.5, 9.5);
+      stroke = await layerPixels(page);
+      await menu('Pixel', 'Offset by Half (Wrap)');
+      const shifted = key(stroke.map(([x, y]) => [(x + 16) % 32, (y + 16) % 32]));
+      const ok = await until(page, async () => key(await layerPixels(page)) === shifted);
+      check(stroke.length > 6 && ok, `Offset by Half moves the art half the canvas over, wrapping round (${stroke.length} px)`);
+      stroke = await layerPixels(page);
+    });
+
+    await part('Scale2x', async () => {
+      await menu('Pixel', 'Scale2x (Smooth Edges)');
+      const d = await docInfo(page);
+      const p = await layerPixels(page);
+      check(d.w === 64 && d.h === 64 && p.length >= stroke.length * 3, `Scale2x doubles the sprite with smoothed edges (${d.w} x ${d.h}, ${p.length} px)`);
+      await page.keyboard.press('Control+z');
+      check((await docInfo(page)).w === 32, 'Ctrl+Z undoes it');
+    });
+
+    await part('Rotate Pixel Art', async () => {
+      await menu('Pixel', 'Rotate Pixel Art…');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog input.num').first().fill('90');
+      await page.locator('.dialog input.num').first().press('Tab');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const p = await until(page, async () => {
+        const q = await layerPixels(page);
+        return key(q) !== key(stroke) && q;
+      });
+      check(p && Math.abs(p.length - stroke.length) <= 2, `Rotate Pixel Art turns the art a quarter turn and keeps its pixels (${p?.length} of ${stroke.length} px)`);
+      await page.keyboard.press('Control+z');
+      check(key(await layerPixels(page)) === key(stroke), 'Ctrl+Z puts it back');
+    });
+
+    await part('the normal map filter', async () => {
+      await menu('Pixel', 'Normal Map for 2D Lights…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const p = await until(page, async () => {
+        const q = await layerPixels(page);
+        return q.some(([, , r, g, b]) => b >= 128 && (r !== 0 || g !== 0)) && q;
+      });
+      check(p && p.length === stroke.length && p.every(([, , , , b]) => b >= 128), `Normal Map turns the art into normals that face the viewer (${p?.length} px, all blue >= 128)`);
+      await page.keyboard.press('Control+z');
+    });
+
+    await part('Color Ramp', async () => {
+      await menu('Pixel', 'Color Ramp…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Replace My Swatches').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const s = await swatches();
+      // (a fresh profile paints in black, whose darker shades are all black: at least base and lighter ones)
+      check(s.length >= 3 && new Set(s).size === s.length, `Color Ramp puts a ramp in My Swatches (${s.length} colors)`);
+    });
+
+    await part('Lospec', async () => {
+      // no network in tests: the main process answers for lospec.com
+      await app.evaluate(({ ipcMain }) => {
+        ipcMain.removeHandler('net:lospec');
+        ipcMain.handle('net:lospec', async (_e, slug) => ({ name: `Test ${slug}`, author: 'e2e', colors: ['112233', '445566', '778899', 'aabbcc'] }));
+      });
+      await menu('Pixel', 'Get Palette from Lospec…');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog input.input').fill('https://lospec.com/palette-list/four-test');
+      await dialogButton('Look Up').click();
+      await page.waitForSelector('.dialog button:has-text("Replace My Swatches"):not([disabled])');
+      await dialogButton('Replace My Swatches').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const s = await swatches();
+      check(same(s, ['#112233', '#445566', '#778899', '#AABBCC']), `Get Palette from Lospec loads a palette by its address (${s.join(' ')})`);
+    });
+
+    await part('Palette Swap', async () => {
+      await menu('Pixel', 'Palette Swap…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Snap to Swatches').click();
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const allowed = new Set(['17,34,51', '68,85,102', '119,136,153', '170,187,204']);
+      const p = await until(page, async () => {
+        const q = await layerPixels(page);
+        return q.every(([, , r, g, b]) => allowed.has(`${r},${g},${b}`)) && q;
+      });
+      check(p && p.length === stroke.length, `Palette Swap snaps the art to the swatches (${p?.length} px)`);
+    });
+
+    await part('the Godot sprite sheet with normal maps', async () => {
+      const sheet = path.join(profile, 'hero.png');
+      await answerSave(app, sheet);
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog .dropdown', { hasText: 'JSON' }).click();
+      await page.getByRole('menuitem', { name: 'Godot SpriteFrames (.tres)' }).click();
+      await page.locator('.dialog label.check', { hasText: 'Normal map sheet' }).click();
+      await dialogButton('Export…').click();
+      const png = await waitForFile(page, sheet);
+      const tres = (await waitForFile(page, path.join(profile, 'hero.tres')))?.toString() ?? '';
+      const normals = await waitForFile(page, path.join(profile, 'hero_n.png'));
+      check(png?.subarray(1, 4).toString() === 'PNG', 'the sprite sheet exports');
+      const anims = [...tres.matchAll(/"name": &"([^"]+)"/g)].map((m) => m[1]);
+      check(tres.startsWith('[gd_resource type="SpriteFrames"') && tres.includes('path="hero.png"') && same(anims, ['idle', 'run', 'jump', 'fall', 'attack']), `with a Godot SpriteFrames .tres, one animation per tag (${anims.join(', ')})`);
+      check(normals?.subarray(1, 4).toString() === 'PNG' && normals.readUInt32BE(16) === png?.readUInt32BE(16), 'and a normal map sheet of the same size (_n.png)');
+    });
+
+    await part('Export Frames as PNGs', async () => {
+      const dir = path.join(profile, 'frames');
+      await answerOpen(app, dir);
+      await menu('Animation', 'Export Frames as PNGs…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Choose Folder…').click();
+      const names = await until(page, async () => {
+        const n = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.png')) : [];
+        return n.length === 18 && n;
+      });
+      check(names && names.includes('idle_00.png') && names.includes('attack_03.png'), `Export Frames as PNGs writes a file per frame, named by tag (${names ? `${names.length} files` : 'none'})`);
+    });
+
+    await part('the Tiled export', async () => {
+      const tmx = path.join(profile, 'level.tmx');
+      await answerSave(app, tmx);
+      await menu('Pixel', 'Export for Tiled…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Export…').click();
+      const map = (await waitForFile(page, tmx))?.toString() ?? '';
+      const tsx = (await waitForFile(page, path.join(profile, 'level.tsx')))?.toString() ?? '';
+      const tiles = await waitForFile(page, path.join(profile, 'level-tiles.png'));
+      check(map.includes('<map ') && map.includes('source="level.tsx"') && /<data encoding="csv">/.test(map), 'Export for Tiled writes a Tiled map (.tmx)');
+      check(tsx.includes('<tileset ') && tsx.includes('source="level-tiles.png"') && tiles?.subarray(1, 4).toString() === 'PNG', 'with its tileset (.tsx) and tile image');
+    });
+
+    await part('the bitmap font export', async () => {
+      const fnt = path.join(profile, 'font.fnt');
+      await answerSave(app, fnt);
+      await menu('Pixel', 'Export Bitmap Font…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Export…').click();
+      const text = (await waitForFile(page, fnt))?.toString() ?? '';
+      const img = await waitForFile(page, path.join(profile, 'font.png'));
+      check(text.startsWith('info face=') && text.includes('file="font.png"') && /char id=32 /.test(text) && img?.subarray(1, 4).toString() === 'PNG', 'Export Bitmap Font writes an AngelCode .fnt and its image');
+    });
+
+    await part('the Aseprite round trip', async () => {
+      const saved = await frameState(page);
+      // Aseprite files don't keep which layer was active, so compare the layer the art went on
+      const drawnOn = await page.evaluate(() => window.__maginetic.doc.activeRaster.name);
+      const file = path.join(profile, 'hero.aseprite');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+Shift+s');
+      const bytes = await waitForFile(page, file);
+      check(bytes?.readUInt16LE(4) === 0xa5e0 && bytes.readUInt16LE(6) === 18, `Save As writes an Aseprite file (${bytes ? `${bytes.length} bytes, ${bytes.readUInt16LE(6)} frames` : 'missing'})`);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'hero.aseprite');
+      const back = await frameState(page);
+      check(same(back.pixels, saved.pixels) && same(back.durations, saved.durations) && same(back.tags, saved.tags), `the .aseprite reopens with every frame, duration and tag (${back.frames} frames, ${back.tags.length} tags)`);
+      const s = await layerPixels(page, drawnOn);
+      check(s.length === stroke.length, `and the same pixels on ${drawnOn} (${s.length} px)`);
+    });
+
+    await part('a seamless tile', async () => {
+      await page.keyboard.press('Control+Alt+n');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog .preset-item.tpl[data-tpl="tile16"]').click();
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const d = await until(page, async () => {
+        const x = await docInfo(page);
+        return x?.w === 16 && x;
+      });
+      check(d && d.h === 16, `New from Game Template makes a seamless 16 x 16 tile (${d?.w} x ${d?.h})`);
+      // in Tile Preview a stroke that runs off the right edge comes back in on the left
+      await strokeDoc(page, 10.5, 8.5, 20.5, 8.5);
+      const xs = new Set((await layerPixels(page)).map(([x]) => x));
+      check(xs.has(15) && xs.has(0) && xs.has(3), `strokes wrap round at the tile's edges (x: ${[...xs].sort((a, b) => a - b).join(' ')})`);
+    });
+  } catch (err) {
+    check(false, `game art stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
+if (!only || only === 'gameart') await gameArt();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

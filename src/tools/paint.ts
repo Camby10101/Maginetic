@@ -1,7 +1,7 @@
 // Painting: the dab-based stroke engine and the tools built on it
 // (brush, pixel pencil, eraser, clone stamp, healing brush, spot healing).
 import type { App } from '../app/app';
-import { settings, toolOptions, type Symmetry } from '../app/settings';
+import { currentSwatches, settings, toolOptions, type Symmetry } from '../app/settings';
 import { cloneCanvas, createCanvas, scratchCanvas, type CanvasPair } from '../core/canvas';
 import { hsvToRgb, luma, rgbToHsv, toHex, type RGB } from '../core/color';
 import { applyStroke } from '../core/compositor';
@@ -9,6 +9,8 @@ import type { Doc, StrokeLive } from '../core/doc';
 import { clamp, inflate, intersect, snapOut, union, type Rect } from '../core/geom';
 import { bestPatchOffset, seamlessClone } from '../core/heal';
 import { isRaster, maskOrigin, type Layer, type RasterLayer } from '../core/layer';
+import { ditherOn, toRGBs } from '../core/palette';
+import { paletteShade } from '../core/ramp';
 import { toast } from '../ui/feedback';
 import type { CanvasView } from '../view/view';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
@@ -70,6 +72,13 @@ function drawDab(ctx: CanvasRenderingContext2D, x: number, y: number, size: numb
   return { x: Math.floor(dx) - 1, y: Math.floor(dy) - 1, w: Math.ceil(w) + 3, h: Math.ceil(h) + 3 };
 }
 
+const mod = (v: number, n: number) => ((v % n) + n) % n;
+
+/** Strokes wrap around the canvas edges while Tile Preview shows the copies (unless turned off). */
+export function wrapPainting(doc: Doc): { w: number; h: number } | null {
+  return doc.view.tilePreview && settings.wrapPaint ? { w: doc.width, h: doc.height } : null;
+}
+
 /** Mirrored copies of a point for symmetry painting. */
 export function mirrorPoints(x: number, y: number, sym: Symmetry, W: number, H: number): [number, number][] {
   const pts: [number, number][] = [[x, y]];
@@ -100,6 +109,8 @@ interface EngineOpts {
   symmetry: Symmetry;
   docW: number;
   docH: number;
+  /** Tile mode: dabs wrap around the canvas edges. */
+  wrap?: boolean;
 }
 
 /** Turns pointer samples into evenly spaced dabs. */
@@ -114,8 +125,21 @@ export class StrokeEngine {
   private stampAll(x: number, y: number, p: number): Rect | null {
     const size = this.o.size(p);
     const alpha = this.o.alpha(p);
+    const { docW: W, docH: H } = this.o;
     let r: Rect | null = null;
-    for (const [px, py] of mirrorPoints(x, y, this.o.symmetry, this.o.docW, this.o.docH)) r = union(r, this.o.stamp({ x: px, y: py, size, alpha, pressure: p }));
+    for (const [px, py] of mirrorPoints(x, y, this.o.symmetry, W, H)) {
+      if (!this.o.wrap) {
+        r = union(r, this.o.stamp({ x: px, y: py, size, alpha, pressure: p }));
+        continue;
+      }
+      // the dab, plus its copies on the far side of any edge it hangs over
+      const wx = mod(px, W);
+      const wy = mod(py, H);
+      const reach = size / 2 + 2;
+      const xs = [wx, ...(wx < reach ? [wx + W] : []), ...(wx > W - reach ? [wx - W] : [])];
+      const ys = [wy, ...(wy < reach ? [wy + H] : []), ...(wy > H - reach ? [wy - H] : [])];
+      for (const sx of xs) for (const sy of ys) r = union(r, this.o.stamp({ x: sx, y: sy, size, alpha, pressure: p }));
+    }
     this.bounds = union(this.bounds, r);
     return r;
   }
@@ -335,6 +359,7 @@ export class BrushTool extends BufferTool {
       symmetry: settings.symmetry,
       docW: doc.width,
       docH: doc.height,
+      wrap: !!wrapPainting(doc),
     });
     const from = p.shift && this.lastEnd ? this.lastEnd : undefined;
     this.touched(this.engine.begin(p.x, p.y, p.pressure, from));
@@ -378,8 +403,24 @@ export function shadeColor(c: RGB, dir: 1 | -1): RGB {
   });
 }
 
+/** Pencil inks that paint an ordered dither pattern, by coverage. */
+const DITHER_INKS: Record<string, number> = { dither: 0.5, dither25: 0.25, dither75: 0.75, dither12: 0.125 };
+
+export interface PlotterOptions {
+  size: number;
+  shape: string;
+  pixelPerfect: boolean;
+  ink: string;
+  /** Second colour of the two-colour dither ink. */
+  color2?: string;
+  /** Shading inks step through these colours instead of shading freely. */
+  shadePalette?: RGB[] | null;
+  /** Tile mode: pixels wrap around the canvas edges. */
+  wrap?: { w: number; h: number } | null;
+}
+
 /** Plots single pixels with optional pixel-perfect corners, dithering and shading inks. */
-class PixelPlotter {
+export class PixelPlotter {
   private pts: { x: number; y: number }[] = [];
   private counts = new Map<number, number>();
   private shaded = new Set<number>();
@@ -388,7 +429,7 @@ class PixelPlotter {
 
   constructor(
     private ctx: CanvasRenderingContext2D,
-    private o: { size: number; shape: string; pixelPerfect: boolean; ink: string },
+    private o: PlotterOptions,
     private color: string,
     private doc: Doc,
     private touched: (r: Rect) => void,
@@ -403,40 +444,62 @@ class PixelPlotter {
     return { x: x - off, y: y - off, w: n, h: n };
   }
 
+  /** The colour a shading ink puts on (px, py), or null to leave the pixel alone. */
+  private shadeAt(px: number, py: number, dir: 1 | -1): string | null {
+    const s = this.shadeSrc;
+    if (!s) return null;
+    const key = py * 65536 + px;
+    if (this.shaded.has(key)) return null;
+    const lx = px - s.x;
+    const ly = py - s.y;
+    if (lx < 0 || ly < 0 || lx >= s.data.width || ly >= s.data.height) return null;
+    const i = (ly * s.data.width + lx) * 4;
+    if (s.data.data[i + 3] === 0) return null;
+    this.shaded.add(key);
+    const from = { r: s.data.data[i], g: s.data.data[i + 1], b: s.data.data[i + 2] };
+    const pal = this.o.shadePalette;
+    const c = pal?.length ? paletteShade(from, dir, pal, shadeColor) : shadeColor(from, dir);
+    return c ? toHex(c) : null;
+  }
+
   private plotOne(x: number, y: number) {
     const f = this.footprint(x, y);
     const ink = this.o.ink;
     const ctx = this.ctx;
-    if (ink === 'normal' && !this.offsets) {
+    const wrap = this.o.wrap;
+    if (ink === 'normal' && !this.offsets && !wrap) {
       ctx.fillStyle = this.color;
       ctx.fillRect(f.x, f.y, f.w, f.h);
-    } else {
-      const cells: [number, number][] = this.offsets ?? [];
-      if (!this.offsets) for (let yy = 0; yy < f.h; yy++) for (let xx = 0; xx < f.w; xx++) cells.push([xx, yy]);
-      for (const [cx, cy] of cells) {
-        const px = f.x + cx;
-        const py = f.y + cy;
-        if (ink === 'dither' && ((px + py) & 1)) continue;
-        if (ink === 'lighten' || ink === 'darken') {
-          const s = this.shadeSrc;
-          if (!s) continue;
-          const key = py * 65536 + px;
-          if (this.shaded.has(key)) continue;
-          const lx = px - s.x;
-          const ly = py - s.y;
-          if (lx < 0 || ly < 0 || lx >= s.data.width || ly >= s.data.height) continue;
-          const i = (ly * s.data.width + lx) * 4;
-          if (s.data.data[i + 3] === 0) continue;
-          this.shaded.add(key);
-          const c = shadeColor({ r: s.data.data[i], g: s.data.data[i + 1], b: s.data.data[i + 2] }, ink === 'lighten' ? 1 : -1);
-          ctx.fillStyle = toHex(c);
-        } else {
-          ctx.fillStyle = this.color;
-        }
-        ctx.fillRect(px, py, 1, 1);
-      }
+      this.touched(f);
+      return;
     }
-    this.touched(f);
+    const cells: [number, number][] = this.offsets ?? [];
+    if (!this.offsets) for (let yy = 0; yy < f.h; yy++) for (let xx = 0; xx < f.w; xx++) cells.push([xx, yy]);
+    const level = DITHER_INKS[ink];
+    for (const [cx, cy] of cells) {
+      let px = f.x + cx;
+      let py = f.y + cy;
+      if (wrap) {
+        px = mod(px, wrap.w);
+        py = mod(py, wrap.h);
+      }
+      if (level !== undefined && !ditherOn(level, px, py)) continue;
+      if (ink === 'lighten' || ink === 'darken') {
+        const c = this.shadeAt(px, py, ink === 'lighten' ? 1 : -1);
+        if (!c) continue;
+        ctx.fillStyle = c;
+      } else if (ink === 'dither2') {
+        ctx.fillStyle = ditherOn(0.5, px, py) ? this.color : (this.o.color2 ?? this.color);
+      } else {
+        ctx.fillStyle = this.color;
+      }
+      ctx.fillRect(px, py, 1, 1);
+    }
+    if (!wrap) return this.touched(f);
+    const wx = mod(f.x, wrap.w);
+    const wy = mod(f.y, wrap.h);
+    // a footprint over an edge lands in pieces on both sides
+    this.touched(wx + f.w <= wrap.w && wy + f.h <= wrap.h ? { x: wx, y: wy, w: f.w, h: f.h } : { x: 0, y: 0, w: wrap.w, h: wrap.h });
   }
 
   private plot(x: number, y: number) {
@@ -448,9 +511,16 @@ class PixelPlotter {
   }
 
   private unplot(x: number, y: number) {
+    const wrap = this.o.wrap;
     for (const [px, py] of mirrorPoints(x + 0.5, y + 0.5, settings.symmetry, this.doc.width, this.doc.height)) {
-      this.ctx.clearRect(Math.floor(px), Math.floor(py), 1, 1);
-      this.touched({ x: Math.floor(px), y: Math.floor(py), w: 1, h: 1 });
+      let ix = Math.floor(px);
+      let iy = Math.floor(py);
+      if (wrap) {
+        ix = mod(ix, wrap.w);
+        iy = mod(iy, wrap.h);
+      }
+      this.ctx.clearRect(ix, iy, 1, 1);
+      this.touched({ x: ix, y: iy, w: 1, h: 1 });
     }
   }
 
@@ -511,7 +581,7 @@ export class PencilTool extends BufferTool {
   readonly group = 'brush';
   hint = 'Hard-edged pixel painting. Shift-click draws a line. Pixel-perfect removes doubled corners.';
   altPicks = true;
-  opts = toolOptions('pencil', { size: 1, shape: 'square', opacity: 100, pixelPerfect: true, ink: 'normal' });
+  opts = toolOptions('pencil', { size: 1, shape: 'square', opacity: 100, pixelPerfect: true, ink: 'normal', onPalette: false });
   private plotter: PixelPlotter | null = null;
 
   options(): OptSpec[] {
@@ -520,14 +590,26 @@ export class PencilTool extends BufferTool {
       { type: 'seg', key: 'shape', options: [{ value: 'square', label: 'Square', tip: 'Square tip' }, { value: 'round', label: 'Round', tip: 'Round tip' }] },
       { type: 'sep' },
       pctOpt('opacity', 'Opacity'),
-      { type: 'select', key: 'ink', label: 'Ink', options: [
+      { type: 'select', key: 'ink', label: 'Ink', tip: 'How the pencil puts pixels down', options: [
         { value: 'normal', label: 'Normal' },
-        { value: 'dither', label: 'Dither (checker)' },
-        { value: 'lighten', label: 'Shade lighter' },
+        { value: 'dither12', label: 'Dither 12.5%', sep: true },
+        { value: 'dither25', label: 'Dither 25%' },
+        { value: 'dither', label: 'Dither 50% (checker)' },
+        { value: 'dither75', label: 'Dither 75%' },
+        { value: 'dither2', label: 'Dither FG + BG' },
+        { value: 'lighten', label: 'Shade lighter', sep: true },
         { value: 'darken', label: 'Shade darker' },
-      ], width: 130 },
+      ], width: 150 },
+      ...(this.opts.ink === 'lighten' || this.opts.ink === 'darken'
+        ? [{ type: 'check', key: 'onPalette', label: 'Use swatches', tip: 'Shade to the next darker or lighter color of the Swatches panel' } as OptSpec]
+        : []),
       { type: 'check', key: 'pixelPerfect', label: 'Pixel-perfect', tip: 'Removes L-shaped corners from 1px lines' },
     ];
+  }
+
+  optionChanged(key: string) {
+    // the swatches box only belongs to the shading inks
+    if (key === 'ink') this.app.events.emit('tool', undefined);
   }
 
   brushSize() {
@@ -560,8 +642,26 @@ export class PencilTool extends BufferTool {
     if ((this.opts.ink === 'lighten' || this.opts.ink === 'darken') && this.tgt!.which === 'layer' && isRaster(layer)) {
       shade = { data: layer.ctx.getImageData(0, 0, layer.canvas.width, layer.canvas.height), x: layer.x, y: layer.y };
     }
-    const hex = this.tgt!.which === 'mask' ? '#000000' : toHex(color);
-    this.plotter = new PixelPlotter(this.buf!.ctx, { size: this.opts.size, shape: this.opts.shape, pixelPerfect: this.opts.pixelPerfect, ink: this.mode() === 'erase' ? 'normal' : this.opts.ink }, hex, doc, (r) => this.touched(r), shade);
+    const mask = this.tgt!.which === 'mask';
+    const hex = mask ? '#000000' : toHex(color);
+    const ink = this.mode() === 'erase' ? 'normal' : this.opts.ink;
+    this.plotter = new PixelPlotter(
+      this.buf!.ctx,
+      {
+        size: this.opts.size,
+        shape: this.opts.shape,
+        pixelPerfect: this.opts.pixelPerfect,
+        ink,
+        // on a mask the two colours are both "paint": the pattern alone decides
+        color2: mask ? undefined : toHex(this.app.bg),
+        shadePalette: this.opts.onPalette ? toRGBs(currentSwatches()) : null,
+        wrap: wrapPainting(doc),
+      },
+      hex,
+      doc,
+      (r) => this.touched(r),
+      shade,
+    );
     const x = Math.floor(p.x);
     const y = Math.floor(p.y);
     if (p.shift && this.lastEnd) {

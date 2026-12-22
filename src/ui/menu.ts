@@ -38,6 +38,13 @@ class Popup {
   child: Popup | null = null;
   private hoverTimer: number | undefined;
 
+  /**
+   * Rows act on pointerup only once the pointer has moved or been pressed in the menu: a list that opens over
+   * the button that opened it (a long dropdown) must not take the release of that same click as a choice.
+   */
+  private armed = false;
+  private start: { x: number; y: number } | null = null;
+
   constructor(items: MenuItem[], public parent: Popup | null, private opts: MenuOptions) {
     this.items = items.filter((it) => !val(it.hidden, false));
     // collapse leading, trailing and doubled separators
@@ -67,11 +74,17 @@ class Popup {
         else this.hoverTimer = window.setTimeout(() => this.closeChild(), 200);
       });
       row.addEventListener('pointerup', (e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || !this.armed) return;
         this.activate(i);
       });
       this.el.appendChild(row);
       this.rows.push(row);
+    });
+    this.el.addEventListener('pointerdown', () => (this.armed = true));
+    this.el.addEventListener('pointermove', (e) => {
+      if (this.armed) return;
+      if (!this.start) this.start = { x: e.clientX, y: e.clientY };
+      else if (Math.abs(e.clientX - this.start.x) + Math.abs(e.clientY - this.start.y) > 4) this.armed = true;
     });
     document.body.appendChild(this.el);
     if (opts.activeIndex !== undefined) this.setActive(Math.min(opts.activeIndex, this.items.length - 1));

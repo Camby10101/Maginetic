@@ -28,6 +28,22 @@ describe('file sniffing', () => {
     expect(sniff(new Uint8Array([0x89, 0x50]), 'mgn')).toBe('mgn');
     expect(sniff(new Uint8Array([0x89, 0x50]), 'png')).toBe('image');
   });
+
+  it('takes a file for an Aseprite sprite only when its header fits', () => {
+    // a real header: its own length, the magic, a colour depth
+    const ase = new Uint8Array(200);
+    new DataView(ase.buffer).setUint32(0, 200, true);
+    ase[4] = 0xe0;
+    ase[5] = 0xa5;
+    ase[12] = 32;
+    expect(sniff(ase, 'png')).toBe('aseprite');
+    // an image that happens to have the magic bytes at 4–5
+    const lookalike = ase.slice();
+    new DataView(lookalike.buffer).setUint32(0, 12345, true);
+    expect(sniff(lookalike, 'webp')).toBe('image');
+    // the name settles it
+    expect(sniff(lookalike, 'ase')).toBe('aseprite');
+  });
 });
 
 describe('PNG writing', () => {

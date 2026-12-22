@@ -141,9 +141,13 @@ export class NumberField {
     }, { passive: false });
   }
 
-  private show() {
+  private text() {
     const d = this.o.decimals ?? (this.o.step && this.o.step < 1 ? String(this.o.step).split('.')[1]?.length ?? 0 : 0);
-    this.el.value = Number(this.value.toFixed(d)).toString();
+    return Number(this.value.toFixed(d)).toString();
+  }
+
+  private show() {
+    this.el.value = this.text();
   }
 
   private commit() {
@@ -163,8 +167,16 @@ export class NumberField {
   }
 
   set(v: number) {
+    // While the box has focus, what the user has typed into it wins; if they haven't typed, it follows the new value
+    // (otherwise the old number would stay on show and be committed when the box loses focus).
+    const focused = document.activeElement === this.el;
+    if (focused && this.el.value !== this.text()) {
+      this.value = v;
+      return;
+    }
     this.value = v;
-    if (document.activeElement !== this.el) this.show();
+    this.show();
+    if (focused) this.el.select();
   }
 }
 

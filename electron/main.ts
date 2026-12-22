@@ -23,8 +23,14 @@ import { pathToFileURL } from 'node:url';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const DIST = path.join(__dirname, '..', 'dist');
 const SUPPORTED_EXT = new Set([
-  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.avif', '.psd', '.mgn',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.avif', '.psd', '.mgn', '.aseprite', '.ase',
 ]);
+// Formats the app saves in place, so opening one approves writing back to it.
+const SAVES_IN_PLACE = new Set(['.mgn', '.psd', '.aseprite', '.ase']);
+// What may be written into a folder picked for an export (frames as PNGs and their data files).
+const FOLDER_EXT = new Set(['.png', '.json', '.tres', '.tsx', '.tmx', '.txt']);
+// Sites the app may open in the user's browser.
+const EXTERNAL_OK = /^https:\/\/(github\.com|lospec\.com)\//;
 const TITLEBAR_HEIGHT = 30;
 
 // The end-to-end test runs against a throwaway profile.
@@ -40,6 +46,8 @@ let closeAckTimer: NodeJS.Timeout | null = null;
 let pendingFiles: string[] = filesFromArgv(process.argv);
 // Paths the renderer may write to: ones the user picked in a save dialog or opened.
 const writablePaths = new Set<string>();
+// Folders picked in a folder dialog: the renderer may write files of FOLDER_EXT straight into them.
+const writableDirs = new Set<string>();
 
 function filesFromArgv(argv: string[]): string[] {
   const out: string[] = [];
@@ -150,7 +158,7 @@ function createWindow() {
 
   win.webContents.on('render-process-gone', () => { allowClose = true; });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\//.test(url)) void shell.openExternal(url);
+    if (EXTERNAL_OK.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {
@@ -175,7 +183,7 @@ function readForRenderer(p: string): OpenedFile {
   const ext = path.extname(full).toLowerCase();
   if (!SUPPORTED_EXT.has(ext)) throw new Error(`Unsupported file type: ${ext}`);
   const data = fs.readFileSync(full);
-  if (ext === '.mgn' || ext === '.psd') writablePaths.add(full.toLowerCase());
+  if (SAVES_IN_PLACE.has(ext)) writablePaths.add(full.toLowerCase());
   return { path: full, name: path.basename(full), data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) };
 }
 
@@ -210,18 +218,48 @@ function registerIpc() {
     const ext = opts?.filters?.[0]?.extensions?.[0];
     if (!path.extname(file) && ext && ext !== '*') file += `.${ext}`;
     writablePaths.add(path.resolve(file).toLowerCase());
-    // files that belong with the chosen one (a sprite sheet's frame data): same folder and name
+    // files that belong with the chosen one (a sprite sheet's frame data): same folder and name,
+    // another extension ("json"), or a suffix and extension ("-tiles.png")
     for (const c of opts?.companions ?? []) {
-      if (!/^[a-z0-9]{1,8}$/i.test(c)) continue;
       const parsed = path.parse(path.resolve(file));
-      writablePaths.add(path.join(parsed.dir, `${parsed.name}.${c}`).toLowerCase());
+      if (/^[a-z0-9]{1,8}$/i.test(c)) writablePaths.add(path.join(parsed.dir, `${parsed.name}.${c}`).toLowerCase());
+      else if (/^[-_a-z0-9]{1,16}\.[a-z0-9]{1,8}$/i.test(c)) writablePaths.add(path.join(parsed.dir, `${parsed.name}${c}`).toLowerCase());
     }
     return file;
   });
 
+  ipcMain.handle('dialog:pickFolder', async (_e, opts: { title?: string; defaultPath?: string }) => {
+    if (!win) return null;
+    const res = await dialog.showOpenDialog(win, {
+      title: opts?.title ?? 'Choose a Folder',
+      defaultPath: opts?.defaultPath,
+      properties: ['openDirectory', 'createDirectory', 'promptToCreate'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const dir = path.resolve(res.filePaths[0]);
+    await fs.promises.mkdir(dir, { recursive: true });
+    writableDirs.add(dir.toLowerCase());
+    return dir;
+  });
+
+  // Palettes from lospec.com by their slug (the last part of a palette's address there).
+  ipcMain.handle('net:lospec', async (_e, slug: string) => {
+    if (typeof slug !== 'string' || !/^[a-z0-9-]{1,80}$/.test(slug)) throw new Error('That is not a Lospec palette name.');
+    const res = await net.fetch(`https://lospec.com/palette-list/${slug}.json`, { headers: { Accept: 'application/json' } });
+    if (res.status === 404) throw new Error(`Lospec has no palette called "${slug}".`);
+    if (!res.ok) throw new Error(`Lospec answered ${res.status}.`);
+    const text = await res.text();
+    if (text.length > 200_000) throw new Error('The answer from Lospec was too large.');
+    const data = JSON.parse(text) as { name?: unknown; author?: unknown; colors?: unknown };
+    const colors = Array.isArray(data.colors) ? data.colors.filter((c): c is string => typeof c === 'string' && /^[0-9a-f]{6}$/i.test(c)).slice(0, 256) : [];
+    if (!colors.length) throw new Error('That palette has no colors.');
+    return { name: typeof data.name === 'string' ? data.name.slice(0, 80) : slug, author: typeof data.author === 'string' ? data.author.slice(0, 80) : '', colors };
+  });
+
   ipcMain.handle('fs:writeFile', async (_e, p: string, data: Uint8Array) => {
     const full = path.resolve(p);
-    if (!writablePaths.has(full.toLowerCase())) throw new Error('Writing to this path was not approved by a save dialog.');
+    const inPickedDir = writableDirs.has(path.dirname(full).toLowerCase()) && FOLDER_EXT.has(path.extname(full).toLowerCase());
+    if (!writablePaths.has(full.toLowerCase()) && !inPickedDir) throw new Error('Writing to this path was not approved by a save dialog.');
     const tmp = `${full}.tmp-${process.pid}`;
     await fs.promises.writeFile(tmp, data);
     await fs.promises.rename(tmp, full);
@@ -295,7 +333,7 @@ function registerIpc() {
   ipcMain.on('win:title', (_e, title: string) => { win?.setTitle(String(title).slice(0, 200)); });
   ipcMain.on('shell:showItemInFolder', (_e, p: string) => { if (typeof p === 'string') shell.showItemInFolder(path.resolve(p)); });
   ipcMain.on('shell:openExternal', (_e, url: string) => {
-    if (typeof url === 'string' && /^https:\/\/github\.com\//.test(url)) void shell.openExternal(url);
+    if (typeof url === 'string' && EXTERNAL_OK.test(url)) void shell.openExternal(url);
   });
 }
 

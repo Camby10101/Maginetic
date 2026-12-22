@@ -10,6 +10,8 @@ const api = {
   saveDialog: (opts: { defaultPath?: string; filters?: FileFilter[]; title?: string; companions?: string[] }) =>
     ipcRenderer.invoke('dialog:save', opts),
   writeFile: (path: string, data: Uint8Array) => ipcRenderer.invoke('fs:writeFile', path, data),
+  pickFolder: (opts: { title?: string; defaultPath?: string }) => ipcRenderer.invoke('dialog:pickFolder', opts),
+  lospecPalette: (slug: string) => ipcRenderer.invoke('net:lospec', slug),
   clipboardReadImage: () => ipcRenderer.invoke('clipboard:readImage'),
   clipboardWriteImage: (png: Uint8Array) => ipcRenderer.invoke('clipboard:writeImage', png),
   appInfo: () => ipcRenderer.invoke('app:info'),

@@ -11,6 +11,7 @@ export interface FloodResult {
 /**
  * Finds pixels similar to the one at (sx, sy). Tolerance is 0..255 per channel.
  * Transparent seeds match other transparent pixels whatever their stored colour.
+ * `wrap`: the fill runs off one edge and back in at the other (seamless tiles).
  */
 export function floodMask(
   data: Uint8ClampedArray,
@@ -20,6 +21,7 @@ export function floodMask(
   sy: number,
   tolerance: number,
   contiguous: boolean,
+  wrap = false,
 ): FloodResult | null {
   if (sx < 0 || sy < 0 || sx >= w || sy >= h) return null;
   const si = (sy * w + sx) * 4;
@@ -59,6 +61,28 @@ export function floodMask(
           if (y > y1) y1 = y;
         }
       }
+    return { mask, bounds: { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } };
+  }
+  if (wrap) {
+    // pixel by pixel, with neighbours across the edges
+    const seed = sy * w + sx;
+    mask[seed] = 255;
+    const todo: number[] = [seed];
+    while (todo.length) {
+      const p = todo.pop()!;
+      const x = p % w;
+      const y = (p - x) / w;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      const row = y * w;
+      for (const q of [row + ((x + w - 1) % w), row + ((x + 1) % w), ((y + h - 1) % h) * w + x, ((y + 1) % h) * w + x]) {
+        if (mask[q] || !match(q * 4)) continue;
+        mask[q] = 255;
+        todo.push(q);
+      }
+    }
     return { mask, bounds: { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } };
   }
   // scanline fill

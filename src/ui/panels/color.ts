@@ -1,9 +1,9 @@
 // Color panel (HSV picker for the foreground/background colour) and Swatches panel (palettes).
 import type { App } from '../../app/app';
-import { saveSettings, settings } from '../../app/settings';
+import { currentSwatches, saveSettings, settings } from '../../app/settings';
 import { flattenToCanvas } from '../../core/doc';
 import { parseHex, rgbToHsv, sameColor, toHex, type RGB } from '../../core/color';
-import { extractColors, medianCut, paletteById, parsePaletteFile, PRESET_PALETTES, toGPL, toHexList } from '../../core/palette';
+import { extractColors, medianCut, paletteById, parsePaletteFile, PRESET_GROUP_STARTS, PRESET_PALETTES, toGPL, toHexList } from '../../core/palette';
 import { platform } from '../../platform';
 import { ColorPicker } from '../colorpicker';
 import type { PanelContent } from '../dock';
@@ -11,6 +11,7 @@ import { h } from '../dom';
 import { toast } from '../feedback';
 import { contextMenu, openMenu, type MenuItem } from '../menu';
 import { Dropdown, iconButton } from '../widgets';
+import { colorRampDialog, lospecDialog } from '../dialogs/palettes';
 
 export class ColorPanel implements PanelContent {
   el: HTMLDivElement;
@@ -54,11 +55,7 @@ export class ColorPanel implements PanelContent {
 
 // ---------- swatches ----------
 
-/** Colours of the palette selected in the Swatches panel (used by Reduce Colors). */
-export function currentSwatches(): string[] {
-  if (settings.palette === 'custom') return settings.swatches;
-  return paletteById(settings.palette)?.colors ?? settings.swatches;
-}
+export { currentSwatches } from '../../app/settings';
 
 const PALETTE_FILTERS = [{ name: 'Palettes', extensions: ['gpl', 'hex', 'txt', 'pal'] }];
 
@@ -85,13 +82,20 @@ export class SwatchesPanel implements PanelContent {
     this.tools = [];
     this.el = h('div', { class: 'swatches-panel panel-pad' }, h('div', { class: 'sw-head' }, this.picker.el, this.info, add, more), this.grid);
     app.events.on('colors', () => this.markCurrent());
+    // palettes loaded elsewhere (Lospec, ramps, templates) show at once
+    let shown = '';
+    app.events.on('settings', () => {
+      const now = `${settings.palette}|${settings.palette === 'custom' ? settings.swatches.join() : ''}`;
+      if (now !== shown) this.render();
+      shown = now;
+    });
     this.render();
   }
 
   private choices() {
     return [
       { value: 'custom', label: 'My Swatches' },
-      ...PRESET_PALETTES.map((p, i) => ({ value: p.id, label: p.name, sep: i === 0 })),
+      ...PRESET_PALETTES.map((p) => ({ value: p.id, label: p.name, sep: PRESET_GROUP_STARTS.has(p.id) })),
     ];
   }
 
@@ -189,6 +193,9 @@ export class SwatchesPanel implements PanelContent {
   private menu(): MenuItem[] {
     const doc = this.app.doc;
     return [
+      { label: 'Get Palette from Lospec…', icon: 'palette', action: () => void lospecDialog() },
+      { label: 'Color Ramp…', icon: 'color', action: () => void colorRampDialog() },
+      { sep: true },
       { label: 'Import Palette…', icon: 'open', action: () => void this.importPalette() },
       { label: 'Export Palette (.gpl)…', icon: 'save', disabled: !this.colors().length, action: () => void this.exportPalette('gpl') },
       { label: 'Export Palette (.hex)…', disabled: !this.colors().length, action: () => void this.exportPalette('hex') },
@@ -206,6 +213,9 @@ export class SwatchesPanel implements PanelContent {
         ],
       },
       { label: 'Copy Palette to My Swatches', disabled: this.editable, action: () => this.setCustom(this.colors(), 'Copied to My Swatches') },
+      ...(doc?.palette?.length
+        ? [{ label: `Use This File's Palette (${doc.palette.length})`, icon: 'palette', action: () => this.setCustom(doc.palette!, `My Swatches now hold the palette of ${doc.name}`) }]
+        : []),
       { sep: true },
       { label: 'Sort by Hue', disabled: !this.editable, action: () => this.sort('hue') },
       { label: 'Sort by Brightness', disabled: !this.editable, action: () => this.sort('value') },

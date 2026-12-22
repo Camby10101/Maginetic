@@ -1,7 +1,9 @@
 // Document dialogs: New, Image Size, Canvas Size and Rotate Canvas.
 import { app } from '../../app/app';
-import { newDocument } from '../../app/files';
-import { saveSettings, settings } from '../../app/settings';
+import { newDocument, nextUntitled } from '../../app/files';
+import { applyTemplateSettings, documentFromTemplate, GAME_TEMPLATES, templateById, templateSummary, type GameTemplate } from '../../app/templates';
+import { currentSwatches, saveSettings, settings } from '../../app/settings';
+import { toRGBs } from '../../core/palette';
 import type { RGB } from '../../core/color';
 import { canvasSize, resizeImage, rotateDocument, type Interp } from '../../core/ops';
 import { Dialog, row } from '../dialog';
@@ -69,6 +71,32 @@ export function createFromPreset(p: DocPreset, bg: BgChoice = p.pixel ? 'transpa
   return doc;
 }
 
+/** Makes a document from a game template and applies its palette and grid. */
+export function createFromTemplate(t: GameTemplate, o: { name?: string; w?: number; h?: number; bg?: BgChoice } = {}) {
+  const doc = documentFromTemplate(t, o.name || nextUntitled(), o.w ?? t.w, o.h ?? t.h, bgColor(o.bg ?? 'transparent'));
+  app.addDoc(doc);
+  const changed = applyTemplateSettings(t);
+  app.events.emit('settings', undefined);
+  startTool(true);
+  // a palette template starts with its darkest and lightest colours as foreground and background
+  if (t.palette) {
+    const pal = toRGBs(currentSwatches());
+    if (pal.length > 1) {
+      const lum = (c: RGB) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+      const sorted = [...pal].sort((a, b) => lum(a) - lum(b));
+      app.setFg(sorted[0]);
+      app.setBg(sorted[sorted.length - 1]);
+    }
+  }
+  const what = templateSummary(t);
+  const extra = changed.length ? ` With ${changed.join(' and ')}.` : '';
+  toast(`${t.label}${what ? `: ${what}.` : ' is ready.'}${extra}`, 'info', 4200);
+  return doc;
+}
+
+/** Which list the New dialog shows, for the session. */
+let newTab: 'sizes' | 'templates' = 'sizes';
+
 /** Set while the pencil was picked for a pixel-art document and the user hasn't changed tools since. */
 let autoPencil = false;
 
@@ -91,6 +119,15 @@ function startTool(pixel: boolean) {
     autoPencil = false;
     app.setTool('brush');
   }
+}
+
+/** The template the New dialog last made, picked again next time. */
+let lastTemplateId = '';
+
+/** The New dialog opened on its game templates. */
+export function newFromTemplateDialog() {
+  newTab = 'templates';
+  return newDocumentDialog();
 }
 
 export async function newDocumentDialog() {
@@ -128,31 +165,120 @@ export async function newDocumentDialog() {
     const px = w * hh;
     sizeInfo.textContent = `${w} × ${hh} px · ${(px / 1e6).toFixed(px < 1e6 ? 3 : 1)} MP · about ${fmtBytes(px * 4)} per layer`;
     sizeInfo.classList.toggle('warn', px > MAX_PIXELS);
-    for (const b of presetList.querySelectorAll<HTMLElement>('.preset-item')) b.classList.toggle('on', Number(b.dataset.w) === w && Number(b.dataset.h) === hh);
+    for (const b of presetList.querySelectorAll<HTMLElement>('.preset-item')) {
+      const on = b.dataset.tpl ? b.dataset.tpl === template?.id : !template && Number(b.dataset.w) === w && Number(b.dataset.h) === hh;
+      b.classList.toggle('on', on);
+    }
   };
   const presetList = h('div', { class: 'preset-list' });
-  let group = '';
-  for (const p of DOC_PRESETS) {
-    if (p.group !== group) {
-      group = p.group;
-      presetList.appendChild(h('div', { class: 'preset-group' }, group));
-    }
-    const label = p.label.replace(/ \d+ × \d+$/, '');
-    const b = h('div', { class: 'preset-item', title: label, dataset: { w: String(p.w), h: String(p.h) } }, h('span', {}, label), h('span', { class: 'dim' }, `${p.w}×${p.h}`));
-    b.addEventListener('click', () => {
-      w = p.w;
-      hh = p.h;
-      wf.set(w);
-      hf.set(hh);
-      if (p.pixel && bg === 'white') {
-        bg = 'transparent';
-        bgSel.set(bg);
-      }
+  // a game template: frames, tags, layers, palette and grid come along with the size
+  let template: GameTemplate | null = null;
+  const tplInfo = h('div', { class: 'tpl-info' });
+  const showTemplate = () => {
+    tplInfo.replaceChildren();
+    tplInfo.style.display = template ? '' : 'none';
+    if (!template) return;
+    const clear = h('button', { class: 'icon-btn', type: 'button', tabIndex: -1, dataset: { tip: 'Blank document instead' } }, icon('close'));
+    clear.addEventListener('click', () => {
+      template = null;
+      showTemplate();
       info();
     });
-    b.addEventListener('dblclick', () => dlg.close(true));
-    presetList.appendChild(b);
-  }
+    const sum = templateSummary(template);
+    tplInfo.append(h('div', { class: 'tpl-text' }, h('b', {}, template.label), h('span', {}, template.note), sum ? h('span', { class: 'tpl-sum' }, sum) : null), clear);
+  };
+  const pickTemplate = (t: GameTemplate) => {
+    template = t;
+    w = t.w;
+    hh = t.h;
+    wf.set(w);
+    hf.set(hh);
+    if (bg === 'white') {
+      bg = 'transparent';
+      bgSel.set(bg);
+    }
+    showTemplate();
+    info();
+  };
+  /** Arrow keys move through the list (picking as they go); Space picks; Enter picks and creates. */
+  const listKeys = (b: HTMLElement, pick: () => void) => {
+    b.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const items = [...presetList.querySelectorAll<HTMLElement>('.preset-item')];
+        const next = items[items.indexOf(b) + (e.key === 'ArrowDown' ? 1 : -1)];
+        if (next) {
+          next.focus();
+          next.click();
+        }
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        pick();
+      } else if (e.key === 'Enter') pick(); // then the dialog's Enter creates
+    });
+  };
+  const fillList = () => {
+    presetList.replaceChildren();
+    let group = '';
+    if (newTab === 'templates') {
+      for (const t of GAME_TEMPLATES) {
+        if (t.group !== group) {
+          group = t.group;
+          presetList.appendChild(h('div', { class: 'preset-group' }, group));
+        }
+        const b = h('div', { class: 'preset-item tpl', tabIndex: 0, role: 'option', dataset: { tpl: t.id, w: String(t.w), h: String(t.h), tip: t.label, tipSub: t.note } }, h('span', {}, t.label), h('span', { class: 'dim' }, `${t.w}×${t.h}`));
+        b.addEventListener('click', () => pickTemplate(t));
+        b.addEventListener('dblclick', () => dlg.close(true));
+        listKeys(b, () => pickTemplate(t));
+        presetList.appendChild(b);
+      }
+      return;
+    }
+    for (const p of DOC_PRESETS) {
+      if (p.group !== group) {
+        group = p.group;
+        presetList.appendChild(h('div', { class: 'preset-group' }, group));
+      }
+      const label = p.label.replace(/ \d+ × \d+$/, '');
+      const b = h('div', { class: 'preset-item', tabIndex: 0, role: 'option', dataset: { w: String(p.w), h: String(p.h) } }, h('span', {}, label), h('span', { class: 'dim' }, `${p.w}×${p.h}`));
+      listKeys(b, () => b.click());
+      b.addEventListener('click', () => {
+        template = null;
+        showTemplate();
+        w = p.w;
+        hh = p.h;
+        wf.set(w);
+        hf.set(hh);
+        if (p.pixel && bg === 'white') {
+          bg = 'transparent';
+          bgSel.set(bg);
+        }
+        info();
+      });
+      b.addEventListener('dblclick', () => dlg.close(true));
+      presetList.appendChild(b);
+    }
+  };
+  const tabs = segmented<'sizes' | 'templates'>(
+    [
+      { value: 'sizes', label: 'Sizes', tip: 'Blank canvases' },
+      { value: 'templates', label: 'Game templates', tip: 'Sprites, tiles and screens set up with frames, tags, palettes and grids' },
+    ],
+    newTab,
+    (v) => {
+      newTab = v;
+      if (v === 'templates') pickTemplate(templateById(lastTemplateId) ?? GAME_TEMPLATES[0]);
+      else if (template) {
+        template = null;
+        showTemplate();
+      }
+      fillList();
+      info();
+    },
+  );
+  fillList();
+  // the template list always has one picked: the last one made, or the first
+  if (newTab === 'templates') pickTemplate(templateById(lastTemplateId) ?? GAME_TEMPLATES[0]);
   const form = h(
     'div',
     { class: 'new-form' },
@@ -162,8 +288,10 @@ export async function newDocumentDialog() {
     row('Resolution', ppiF.el, h('span', { class: 'unit' }, 'ppi')),
     row('Background', bgSel.el),
     sizeInfo,
+    tplInfo,
   );
-  dlg.add(h('div', { class: 'new-grid' }, presetList, form));
+  dlg.add(h('div', { class: 'new-grid' }, h('div', { class: 'preset-side' }, tabs.el, presetList), form));
+  showTemplate();
   dlg.button('Cancel', false);
   dlg.button('Create', true, { primary: true });
   dlg.beforeClose = (v) => {
@@ -179,6 +307,12 @@ export async function newDocumentDialog() {
   if (!(await dlg.open())) return;
   settings.lastNew = { w, h: hh, bg, unit: 'px' };
   saveSettings();
+  // (set in click handlers, which TypeScript does not follow)
+  const tpl = template as GameTemplate | null;
+  if (tpl) {
+    lastTemplateId = tpl.id;
+    return createFromTemplate(tpl, { name: name.value.trim() || undefined, w, h: hh, bg });
+  }
   const doc = newDocument({ name: name.value.trim() || undefined, width: w, height: hh, background: bgColor(bg), ppi });
   startTool(Math.max(w, hh) <= 256);
   return doc;

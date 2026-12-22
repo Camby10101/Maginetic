@@ -6,7 +6,7 @@
 ; ---------- wizard ----------
 !macro customWelcomePage
   !define MUI_WELCOMEPAGE_TITLE "Welcome to Maginetic ${VERSION}"
-  !define MUI_WELCOMEPAGE_TEXT "This wizard will install Maginetic, a photo editor with a full pixel-art toolkit.$\r$\n$\r$\nMaginetic will be offered in the $\"Open with$\" menu for PNG, JPEG, GIF, BMP, WebP and PSD images, and becomes the default app for .mgn projects.$\r$\n$\r$\nYou can remove it any time with Help > Uninstall Maginetic inside the app, or from Windows Settings > Apps.$\r$\n$\r$\nClick Next to continue."
+  !define MUI_WELCOMEPAGE_TEXT "This wizard will install Maginetic, a photo editor with a full pixel-art toolkit.$\r$\n$\r$\nMaginetic will be offered in the $\"Open with$\" menu for PNG, JPEG, GIF, BMP, WebP, PSD and Aseprite files, and becomes the default app for .mgn projects.$\r$\n$\r$\nYou can remove it any time with Help > Uninstall Maginetic inside the app, or from Windows Settings > Apps.$\r$\n$\r$\nClick Next to continue."
   !insertmacro MUI_PAGE_WELCOME
 !macroend
 
@@ -34,6 +34,8 @@
   !insertmacro magineticOpenWith ".bmp"
   !insertmacro magineticOpenWith ".webp"
   !insertmacro magineticOpenWith ".psd"
+  !insertmacro magineticOpenWith ".aseprite"
+  !insertmacro magineticOpenWith ".ase"
   ; Tell Explorer the associations changed.
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 !macroend
@@ -46,6 +48,8 @@
   !insertmacro magineticRemoveOpenWith ".bmp"
   !insertmacro magineticRemoveOpenWith ".webp"
   !insertmacro magineticRemoveOpenWith ".psd"
+  !insertmacro magineticRemoveOpenWith ".aseprite"
+  !insertmacro magineticRemoveOpenWith ".ase"
   DeleteRegKey SHCTX "Software\Classes\${MAGINETIC_PROGID}"
   DeleteRegKey SHCTX "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}"
 !macroend

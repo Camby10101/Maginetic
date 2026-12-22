@@ -9,7 +9,8 @@ import { runCommand } from '../app/commands';
 import { decodeImage } from '../io/formats';
 import { baseName, extOf, isElectron, platform } from '../platform';
 import { CanvasView } from '../view/view';
-import { DOC_PRESETS, createFromPreset } from './dialogs/document';
+import { DOC_PRESETS, createFromPreset, createFromTemplate } from './dialogs/document';
+import { templateById } from '../app/templates';
 import { recoveryDialog } from './dialogs/misc';
 import { PanelGroup } from './dock';
 import { h } from './dom';
@@ -21,6 +22,7 @@ import { ColorPanel, SwatchesPanel } from './panels/color';
 import { HistoryPanel } from './panels/history';
 import { LayersPanel } from './panels/layers';
 import { HistogramPanel, NavigatorPanel } from './panels/navigator';
+import { PreviewPanel } from './panels/preview';
 import { Toolbox } from './toolbox';
 import { Timeline } from './timeline';
 
@@ -178,6 +180,29 @@ class Welcome {
       });
       return b;
     });
+    const games = (
+      [
+        ['topdown-hero', 'Top-down hero'],
+        ['platformer-hero', 'Platformer hero'],
+        ['tile16', 'Seamless tile'],
+        ['gameboy', 'Game Boy screen'],
+      ] as const
+    ).map(([id, label]) => {
+      const t = templateById(id)!;
+      const n = (t.tags ?? []).reduce((s, a) => s + a.frames, 0);
+      const b = h(
+        'button',
+        { class: 'btn small preset', type: 'button', dataset: { tip: t.label, tipSub: t.note } },
+        h('span', { class: 'preset-name' }, label),
+        h('span', { class: 'dim' }, n ? `${t.w}×${t.h} · ${n} frames` : `${t.w}×${t.h}`),
+      );
+      b.addEventListener('click', () => {
+        createFromTemplate(t);
+      });
+      return b;
+    });
+    const more = h('button', { class: 'link-btn', type: 'button' }, 'All game templates…');
+    more.addEventListener('click', () => void runCommand('file.newTemplate'));
     this.el = h(
       'div',
       { class: 'welcome' },
@@ -192,6 +217,8 @@ class Welcome {
           h('div', { class: 'welcome-row' }, btn('New…', 'new-file', () => void runCommand('file.new'), true), btn('Open…', 'open', () => void runCommand('file.open'))),
           h('h3', {}, 'Quick canvas'),
           h('div', { class: 'preset-grid' }, ...presets),
+          h('h3', {}, 'Game art', more),
+          h('div', { class: 'preset-grid' }, ...games),
           this.recover,
           this.recent,
           h('div', { class: 'welcome-hint' }, 'Drop images here to open them. ', h('span', { class: 'kbd' }, 'F1'), ' lists every shortcut.'),
@@ -348,6 +375,7 @@ export function buildShell(app: App, root: HTMLElement) {
       'mid',
       [
         { id: 'navigator', title: 'Navigator', create: () => new NavigatorPanel(app) },
+        { id: 'preview', title: 'Preview', create: () => new PreviewPanel(app) },
         { id: 'histogram', title: 'Histogram', create: () => new HistogramPanel(app) },
       ],
       { height: 150 },
@@ -422,7 +450,7 @@ function installDrop(app: App, view: CanvasView) {
     for (const f of files) {
       const ext = extOf(f.name);
       try {
-        if (place && doc && ext !== 'mgn' && ext !== 'psd') {
+        if (place && doc && !['mgn', 'psd', 'aseprite', 'ase'].includes(ext)) {
           const c = await decodeImage(new Uint8Array(await f.arrayBuffer()), f.type);
           placeImage(doc, f.name, c);
           continue;

@@ -21,11 +21,20 @@ export interface AppInfo {
   chrome?: string;
 }
 
+export interface LospecPalette {
+  name: string;
+  author: string;
+  /** rrggbb, without '#'. */
+  colors: string[];
+}
+
 interface Bridge {
   openFiles(o: { multi?: boolean; filters?: FileFilter[]; title?: string }): Promise<OpenedFile[]>;
   readFile(path: string): Promise<OpenedFile>;
   saveDialog(o: { defaultPath?: string; filters?: FileFilter[]; title?: string; companions?: string[] }): Promise<string | null>;
   writeFile(path: string, data: Uint8Array): Promise<boolean>;
+  pickFolder(o: { title?: string; defaultPath?: string }): Promise<string | null>;
+  lospecPalette(slug: string): Promise<LospecPalette>;
   clipboardReadImage(): Promise<Uint8Array | null>;
   clipboardWriteImage(png: Uint8Array): Promise<boolean>;
   appInfo(): Promise<AppInfo>;
@@ -53,14 +62,18 @@ const bridge: Bridge | undefined = window.maginetic;
 
 export const isElectron = !!bridge;
 
-const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif', 'psd', 'mgn'];
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif', 'psd', 'mgn', 'aseprite', 'ase'];
 
 export const OPEN_FILTERS: FileFilter[] = [
   { name: 'All supported', extensions: IMAGE_EXT },
   { name: 'Maginetic document', extensions: ['mgn'] },
   { name: 'Photoshop', extensions: ['psd'] },
+  { name: 'Aseprite', extensions: ['aseprite', 'ase'] },
   { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif'] },
 ];
+
+/** The plain image types (placing images as layers, importing sheets). */
+export const IMAGE_FILTER = OPEN_FILTERS[4];
 
 function pickInBrowser(multi: boolean, accept: string): Promise<OpenedFile[]> {
   return new Promise((resolve) => {
@@ -143,10 +156,50 @@ export const platform = {
     return { path: null, name: o.name };
   },
 
-  /** The file next to a picked one with the same name and extension `ext` (allowed by pickSavePath's companions). */
+  /**
+   * The file next to a picked one with the same name and another extension (`ext` = "json"), or a suffix and
+   * extension (`ext` = "-tiles.png"). Allowed when pickSavePath listed it in its companions.
+   */
   companion(t: { path: string | null; name: string }, ext: string): { path: string | null; name: string } {
-    const swap = (s: string) => s.replace(/\.[^./\\]*$/, '') + `.${ext}`;
+    const tail = ext.includes('.') ? ext : `.${ext}`;
+    const swap = (s: string) => s.replace(/\.[^./\\]*$/, '') + tail;
     return { path: t.path ? swap(t.path) : null, name: swap(t.name) };
+  },
+
+  /**
+   * Asks for a folder to export several files into (desktop app). Returns null when cancelled. In the browser there is no
+   * folder: it returns '' and the caller downloads one ZIP instead.
+   */
+  async pickFolder(o: { title?: string } = {}): Promise<string | null> {
+    if (bridge) return bridge.pickFolder({ title: o.title });
+    return '';
+  },
+
+  /** Writes a file straight into a folder from pickFolder. */
+  async writeInFolder(dir: string, name: string, data: Uint8Array): Promise<string> {
+    if (!bridge || !dir) throw new Error('Writing into a folder needs the desktop app.');
+    const sep = dir.includes('\\') ? '\\' : '/';
+    const path = `${dir.replace(/[\\/]+$/, '')}${sep}${name}`;
+    await bridge.writeFile(path, data);
+    return path;
+  },
+
+  /** A palette from lospec.com by its slug. The desktop app fetches it itself; the browser tries directly. */
+  async lospecPalette(slug: string): Promise<LospecPalette> {
+    if (bridge) return bridge.lospecPalette(slug);
+    let res: Response;
+    try {
+      res = await fetch(`https://lospec.com/palette-list/${encodeURIComponent(slug)}.json`);
+    } catch {
+      // in a browser a missing palette fails like a lost connection (lospec.com's "not found" page can't be read here)
+      throw new Error(`No palette "${slug}" came back from lospec.com. Check the name and the connection, or download the palette as .hex and use Import Palette.`);
+    }
+    if (res.status === 404) throw new Error(`Lospec has no palette called "${slug}".`);
+    if (!res.ok) throw new Error(`Lospec answered ${res.status}.`);
+    const data = (await res.json()) as { name?: string; author?: string; colors?: string[] };
+    const colors = (data.colors ?? []).filter((c) => /^[0-9a-f]{6}$/i.test(c)).slice(0, 256);
+    if (!colors.length) throw new Error('That palette has no colors.');
+    return { name: data.name ?? slug, author: data.author ?? '', colors };
   },
 
   /** Writes to a path chosen by pickSavePath (or an opened .mgn/.psd file); downloads in the browser. */

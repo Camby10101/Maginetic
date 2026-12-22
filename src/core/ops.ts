@@ -17,6 +17,7 @@ import {
   type Layer,
   type LayerMask,
 } from './layer';
+import { scale2x, scale3x, type Img } from './pixelscale';
 import { Selection } from './selection';
 import { svgFilter } from './svgfilters';
 import { renderText, textAnchor } from './text';
@@ -85,7 +86,20 @@ function shiftDocMask(mask: LayerMask, w: number, h: number, dx: number, dy: num
  * Applies a matrix to every layer, mask and the selection, and sets the new document size.
  * Type layers are re-rendered when the matrix is a uniform scale, otherwise turned into pixels.
  */
-function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: number, h: number, interp: Interp | boolean) {
+/**
+ * Transforms every layer on every frame by m and sets the canvas to w × h. `render`, for a whole-number scale, makes a
+ * layer's new pixels itself (Scale2x) instead of resampling them through m.
+ */
+function transformDocument(
+  doc: Doc,
+  label: string,
+  icon: string,
+  m: Mat,
+  w: number,
+  h: number,
+  interp: Interp | boolean,
+  render?: (src: HTMLCanvasElement) => HTMLCanvasElement,
+) {
   const oldSel = doc.selection.active ? doc.selection.canvas : null;
   const uniform = Math.abs(m[1]) < 1e-12 && Math.abs(m[2]) < 1e-12 && m[0] > 0 && Math.abs(m[0] - m[3]) < 1e-9;
   doc.structural(
@@ -109,7 +123,7 @@ function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: num
           const mask = l.mask ? transformMask(l.mask, ml, r, interp) : null;
           l.kind = 'raster';
           l.text = null;
-          l.setCanvas(renderThrough(l.canvas, ml, r, interp), r.x, r.y, mask);
+          l.setCanvas(render ? render(l.canvas) : renderThrough(l.canvas, ml, r, interp), r.x, r.y, mask);
         } else if (l.mask) {
           l.mask = transformMask(l.mask, m, { x: 0, y: 0, w, h }, interp);
           l.touch();
@@ -135,6 +149,26 @@ export function resizeImage(doc: Doc, w: number, h: number, interp: Interp) {
   if (w === doc.width && h === doc.height) return;
   if (w * h > 268_000_000) fail('That size is too large. Images can be up to about 268 megapixels.');
   transformDocument(doc, 'Image Size', 'image', [w / doc.width, 0, 0, h / doc.height, 0, 0], w, h, interp);
+}
+
+/** An image from pixelscale as a canvas. */
+export function imgCanvas(img: Img): HTMLCanvasElement {
+  const c = createCanvas(img.width, img.height);
+  const data = new ImageData(img.width, img.height);
+  data.data.set(img.data);
+  c.ctx.putImageData(data, 0, 0);
+  return c.canvas;
+}
+
+/** Scales the whole image 2× or 3× with Scale2x / Scale3x: pixel art keeps smooth diagonals instead of turning blocky. */
+export function smartScale(doc: Doc, k: 2 | 3) {
+  const w = doc.width * k;
+  const h = doc.height * k;
+  if (w * h > 268_000_000) fail('That size is too large. Images can be up to about 268 megapixels.');
+  const algo = k === 2 ? scale2x : scale3x;
+  transformDocument(doc, `Scale${k}x`, 'image', [k, 0, 0, k, 0, 0], w, h, 'nearest', (src) =>
+    imgCanvas(algo(src.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, src.width, src.height))),
+  );
 }
 
 /** Rotates the whole image. Multiples of 90° are lossless. */

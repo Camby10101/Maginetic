@@ -1,5 +1,7 @@
 // User preferences, persisted to localStorage.
+import { ASCII } from '../io/bmfont';
 import { debounce } from '../core/events';
+import { paletteById } from '../core/palette';
 
 export type ThemeId = 'studio' | 'retro' | 'mono' | 'neon';
 export type Symmetry = 'off' | 'vertical' | 'horizontal' | 'both';
@@ -19,8 +21,6 @@ export interface Settings {
   pixelGrid: boolean;
   pixelGridMinZoom: number;
   tileGrid: boolean;
-  /** Draws the image repeated around itself, to check seamless tiles. */
-  tilePreview: boolean;
   tileW: number;
   tileH: number;
   wheelZooms: boolean;
@@ -49,9 +49,19 @@ export interface Settings {
   /** Playback stays inside the tag the current frame is in. */
   playTag: boolean;
   /** Last used sprite sheet export options. */
-  sheet: { layout: 'horizontal' | 'vertical' | 'grid' | 'tags'; columns: number; spacing: number; border: number; scale: number; data: 'none' | 'hash' | 'array' };
+  sheet: { layout: 'horizontal' | 'vertical' | 'grid' | 'tags'; columns: number; spacing: number; border: number; scale: number; data: 'none' | 'hash' | 'array' | 'godot'; normals: boolean };
   /** Last used animated GIF options. */
   gif: { scale: number; loop: boolean };
+  /** Strokes wrap around the canvas edges while Tile Preview is on. */
+  wrapPaint: boolean;
+  /** The Preview panel: zoom (0 = fit) and whether it plays. */
+  preview: { zoom: number; playing: boolean };
+  /** Last used PNG sequence options: scale, file names by tag or numbered, first number. */
+  seq: { scale: number; names: 'tag' | 'number'; start: number };
+  /** Last used Export for Tiled options. */
+  tiled: { flips: boolean; layers: 'merged' | 'each' };
+  /** Last used Export Bitmap Font options. */
+  font: { cellW: number; cellH: number; chars: string; mono: boolean; spacing: number; spaceWidth: number; format: 'text' | 'xml'; sample: string };
 }
 
 const KEY = 'maginetic.settings';
@@ -64,7 +74,6 @@ export const DEFAULT_SETTINGS: Settings = {
   pixelGrid: true,
   pixelGridMinZoom: 8,
   tileGrid: false,
-  tilePreview: false,
   tileW: 16,
   tileH: 16,
   wheelZooms: false,
@@ -90,8 +99,13 @@ export const DEFAULT_SETTINGS: Settings = {
   colorMode: 'hsv',
   onion: { on: false, before: 1, after: 1, opacity: 0.4, tint: true },
   playTag: true,
-  sheet: { layout: 'horizontal', columns: 0, spacing: 0, border: 0, scale: 1, data: 'hash' },
+  sheet: { layout: 'horizontal', columns: 0, spacing: 0, border: 0, scale: 1, data: 'hash', normals: false },
   gif: { scale: 1, loop: true },
+  wrapPaint: true,
+  preview: { zoom: 0, playing: true },
+  seq: { scale: 1, names: 'tag', start: 0 },
+  tiled: { flips: true, layers: 'merged' },
+  font: { cellW: 8, cellH: 8, chars: ASCII, mono: false, spacing: 1, spaceWidth: 4, format: 'text', sample: 'The quick brown fox jumps over the lazy dog!' },
 };
 
 function load(): Settings {
@@ -102,7 +116,7 @@ function load(): Settings {
     const base = structuredClone(DEFAULT_SETTINGS);
     const out = { ...base, ...s };
     // nested option groups keep defaults for keys added in later versions
-    for (const k of ['onion', 'sheet', 'gif', 'lastNew'] as const) {
+    for (const k of ['onion', 'sheet', 'gif', 'lastNew', 'preview', 'seq', 'tiled', 'font'] as const) {
       const v = s[k];
       if (v && typeof v === 'object') (out as Record<string, unknown>)[k] = { ...base[k], ...v };
     }
@@ -147,4 +161,10 @@ export function toolOptions<T extends object>(toolId: string, defaults: T): T {
 export function addRecent(path: string, name: string) {
   settings.recent = [{ path, name, time: Date.now() }, ...settings.recent.filter((r) => r.path.toLowerCase() !== path.toLowerCase())].slice(0, 12);
   saveSettings();
+}
+
+/** Colours of the palette selected in the Swatches panel (pencil shading, Reduce Colors, Palette Swap). */
+export function currentSwatches(): string[] {
+  if (settings.palette === 'custom') return settings.swatches;
+  return paletteById(settings.palette)?.colors ?? settings.swatches;
 }

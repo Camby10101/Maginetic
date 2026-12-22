@@ -9,7 +9,8 @@ import { maskOrigin, RasterLayer } from '../core/layer';
 import { svgFilter } from '../core/svgfilters';
 import { pixelCursor } from '../view/cursors';
 import type { CanvasView } from '../view/view';
-import { BufferTool } from './paint';
+import { ditherOn } from '../core/palette';
+import { BufferTool, wrapPainting } from './paint';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 export const BAYER8 = [
@@ -27,7 +28,7 @@ export class BucketTool extends Tool {
   hint = 'Click to fill similar colors with the foreground color.';
   altPicks = true;
   paints = false;
-  opts = toolOptions('bucket', { tolerance: 32, contiguous: true, antialias: false, sampleAll: false, opacity: 100 });
+  opts = toolOptions('bucket', { tolerance: 32, contiguous: true, antialias: false, sampleAll: false, opacity: 100, pattern: 'solid' });
 
   constructor(app: App) {
     super(app);
@@ -38,6 +39,14 @@ export class BucketTool extends Tool {
     return [
       { type: 'number', key: 'opacity', label: 'Opacity', min: 1, max: 100, unit: '%' },
       { type: 'number', key: 'tolerance', label: 'Tolerance', min: 0, max: 255 },
+      { type: 'select', key: 'pattern', label: 'Fill', tip: 'Solid color, or an ordered dither pattern lined up with the canvas', options: [
+        { value: 'solid', label: 'Solid' },
+        { value: 'd12', label: 'Dither 12.5%', sep: true },
+        { value: 'd25', label: 'Dither 25%' },
+        { value: 'd50', label: 'Dither 50%' },
+        { value: 'd75', label: 'Dither 75%' },
+        { value: 'fgbg', label: 'Dither FG + BG' },
+      ], width: 120 },
       { type: 'sep' },
       { type: 'check', key: 'antialias', label: 'Anti-alias' },
       { type: 'check', key: 'contiguous', label: 'Contiguous' },
@@ -49,8 +58,14 @@ export class BucketTool extends Tool {
     const doc = this.doc;
     if (!doc) return;
     this.pressed = false;
-    const x = Math.floor(p.x);
-    const y = Math.floor(p.y);
+    let x = Math.floor(p.x);
+    let y = Math.floor(p.y);
+    const wrap = !!wrapPainting(doc);
+    // in tile mode a click on one of the copies fills the matching spot, and the fill runs across the tile's edges
+    if (wrap) {
+      x = ((x % doc.width) + doc.width) % doc.width;
+      y = ((y % doc.height) + doc.height) % doc.height;
+    }
     if (x < 0 || y < 0 || x >= doc.width || y >= doc.height) return;
     const t = this.app.paintTarget();
     if (!t) return;
@@ -67,7 +82,7 @@ export class BucketTool extends Tool {
       const l = t.layer as RasterLayer;
       img = layerPixelsDocSpace(l.canvas, l.x, l.y, W, H);
     }
-    const res = floodMask(img.data, W, H, x, y, this.opts.tolerance, this.opts.contiguous);
+    const res = floodMask(img.data, W, H, x, y, this.opts.tolerance, this.opts.contiguous, wrap);
     if (!res) return;
     const mask = maskToCanvas(res.mask, W, H, this.opts.antialias, res.bounds);
     if (doc.selection.active) {
@@ -96,8 +111,7 @@ export class BucketTool extends Tool {
     } else {
       const l = t.layer as RasterLayer;
       const fill = createCanvas(r.w, r.h);
-      fill.ctx.fillStyle = toHex(this.app.fg);
-      fill.ctx.fillRect(0, 0, r.w, r.h);
+      fillPattern(fill.ctx, r, this.opts.pattern, this.app.fg, this.app.bg);
       fill.ctx.globalCompositeOperation = 'destination-in';
       fill.ctx.drawImage(mask, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
       const ctx = l.ctx;
@@ -110,6 +124,33 @@ export class BucketTool extends Tool {
     }
     tx.commit();
   }
+}
+
+const PATTERN_LEVEL: Record<string, number> = { d50: 0.5, d25: 0.25, d75: 0.75, d12: 0.125 };
+
+/** Fills ctx (covering doc rect r) with a solid colour or a dither pattern lined up with the canvas. */
+function fillPattern(ctx: Ctx, r: Rect, pattern: string, fg: RGB, bg: RGB) {
+  if (pattern === 'solid' || !(pattern in PATTERN_LEVEL || pattern === 'fgbg')) {
+    ctx.fillStyle = toHex(fg);
+    ctx.fillRect(0, 0, r.w, r.h);
+    return;
+  }
+  const img = ctx.createImageData(r.w, r.h);
+  const d = img.data;
+  const level = PATTERN_LEVEL[pattern] ?? 0.5;
+  for (let y = 0; y < r.h; y++) {
+    for (let x = 0; x < r.w; x++) {
+      const on = ditherOn(level, r.x + x, r.y + y);
+      if (!on && pattern !== 'fgbg') continue;
+      const c = on ? fg : bg;
+      const i = (y * r.w + x) * 4;
+      d[i] = c.r;
+      d[i + 1] = c.g;
+      d[i + 2] = c.b;
+      d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
 }
 
 // ---------- gradient ----------

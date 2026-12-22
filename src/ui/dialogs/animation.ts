@@ -6,9 +6,13 @@ import { checkerPattern, cloneCanvas, createCanvas } from '../../core/canvas';
 import { createDocument, TAG_COLORS, type Doc, type Frame, type Tag, type TagDir } from '../../core/doc';
 import { uid } from '../../core/events';
 import { applyCel, type Cel } from '../../core/layer';
+import { normalMap } from '../../core/normalmap';
+import { imgCanvas } from '../../core/ops';
+import { zipSync } from 'fflate';
 import { encodeGIF, type GifFrame } from '../../io/gif';
 import { decodeImage, encodePNG } from '../../io/formats';
-import { guessFrameSize, layoutSheet, sheetData, sliceSheet, type SheetLayout, type SheetPlan, type SheetTag } from '../../io/spritesheet';
+import { godotSpriteFrames } from '../../io/gamedata';
+import { godotAnimations, guessFrameSize, layoutSheet, safeName, sequenceNames, sheetData, sliceSheet, type SheetLayout, type SheetPlan, type SheetTag } from '../../io/spritesheet';
 import { isElectron, platform, stripExt } from '../../platform';
 import { Dialog, row } from '../dialog';
 import { cssVar, h } from '../dom';
@@ -51,7 +55,7 @@ function renderFrames(d: Doc, indices: number[]): Map<number, HTMLCanvasElement>
 const kb = (n: number) => (n > 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** A canvas preview that fits a box, with a checkerboard behind transparent pixels. */
-function previewBox(maxW: number, maxH: number) {
+export function previewBox(maxW: number, maxH: number) {
   const canvas = h('canvas', { class: 'anim-preview-canvas' });
   const box = h('div', { class: 'anim-preview' }, canvas);
   box.style.height = `${maxH}px`;
@@ -193,7 +197,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       sheet = null;
       preview.show(null);
     }
-    const files = o.data === 'none' ? 'PNG' : 'PNG + JSON';
+    const files = (o.data === 'none' ? 'PNG' : o.data === 'godot' ? 'PNG + Godot .tres' : 'PNG + JSON') + (o.normals ? ' + normal map' : '');
     info.textContent = ok
       ? `${plan.width} × ${plan.height} px · ${plan.frames.length} frame${plan.frames.length === 1 ? '' : 's'} of ${d.width * o.scale} × ${d.height * o.scale} · ${files}`
       : `The sheet would be ${plan.width} × ${plan.height} px, too large for one image (up to ${MAX_SIDE} px a side). Try a grid layout or a smaller scale.`;
@@ -226,15 +230,16 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   const scale = new Dropdown<number>([1, 2, 3, 4, 5, 6, 8, 10].map((s) => ({ value: s, label: `${s}×` })), o.scale, (v) => ((o.scale = v), build()), 80);
   const spacing = new NumberField({ min: 0, max: 64, value: o.spacing, width: 44, onChange: (v) => ((o.spacing = v), build()) });
   const border = new NumberField({ min: 0, max: 64, value: o.border, width: 44, onChange: (v) => ((o.border = v), build()) });
-  const data = new Dropdown<'none' | 'hash' | 'array'>(
+  const data = new Dropdown<'none' | 'hash' | 'array' | 'godot'>(
     [
       { value: 'hash', label: 'JSON (hash)' },
       { value: 'array', label: 'JSON (array)' },
-      { value: 'none', label: 'None (image only)' },
+      { value: 'godot', label: 'Godot SpriteFrames (.tres)' },
+      { value: 'none', label: 'None (image only)', sep: true },
     ],
     o.data,
     (v) => ((o.data = v), build()),
-    170,
+    214,
   );
   dlg.add(
     row('Frames', which.el),
@@ -242,7 +247,25 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     columnsRow,
     row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels')),
     row('Spacing', spacing.el, h('span', { class: 'unit' }, 'px'), h('span', { class: 'gap' }), h('span', { class: 'opt-label' }, 'Border'), border.el, h('span', { class: 'unit' }, 'px')),
-    row('Data file', data.el, h('span', { class: 'form-hint inline', tip: 'Frame positions, durations and tags in the Aseprite JSON format, which Phaser, Godot, Unity and LÖVE can read.' }, 'for game engines')),
+    row(
+      'Data file',
+      data.el,
+      h(
+        'span',
+        {
+          class: 'form-hint inline',
+          dataset: {
+            tip: 'For game engines',
+            tipSub: 'JSON: frame positions, durations and tags in the Aseprite format, which Phaser, Unity, LÖVE and GameMaker importers read. Godot: a SpriteFrames resource with one animation per tag, ready for AnimatedSprite2D.',
+          },
+        },
+        'for game engines',
+      ),
+    ),
+    row(
+      '',
+      checkbox('Normal map sheet for 2D lights (_n.png)', o.normals, (v) => ((o.normals = v), build()), 'A second sheet with the same layout, holding each frame’s normal map (bevelled from its edges), for lit sprites in Godot, Unity and others.').el,
+    ),
     preview.el,
     info,
     rowsInfo,
@@ -261,7 +284,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     name: `${base}${suffix}.png`,
     filters: [{ name: 'PNG image', extensions: ['png'] }],
     title: 'Export Sprite Sheet',
-    companions: o.data === 'none' ? [] : ['json'],
+    companions: [...(o.data === 'none' ? [] : [o.data === 'godot' ? 'tres' : 'json']), ...(o.normals ? ['_n.png'] : [])],
   });
   if (!target) return;
   document.body.classList.add('busy');
@@ -269,7 +292,21 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     const png = await encodePNG(sheet);
     await platform.writeTo(target, png);
     let note = '';
-    if (o.data !== 'none') {
+    if (o.normals) {
+      const nt = platform.companion(target, '_n.png');
+      await platform.writeTo(nt, await encodePNG(normalSheet(plan, frames)));
+      note += ` and ${nt.name}`;
+    }
+    if (o.data === 'godot') {
+      const tres = godotSpriteFrames({
+        image: target.name,
+        regions: plan.frames.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h })),
+        animations: godotAnimations(plan, sheetTags(d), d.frames.map((f) => f.duration)),
+      });
+      const gt = platform.companion(target, 'tres');
+      await platform.writeTo(gt, new TextEncoder().encode(tres));
+      note += ` and ${gt.name}`;
+    } else if (o.data !== 'none') {
       const info = await platform.appInfo();
       const json = sheetData(plan, {
         image: target.name,
@@ -283,9 +320,110 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       });
       const jt = platform.companion(target, 'json');
       await platform.writeTo(jt, new TextEncoder().encode(JSON.stringify(json, null, 1)));
-      note = ` and ${jt.name}`;
+      note += ` and ${jt.name}`;
     }
     toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${kb(png.length)})${note}`, 'ok', 4500);
+  } catch (err) {
+    toast(`Export failed: ${(err as Error).message}`, 'error', 6000);
+  } finally {
+    document.body.classList.remove('busy');
+  }
+}
+
+/** The sheet's normal map: each frame's normals worked out at its own size, then placed and scaled like the frame. */
+function normalSheet(plan: SheetPlan, frames: Map<number, HTMLCanvasElement>): HTMLCanvasElement {
+  const out = createCanvas(plan.width, plan.height);
+  out.ctx.imageSmoothingEnabled = false;
+  const done = new Map<number, HTMLCanvasElement>();
+  for (const f of plan.frames) {
+    let n = done.get(f.index);
+    if (!n) {
+      const src = frames.get(f.index)!;
+      n = imgCanvas(normalMap(src.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, src.width, src.height)));
+      done.set(f.index, n);
+    }
+    out.ctx.drawImage(n, f.x, f.y, f.w, f.h);
+  }
+  return out.canvas;
+}
+
+// ---------- PNG sequence ----------
+
+/** Animation › Export Frames as PNGs: one image per frame, into a folder (a ZIP in the browser). */
+export async function pngSequenceDialog(d: Doc) {
+  app.finishTool();
+  const o = { ...settings.seq };
+  const choices = frameChoices(d);
+  let choice: FrameChoice = { kind: 'all' };
+  const base = stripExt(d.name) || 'sprite';
+  const dlg = new Dialog<boolean>('Export Frames as PNGs', { icon: 'film', width: 480 });
+  const list = h('div', { class: 'seq-names' });
+  const info = h('div', { class: 'form-hint anim-info' });
+  let names: string[] = [];
+  let indices: number[] = [];
+  const build = () => {
+    indices = framesFor(d, choice).indices;
+    names = sequenceNames(d, indices, base, o.names, o.start);
+    const shown = names.length > 5 ? [...names.slice(0, 3), '…', names[names.length - 1]] : names;
+    list.replaceChildren(...shown.map((n) => h('span', {}, n)));
+    info.textContent = `${names.length} PNG${names.length === 1 ? '' : 's'} of ${d.width * o.scale} × ${d.height * o.scale} px, ${isElectron ? 'written into a folder you choose (files with the same names are replaced)' : 'downloaded as one ZIP'}.`;
+  };
+  const which = new Dropdown<string>(choices.map((c) => ({ value: c.value, label: c.label })), 'all', (v) => {
+    choice = choices.find((c) => c.value === v)!.pick;
+    build();
+  }, 260);
+  const scale = new Dropdown<number>([1, 2, 3, 4, 5, 6, 8, 10].map((k) => ({ value: k, label: `${k}×` })), o.scale, (v) => ((o.scale = v), build()), 80);
+  const naming = segmented<'tag' | 'number'>(
+    [
+      { value: 'tag', label: 'By tag', tip: 'walk_00, walk_01… Each tag counts from the start; frames in no tag keep their frame number.' },
+      { value: 'number', label: 'Numbered', tip: 'sprite_00, sprite_01… through every exported frame.' },
+    ],
+    o.names,
+    (v) => ((o.names = v), build()),
+  );
+  const start = segmented<number>(
+    [
+      { value: 0, label: '0' },
+      { value: 1, label: '1' },
+    ],
+    o.start === 1 ? 1 : 0,
+    (v) => ((o.start = v), build()),
+  );
+  dlg.add(
+    row('Frames', which.el),
+    row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels')),
+    row('File names', naming.el, h('span', { class: 'gap' }), h('span', { class: 'opt-label' }, 'Count from'), start.el),
+    list,
+    info,
+  );
+  dlg.button('Cancel', false);
+  dlg.button(isElectron ? 'Choose Folder…' : 'Download ZIP', true, { primary: true });
+  build();
+  if (!(await dlg.open()) || !names.length) return;
+  settings.seq = { ...o };
+  saveSettings();
+  const dir = await platform.pickFolder({ title: 'Export Frames to Folder' });
+  if (dir === null) return;
+  document.body.classList.add('busy');
+  try {
+    const files: [string, Uint8Array][] = [];
+    for (let k = 0; k < indices.length; k++) {
+      // the render is shared: copy it before the next one
+      const c = createCanvas(d.width * o.scale, d.height * o.scale);
+      c.ctx.imageSmoothingEnabled = false;
+      c.ctx.drawImage(d.renderFrame(indices[k]), 0, 0, c.canvas.width, c.canvas.height);
+      files.push([names[k], await encodePNG(c.canvas)]);
+    }
+    if (dir) {
+      for (const [n, data] of files) await platform.writeInFolder(dir, n, data);
+      toast(`Exported ${files.length} PNG${files.length === 1 ? '' : 's'} to ${dir}`, 'ok', 5000);
+    } else {
+      const zip = zipSync(Object.fromEntries(files.map(([n, data]) => [n, [data, { level: 0 }]])));
+      const t = await platform.pickSavePath({ name: `${safeName(base)}-frames.zip`, filters: [{ name: 'ZIP archive', extensions: ['zip'] }], title: 'Export Frames' });
+      if (!t) return;
+      await platform.writeTo(t, zip);
+      toast(`Downloaded ${t.name}: ${files.length} PNG${files.length === 1 ? '' : 's'} (${kb(zip.length)})`, 'ok', 5000);
+    }
   } catch (err) {
     toast(`Export failed: ${(err as Error).message}`, 'error', 6000);
   } finally {

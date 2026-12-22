@@ -26,27 +26,31 @@ import {
   rotateDocument,
   rotateLayer,
   selectionFromLayer,
+  smartScale,
   toggleMask,
   trimDocument,
   type MaskMode,
 } from '../core/ops';
 import type { SelSnapshot } from '../core/selection';
 import { decodeImage } from '../io/formats';
-import { isElectron, OPEN_FILTERS, platform } from '../platform';
+import { IMAGE_FILTER, isElectron, platform } from '../platform';
 import { TransformTool } from '../tools/transform';
 import { Dialog, promptDialog, row } from '../ui/dialog';
 import { adjustDestructive, adjustNow, autoLevelsSpec, editAdjustmentLayer, newAdjustmentLayer } from '../ui/dialogs/adjust';
-import { canvasSizeDialog, imageSizeDialog, newDocumentDialog, rotateDialog } from '../ui/dialogs/document';
+import { canvasSizeDialog, imageSizeDialog, newDocumentDialog, newFromTemplateDialog, rotateDialog } from '../ui/dialogs/document';
 import { fillDialog, modifySelection, strokeDialog } from '../ui/dialogs/edit';
 import { exportDialog, quickExportPNG } from '../ui/dialogs/export';
 import { filtersAllFrames, lastFilterLabel, repeatFilter, runFilter, setFiltersAllFrames } from '../ui/dialogs/filter';
 import { aboutDialog, recoveryDialog, REPO, shortcutsDialog, uninstallDialog } from '../ui/dialogs/misc';
+import { colorRampDialog, lospecDialog, paletteSwapDialog } from '../ui/dialogs/palettes';
+import { tiledExportDialog } from '../ui/dialogs/tiled';
+import { bitmapFontDialog } from '../ui/dialogs/font';
 import { preferencesDialog } from '../ui/dialogs/prefs';
 import { h } from '../ui/dom';
 import { toast } from '../ui/feedback';
 import type { MenuItem } from '../ui/menu';
 import { NumberField } from '../ui/widgets';
-import { frameDurationDialog, gifDialog, importSheetDialog, onionDialog, spriteSheetDialog, tagDialog } from '../ui/dialogs/animation';
+import { frameDurationDialog, gifDialog, importSheetDialog, onionDialog, pngSequenceDialog, spriteSheetDialog, tagDialog } from '../ui/dialogs/animation';
 import { goFrame, player, selectedFrames, selectFrames, stepFrame, timelineShown } from './animation';
 import { app } from './app';
 import { applyAppearance, THEMES } from './appearance';
@@ -67,6 +71,7 @@ export const PANELS: { id: string; label: string }[] = [
   { id: 'color', label: 'Color' },
   { id: 'swatches', label: 'Swatches' },
   { id: 'navigator', label: 'Navigator' },
+  { id: 'preview', label: 'Animation Preview' },
   { id: 'histogram', label: 'Histogram' },
   { id: 'layers', label: 'Layers' },
   { id: 'history', label: 'History' },
@@ -166,7 +171,7 @@ function freeTransform() {
 async function placeFiles() {
   const d = app.doc;
   if (!d) return;
-  const files = await platform.openFiles({ multi: true, title: 'Place Image', filters: [OPEN_FILTERS[3]] });
+  const files = await platform.openFiles({ multi: true, title: 'Place Image', filters: [IMAGE_FILTER] });
   for (const f of files) {
     try {
       placeImage(d, f.name, await decodeImage(f.data));
@@ -276,6 +281,7 @@ export function registerCommands() {
   const list: Command[] = [
     // File
     { id: 'file.new', label: 'New…', key: 'Mod+N', icon: 'new-file', run: () => newDocumentDialog() },
+    { id: 'file.newTemplate', label: 'New from Game Template…', key: 'Mod+Alt+N', icon: 'sheet', run: () => newFromTemplateDialog() },
     { id: 'file.open', label: 'Open…', key: 'Mod+O', icon: 'open', run: () => openDialog() },
     { id: 'file.close', label: 'Close', key: 'Mod+W', enabled: hasDoc, run: () => closeDoc() },
     { id: 'file.closeAll', label: 'Close All', key: 'Mod+Alt+W', enabled: hasDoc, run: () => closeAll() },
@@ -340,10 +346,17 @@ export function registerCommands() {
     { id: 'image.trimTL', label: 'Trim Top Left Color', enabled: hasDoc, run: op((d) => { trimDocument(d, 'top-left'); app.view.fit(); }) },
     { id: 'image.trimBR', label: 'Trim Bottom Right Color', enabled: hasDoc, run: op((d) => { trimDocument(d, 'bottom-right'); app.view.fit(); }) },
     { id: 'image.flatten', label: 'Flatten Image', enabled: hasDoc, run: op((d) => flattenImage(d)) },
+    { id: 'pixel.paletteSwap', label: 'Palette Swap…', icon: 'color', enabled: rasterActive, run: () => paletteSwapDialog() },
+    { id: 'pixel.colorRamp', label: 'Color Ramp…', icon: 'color', run: () => colorRampDialog() },
+    { id: 'pixel.lospec', label: 'Get Palette from Lospec…', icon: 'palette', run: () => lospecDialog() },
     { id: 'pixel.scale2', label: 'Scale 200% (Hard Pixels)', enabled: hasDoc, run: scaleBy(2) },
     { id: 'pixel.scale3', label: 'Scale 300% (Hard Pixels)', enabled: hasDoc, run: scaleBy(3) },
     { id: 'pixel.scale4', label: 'Scale 400% (Hard Pixels)', enabled: hasDoc, run: scaleBy(4) },
     { id: 'pixel.scaleHalf', label: 'Scale 50% (Hard Pixels)', enabled: hasDoc, run: scaleBy(0.5) },
+    { id: 'pixel.exportFont', label: 'Export Bitmap Font…', icon: 'text', enabled: hasDoc, run: op((d) => bitmapFontDialog(d)) },
+    { id: 'pixel.exportTiled', label: 'Export for Tiled…', icon: 'tile', enabled: hasDoc, run: op((d) => tiledExportDialog(d)) },
+    { id: 'pixel.scale2x', label: 'Scale2x (Smooth Edges)', enabled: hasDoc, run: op((d) => { smartScale(d, 2); app.view.fit(); }) },
+    { id: 'pixel.scale3x', label: 'Scale3x (Smooth Edges)', enabled: hasDoc, run: op((d) => { smartScale(d, 3); app.view.fit(); }) },
 
     // Layer
     { id: 'layer.new', label: 'New Layer', key: 'Mod+Shift+N', icon: 'layer-add', enabled: hasDoc, run: op((d) => newLayer(d)) },
@@ -519,16 +532,33 @@ export function registerCommands() {
     },
     { id: 'view.tileSize', label: 'Tile Grid Size…', run: () => tileSizeDialog() },
     {
+      id: 'view.wrapPaint',
+      label: 'Wrap Strokes at Tile Edges',
+      icon: 'tile',
+      // it only does something in Tile Preview
+      enabled: () => !!app.doc?.view.tilePreview,
+      checked: () => settings.wrapPaint,
+      run: () => {
+        settings.wrapPaint = !settings.wrapPaint;
+        emitSettings();
+        toast(settings.wrapPaint ? 'In Tile Preview, strokes and fills that cross an edge wrap to the other side.' : 'Strokes stop at the tile edges.', 'info', 3200);
+      },
+    },
+    {
       id: 'view.tilePreview',
       label: 'Tile Preview',
       key: 'Mod+Shift+T',
       icon: 'tile',
-      checked: () => settings.tilePreview,
+      // a setting of each document, so a tile's preview doesn't follow you into the next sprite
+      enabled: hasDoc,
+      checked: () => !!app.doc?.view.tilePreview,
       run: () => {
-        settings.tilePreview = !settings.tilePreview;
+        const d = app.doc;
+        if (!d) return;
+        d.view.tilePreview = !d.view.tilePreview;
         emitSettings();
         // the copies sit around the canvas: make room for them the first time
-        if (settings.tilePreview && app.doc && app.view.zoom * Math.max(app.doc.width, app.doc.height) > Math.min(app.view.w, app.view.h) * 0.6) app.view.fitTiles();
+        if (d.view.tilePreview && app.view.zoom * Math.max(d.width, d.height) > Math.min(app.view.w, app.view.h) * 0.6) app.view.fitTiles();
       },
     },
     { id: 'view.panels', label: 'Hide Panels', key: 'Tab', checked: () => shellHooks.panelsHidden(), run: () => shellHooks.togglePanels() },
@@ -674,6 +704,7 @@ export function registerCommands() {
     },
     { id: 'anim.exportSheet', label: 'Export Sprite Sheet…', key: 'Mod+Alt+E', icon: 'sheet', enabled: hasDoc, run: op((d) => spriteSheetDialog(d)) },
     { id: 'anim.exportGif', label: 'Export Animated GIF…', key: 'Mod+Alt+G', icon: 'gif', enabled: hasDoc, run: op((d) => gifDialog(d)) },
+    { id: 'anim.exportFrames', label: 'Export Frames as PNGs…', icon: 'film', enabled: hasDoc, run: op((d) => pngSequenceDialog(d)) },
     { id: 'anim.importSheet', label: 'Import Sprite Sheet…', icon: 'sheet', run: () => importSheetDialog() },
 
     // Help
@@ -765,6 +796,7 @@ export const MENUS: MenuDef[] = [
     label: 'File',
     items: () => [
       item('file.new'),
+      item('file.newTemplate'),
       item('file.open'),
       { label: 'Open Recent', submenu: recentItems, hidden: !isElectron },
       sep,
@@ -821,6 +853,7 @@ export const MENUS: MenuDef[] = [
       { label: 'Adjustments', icon: 'adjust', submenu: () => [...adjItems('image.adj'), sep, item('image.desaturate')] },
       item('image.autoTone'),
       item('image.autoContrast'),
+      item('pixel.paletteSwap'),
       sep,
       item('image.size'),
       item('image.canvasSize'),
@@ -926,7 +959,12 @@ export const MENUS: MenuDef[] = [
       item('view.tileGrid'),
       item('view.tileSize'),
       item('view.tilePreview'),
+      item('view.wrapPaint'),
       { label: 'Symmetry', icon: 'symmetry', submenu: symmetryItems },
+      sep,
+      item('pixel.paletteSwap'),
+      item('pixel.colorRamp'),
+      item('pixel.lospec'),
       sep,
       ...filterGroup('Pixel Art'),
       item('filter.mosaic'),
@@ -935,7 +973,12 @@ export const MENUS: MenuDef[] = [
       item('pixel.scale3'),
       item('pixel.scale4'),
       item('pixel.scaleHalf'),
+      item('pixel.scale2x'),
+      item('pixel.scale3x'),
       sep,
+      item('pixel.exportTiled'),
+      item('pixel.exportFont'),
+      item('anim.exportFrames'),
       item('file.export', { label: 'Export Scaled…' }),
     ],
   },
@@ -966,6 +1009,7 @@ export const MENUS: MenuDef[] = [
       sep,
       item('anim.exportSheet'),
       item('anim.exportGif'),
+      item('anim.exportFrames'),
       item('anim.importSheet'),
       sep,
       item('anim.timeline'),

@@ -1,7 +1,7 @@
 // Modal dialogs: draggable pixel windows with Enter/Escape handling.
 import { drag, h, type Child } from './dom';
 import { icon } from './icons';
-import { closeMenus } from './menu';
+import { closeMenus, menuOpen } from './menu';
 
 const stack: Dialog<any>[] = [];
 
@@ -132,14 +132,18 @@ export class Dialog<T = string> {
       this.close(null);
     } else if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement && e.target.tabIndex >= 0)) {
       // mouse-only buttons (color chips, presets, segments: tabIndex -1) keep focus after a click; Enter still means OK there
-      const primary = this.foot.querySelector<HTMLButtonElement>('[data-primary]');
-      if (primary && !primary.disabled) {
-        e.preventDefault();
-        // let a focused number field commit its value first
-        (document.activeElement as HTMLElement | null)?.blur?.();
-        primary.click();
-      }
+      this.pressPrimary(e);
     }
+  }
+
+  /** Enter: the primary button, if it can be pressed. */
+  pressPrimary(e: KeyboardEvent) {
+    const primary = this.foot.querySelector<HTMLButtonElement>('[data-primary]');
+    if (!primary || primary.disabled) return;
+    e.preventDefault();
+    // let a focused number field commit its value first
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    primary.click();
   }
 }
 
@@ -152,6 +156,7 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault();
       top.close(null);
     } else if (e.key === 'Tab') top.trapTab(e);
+    else if (e.key === 'Enter' && !menuOpen() && (e.target === document.body || e.target === document.documentElement)) top.pressPrimary(e);
     e.stopPropagation();
   }
 }, true);

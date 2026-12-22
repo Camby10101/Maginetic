@@ -22,6 +22,7 @@ import {
   type TextStyle,
 } from '../core/layer';
 import { countColors, medianCut, quantize, type Dither } from '../core/palette';
+import { isAseprite } from './aseprite';
 
 // ---------- basics ----------
 
@@ -41,11 +42,23 @@ export async function decodeImage(bytes: Uint8Array, type = ''): Promise<HTMLCan
 const sig = (b: Uint8Array, ...bytes: number[]) => bytes.every((v, i) => b[i] === v);
 
 /** Guesses the kind of file from its first bytes (falls back to the extension). */
-export function sniff(bytes: Uint8Array, ext: string): 'mgn' | 'psd' | 'image' {
+/** An Aseprite header: the file size it gives matches, and its colour depth is 8, 16 or 32. */
+function asepriteHeaderFits(b: Uint8Array): boolean {
+  if (b.length < 128) return false;
+  const size = (b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)) >>> 0;
+  const depth = b[12] | (b[13] << 8);
+  return size === b.length && (depth === 8 || depth === 16 || depth === 32);
+}
+
+export function sniff(bytes: Uint8Array, ext: string): 'mgn' | 'psd' | 'aseprite' | 'image' {
   if (sig(bytes, 0x38, 0x42, 0x50, 0x53)) return 'psd'; // 8BPS
   if (sig(bytes, 0x50, 0x4b, 0x03, 0x04)) return 'mgn'; // zip
+  // two magic bytes alone would take about one image in 65536 for a sprite: the header must also give the
+  // file's own length and a colour depth, unless the name already says Aseprite
+  if (isAseprite(bytes) && (ext === 'aseprite' || ext === 'ase' || asepriteHeaderFits(bytes))) return 'aseprite';
   if (ext === 'mgn') return 'mgn';
   if (ext === 'psd') return 'psd';
+  if (ext === 'aseprite' || ext === 'ase') return 'aseprite';
   return 'image';
 }
 
@@ -97,6 +110,8 @@ interface MgnDoc {
   /** The current frame. */
   frame?: number;
   tags?: { name: string; from: number; to: number; color: string; dir: TagDir }[];
+  /** The palette an opened Aseprite file carried. */
+  palette?: string[];
 }
 
 /** FNV-1a, to spot frames whose pixels are identical. */
@@ -180,6 +195,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
     frame: doc.frameIndex,
     tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, color: t.color, dir: t.dir })),
   };
+  if (doc.palette?.length) meta.palette = doc.palette;
   files['document.json'] = strToU8(JSON.stringify(meta, null, 1));
   // small preview for file browsers and the recovery list
   const flat = flattenToCanvas(doc);
@@ -209,6 +225,10 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
   if (meta.format !== 'maginetic') throw new Error('This file is not a Maginetic document.');
   const doc = new Doc(name, meta.width, meta.height);
   doc.ppi = meta.ppi || 72;
+  if (Array.isArray(meta.palette)) {
+    const pal = meta.palette.filter((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)).slice(0, 256);
+    doc.palette = pal.length ? pal : null;
+  }
   const frames: Frame[] = (Array.isArray(meta.frames) && meta.frames.length ? meta.frames : [{ duration: 100 }]).map((f) => ({
     id: uid('F'),
     duration: Math.max(10, Math.min(65_000, Math.round(Number(f?.duration) || 100))),

@@ -437,7 +437,7 @@ export class CanvasView {
     }
 
     // tile preview: the image repeated all around, to check that its edges meet without seams
-    if (settings.tilePreview) {
+    if (d.view.tilePreview) {
       const tw = d.width * z;
       const th = d.height * z;
       ctx.imageSmoothingEnabled = z < 1;

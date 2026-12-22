@@ -193,8 +193,10 @@ export class Doc {
   filePath: string | null = null;
   /** Resolution in pixels per inch (metadata only). */
   ppi = 72;
+  /** The palette the opened file carried (Aseprite), saved back with the document. */
+  palette: string[] | null = null;
   /** View state. `timeline` overrides whether the timeline shows (undefined: automatic). */
-  view: { zoom: number; panX: number; panY: number; initialized: boolean; timeline?: boolean } = { zoom: 1, panX: 0, panY: 0, initialized: false };
+  view: { zoom: number; panX: number; panY: number; initialized: boolean; timeline?: boolean; tilePreview?: boolean } = { zoom: 1, panX: 0, panY: 0, initialized: false };
   layerCounter = 0;
   private savedMarker: HistoryEntry | 'base' | null = 'base';
   /** Set when the document was created from scratch and never saved. */

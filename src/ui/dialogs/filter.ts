@@ -8,7 +8,7 @@ import { pickColor } from '../colorpicker';
 import { Dialog, row } from '../dialog';
 import { h } from '../dom';
 import { toast } from '../feedback';
-import { currentSwatches } from '../panels/color';
+import { currentSwatches } from '../../app/settings';
 import { checkbox, Dropdown, NumberField, sliderField } from '../widgets';
 
 const lastParams = new Map<string, Record<string, any>>();
@@ -26,10 +26,13 @@ export function setFiltersAllFrames(v: boolean) {
 }
 
 /** The "All frames" checkbox, shown when the layer has its own pixels on each frame. */
-export function allFramesBox(edit: RegionEdit): HTMLElement | null {
+export function allFramesBox(edit: RegionEdit, onChange?: (all: boolean) => void): HTMLElement | null {
   if (!edit.spansFrames) return null;
   const n = edit.doc.frames.length;
-  const box = checkbox(`All ${n} frames`, frameScope.all, (v) => (frameScope.all = v)).el;
+  const box = checkbox(`All ${n} frames`, frameScope.all, (v) => {
+    frameScope.all = v;
+    onChange?.(v);
+  }).el;
   box.dataset.tip = 'Apply to this layer on every frame. The preview shows the current frame.';
   return box;
 }
@@ -110,8 +113,11 @@ export async function runFilter(def: FilterDef) {
   const defaults = def.defaults();
   const p: Record<string, any> = { ...defaults, ...(lastParams.get(def.id) ?? {}) };
   let previewOn = true;
+  // set once the dialog closes: a preview queued by the last change (Enter in a number box) must not run after OK or Cancel
+  let closed = false;
   const status = h('span', { class: 'form-hint' });
   const doPreview = () => {
+    if (closed) return;
     if (!previewOn) {
       edit.cancel();
       return;
@@ -217,6 +223,8 @@ export async function runFilter(def: FilterDef) {
   dlg.button('OK', true, { primary: true });
   doPreview();
   const ok = (await dlg.open()) === true;
+  closed = true;
+  preview.cancel();
   if (!ok) {
     edit.cancel();
     return;

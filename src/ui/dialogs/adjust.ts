@@ -630,6 +630,8 @@ async function adjDialog(type: AdjustmentType, p: Params, hooks: DialogHooks, ti
   dlg.button('OK', true, { primary: true });
   hooks.preview(true);
   const ok = (await dlg.open()) === true;
+  // a preview queued by the last change must not come back after OK or Cancel
+  update.cancel();
   if (!ok) {
     for (const k of Object.keys(p)) delete p[k];
     Object.assign(p, initial);

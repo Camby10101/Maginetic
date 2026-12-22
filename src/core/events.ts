@@ -27,29 +27,43 @@ export class Emitter<Events extends Record<string, unknown>> {
   }
 }
 
+/** A queued call that can be called off (a dialog that closes must not preview afterwards). */
+export type Queued<A extends unknown[] = []> = ((...a: A) => void) & { cancel(): void };
+
 /** Runs fn at most once per animation frame. */
-export function rafThrottle(fn: () => void): () => void {
-  let queued = false;
-  return () => {
+export function rafThrottle(fn: () => void): Queued {
+  let queued = 0;
+  const run = () => {
     if (queued) return;
-    queued = true;
-    requestAnimationFrame(() => {
-      queued = false;
+    queued = requestAnimationFrame(() => {
+      queued = 0;
       fn();
     });
   };
+  return Object.assign(run, {
+    cancel: () => {
+      if (queued) cancelAnimationFrame(queued);
+      queued = 0;
+    },
+  });
 }
 
 /** Delays fn until calls stop for `ms`. */
-export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number): (...a: A) => void {
+export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number): Queued<A> {
   let t: number | undefined;
-  return (...a: A) => {
+  const run = (...a: A) => {
     if (t !== undefined) clearTimeout(t);
     t = window.setTimeout(() => {
       t = undefined;
       fn(...a);
     }, ms);
   };
+  return Object.assign(run, {
+    cancel: () => {
+      if (t !== undefined) clearTimeout(t);
+      t = undefined;
+    },
+  });
 }
 
 let idCounter = 0;

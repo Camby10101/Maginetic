@@ -2,19 +2,24 @@
 import { createDocument, type Doc } from '../core/doc';
 import type { RGB } from '../core/color';
 import { recovery, type RecoveryRecord } from '../io/autosave';
+import { exportAseprite, importAseprite } from '../io/asedoc';
 import { decodeImage, docFromImage, exportPSD, importPSD, loadMGN, saveMGN, sniff } from '../io/formats';
 import { baseName, extOf, isElectron, platform, stripExt, type OpenedFile } from '../platform';
 import { confirmDialog } from '../ui/dialog';
 import { toast } from '../ui/feedback';
 import { app } from './app';
-import { addRecent, saveSettings, settings } from './settings';
+import { addRecent, currentSwatches, saveSettings, settings } from './settings';
 
 let untitled = 0;
 
 export const SAVE_FILTERS = [
   { name: 'Maginetic document', extensions: ['mgn'] },
   { name: 'Photoshop document', extensions: ['psd'] },
+  { name: 'Aseprite sprite', extensions: ['aseprite', 'ase'] },
 ];
+
+/** Formats a document saves back to in place (others need Save As, or go through Export). */
+const SAVE_KIND: Record<string, 'mgn' | 'psd' | 'aseprite'> = { mgn: 'mgn', psd: 'psd', aseprite: 'aseprite', ase: 'aseprite' };
 
 export function nextUntitled(): string {
   untitled += 1;
@@ -48,6 +53,12 @@ export async function openFile(f: OpenedFile): Promise<Doc | null> {
       const r = importPSD(f.data, f.name);
       doc = r.doc;
       if (r.warnings.length) toast(r.warnings.join(' '), 'info', 6000);
+    } else if (kind === 'aseprite') {
+      const r = importAseprite(f.data, f.name);
+      doc = r.doc;
+      const notes = [...r.warnings];
+      if (doc.palette) notes.push(`To paint with its ${doc.palette.length}-color palette, choose Use This File's Palette in the Swatches menu.`);
+      if (notes.length) toast(notes.join(' '), 'info', 7000);
     } else {
       const c = await decodeImage(f.data);
       doc = docFromImage(f.name, c);
@@ -88,21 +99,28 @@ export async function openBlob(name: string, blob: Blob) {
 /** Saves a document. Returns false when the user cancelled or saving failed. */
 export async function saveDoc(doc: Doc, forceDialog = false): Promise<boolean> {
   if (app.doc === doc) app.finishTool();
-  const ext = doc.filePath ? extOf(doc.filePath) : '';
-  const inPlace = !forceDialog && !!doc.filePath && (ext === 'mgn' || ext === 'psd');
+  // a document keeps the format it was opened from (or last saved as)
+  const ext = extOf(doc.filePath ?? doc.name);
+  const own = SAVE_KIND[ext];
+  const inPlace = !forceDialog && !!doc.filePath && !!own;
   let target: { path: string | null; name: string } | undefined;
   if (inPlace) target = { path: doc.filePath, name: baseName(doc.filePath!) };
   else {
     const base = stripExt(doc.name);
-    target = await platform.pickSavePath({ name: `${base}.${ext === 'psd' ? 'psd' : 'mgn'}`, filters: ext === 'psd' ? [SAVE_FILTERS[1], SAVE_FILTERS[0]] : SAVE_FILTERS, title: 'Save As' });
+    const first = SAVE_FILTERS.find((f) => own && f.extensions.includes(ext)) ?? SAVE_FILTERS[0];
+    target = await platform.pickSavePath({ name: `${base}.${first === SAVE_FILTERS[0] ? 'mgn' : ext}`, filters: [first, ...SAVE_FILTERS.filter((f) => f !== first)], title: 'Save As' });
     if (!target) return false;
   }
-  const format = extOf(target.name) === 'psd' ? 'psd' : 'mgn';
+  const format = SAVE_KIND[extOf(target.name)] ?? 'mgn';
   if (format === 'mgn' && extOf(target.name) !== 'mgn') target.name += '.mgn';
   try {
     let bytes: Uint8Array;
     if (format === 'psd') {
       const r = exportPSD(doc);
+      bytes = r.bytes;
+      if (r.warnings.length) toast(r.warnings.join(' '), 'info', 6000);
+    } else if (format === 'aseprite') {
+      const r = exportAseprite(doc, { palette: doc.palette ?? currentSwatches(), grid: { w: settings.tileW, h: settings.tileH } });
       bytes = r.bytes;
       if (r.warnings.length) toast(r.warnings.join(' '), 'info', 6000);
     } else {

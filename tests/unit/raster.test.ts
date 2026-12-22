@@ -64,6 +64,27 @@ describe('floodMask', () => {
     expect(count(floodMask(img.data, 3, 1, 0, 0, 0, true)!.mask)).toBe(2);
   });
 
+  it('wraps across the edges for seamless tiles', () => {
+    // 8 x 4 with walls at x = 2 and x = 5: columns 0-1 and 6-7 meet across the left and right edges
+    const img = image(8, 4, [0, 0, 0, 0]);
+    for (let y = 0; y < 4; y++) {
+      setPixel(img, 2, y, [0, 0, 0, 255]);
+      setPixel(img, 5, y, [0, 0, 0, 255]);
+    }
+    const flat = floodMask(img.data, 8, 4, 0, 1, 0, true)!;
+    expect(count(flat.mask)).toBe(8);
+    const wrapped = floodMask(img.data, 8, 4, 0, 1, 0, true, true)!;
+    expect(count(wrapped.mask)).toBe(16);
+    expect(wrapped.mask[1 * 8 + 7]).toBe(255);
+    expect(wrapped.mask[1 * 8 + 3]).toBe(0);
+    expect(wrapped.bounds).toEqual({ x: 0, y: 0, w: 8, h: 4 });
+    // and across the top and bottom edges
+    const rows = image(3, 6, [0, 0, 0, 0]);
+    for (let x = 0; x < 3; x++) setPixel(rows, x, 2, [0, 0, 0, 255]);
+    expect(count(floodMask(rows.data, 3, 6, 1, 0, 0, true)!.mask)).toBe(6);
+    expect(count(floodMask(rows.data, 3, 6, 1, 0, 0, true, true)!.mask)).toBe(15);
+  });
+
   it('ignores seeds outside the image', () => {
     expect(floodMask(scene().data, 6, 4, -1, 0, 0, true)).toBeNull();
     expect(floodMask(scene().data, 6, 4, 6, 0, 0, true)).toBeNull();

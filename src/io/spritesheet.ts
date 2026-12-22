@@ -1,5 +1,7 @@
 // Sprite sheets: laying frames out on a sheet, the frame data file that game engines read
-// (the widely supported Aseprite JSON format), and slicing a sheet back into frames.
+// (the widely supported Aseprite JSON format, or a Godot SpriteFrames resource), and slicing a sheet back into frames.
+import { playOrder } from '../core/playback';
+import type { GodotAnim } from './gamedata';
 
 export type SheetLayout = 'horizontal' | 'vertical' | 'grid' | 'tags';
 
@@ -200,4 +202,60 @@ export function guessFrameSize(sheetW: number, sheetH: number): { w: number; h: 
   if (side > 0 && sheetW % side === 0 && sheetH % side === 0) return { w: side, h: side };
   for (const n of [64, 48, 32, 24, 16, 8]) if (sheetW % n === 0 && sheetH % n === 0) return { w: n, h: n };
   return { w: sheetW, h: sheetH };
+}
+
+/**
+ * Animations for a Godot SpriteFrames resource, as positions on the sheet: one per tag with its
+ * frames in play order (reverse and ping-pong spelled out, as SpriteFrames only plays forward),
+ * or a single "default" animation when no tag is on the sheet.
+ */
+export function godotAnimations(plan: SheetPlan, tags: SheetTag[], durations: number[]): GodotAnim[] {
+  const first = new Map<number, number>();
+  plan.frames.forEach((f, p) => {
+    if (!first.has(f.index)) first.set(f.index, p);
+  });
+  const ms = (p: number) => durations[plan.frames[p].index] ?? 100;
+  const anims: GodotAnim[] = [];
+  tags.forEach((t, ti) => {
+    const at: number[] = [];
+    if (plan.tagSlots) {
+      const s = plan.tagSlots[ti];
+      if (s) for (let p = s.from; p <= s.to; p++) at.push(p);
+    } else for (let i = Math.min(t.from, t.to); i <= Math.max(t.from, t.to); i++) if (first.has(i)) at.push(first.get(i)!);
+    if (!at.length) return;
+    const play = playOrder(at, t.direction);
+    anims.push({ name: t.name, frames: play, durations: play.map(ms), loop: true });
+  });
+  if (!anims.length) {
+    const all = plan.frames.map((_, p) => p);
+    anims.push({ name: 'default', frames: all, durations: all.map(ms), loop: true });
+  }
+  return anims;
+}
+
+/** A name safe to use in a file name. */
+export const safeName = (s: string) => s.replace(/[^\w-]+/g, '_').replace(/^_+|_+$/g, '') || 'frame';
+
+/**
+ * File names for frames exported one PNG each. 'tag': each tag counts from `start` again
+ * (walk_0, walk_1…) and frames outside tags keep their frame number; 'number': base_00, base_01…
+ * through the exported frames. Names are made unique.
+ */
+export function sequenceNames(d: { tags: { name: string; from: number; to: number }[] }, indices: number[], base: string, names: 'tag' | 'number', start: number): string[] {
+  const b = safeName(base);
+  const digits = (n: number) => Math.max(2, String(n).length);
+  const pad = (n: number, last: number) => String(n).padStart(digits(last), '0');
+  const used = new Set<string>();
+  return indices.map((i, k) => {
+    let n: string;
+    if (names === 'number') n = `${b}_${pad(k + start, indices.length - 1 + start)}`;
+    else {
+      const t = d.tags.find((x) => x.from <= i && i <= x.to);
+      n = t ? `${safeName(t.name)}_${pad(i - t.from + start, t.to - t.from + start)}` : `${b}_${pad(i + start, Math.max(...indices) + start)}`;
+    }
+    let out = `${n}.png`;
+    for (let j = 2; used.has(out.toLowerCase()); j++) out = `${n}-${j}.png`;
+    used.add(out.toLowerCase());
+    return out;
+  });
 }

@@ -2,15 +2,17 @@
 // ImageData. Each filter maps a source canvas (with `pad` pixels of context) to a new one.
 import { createCanvas } from './canvas';
 import { parseHex, type RGB } from './color';
-import { medianCut, paletteById, quantize, toRGBs, type Dither } from './palette';
+import { medianCut, paletteById, PRESET_GROUP_STARTS, PRESET_PALETTES, quantize, toRGBs, type Dither } from './palette';
 import type { RegionInfo } from './ops';
+import { normalMap } from './normalmap';
+import { rotateNearest, rotSprite } from './pixelscale';
 import { sharpenFilter, svgFilter } from './svgfilters';
 
 export type FilterControl = (
   | { type: 'slider'; key: string; label: string; min: number; max: number; step?: number; unit?: string; log?: boolean }
   | { type: 'check'; key: string; label: string }
   | { type: 'color'; key: string; label: string }
-  | { type: 'select'; key: string; label: string; options: { value: string; label: string }[] }
+  | { type: 'select'; key: string; label: string; options: { value: string; label: string; sep?: boolean }[] }
   | { type: 'seed'; key: string; label: string }
 ) & {
   /** Hides the control while it has no effect, e.g. a strength that only applies to one mode. */
@@ -873,14 +875,7 @@ export const FILTERS: FilterDef[] = [
         options: [
           { value: 'auto', label: 'Automatic (from image)' },
           { value: 'swatches', label: 'Current swatches' },
-          { value: 'pico8', label: 'PICO-8' },
-          { value: 'db16', label: 'DawnBringer 16' },
-          { value: 'db32', label: 'DawnBringer 32' },
-          { value: 'sweetie16', label: 'Sweetie 16' },
-          { value: 'endesga32', label: 'Endesga 32' },
-          { value: 'gameboy', label: 'Game Boy' },
-          { value: 'cga', label: 'CGA 16' },
-          { value: 'gray8', label: 'Grayscale 8' },
+          ...PRESET_PALETTES.filter((x) => x.id !== 'default').map((x, i) => ({ value: x.id, label: x.name, sep: i === 0 || PRESET_GROUP_STARTS.has(x.id) })),
         ],
       },
       { type: 'slider', key: 'colors', label: 'Colors', min: 2, max: 256, show: (p) => p.palette === 'auto' },
@@ -931,6 +926,81 @@ export const FILTERS: FilterDef[] = [
       const pick = (v: string, custom: string) => (v === 'fg' ? env.fg : v === 'bg' ? env.bg : rgbOf(custom));
       replaceColorData(img.data, pick(p.from, p.fromCustom), p.to === 'clear' ? null : pick(p.to, p.toCustom), p.tolerance);
       return fromData(img);
+    },
+  },
+  {
+    id: 'rotsprite',
+    label: 'Rotate Pixel Art…',
+    group: 'Pixel Art',
+    slow: true,
+    defaults: () => ({ angle: 15, method: 'rotsprite' }),
+    controls: [
+      { type: 'slider', key: 'angle', label: 'Angle', min: -180, max: 180, unit: '°' },
+      {
+        type: 'select',
+        key: 'method',
+        label: 'Method',
+        options: [
+          { value: 'rotsprite', label: 'RotSprite (keeps lines clean)' },
+          { value: 'nearest', label: 'Nearest neighbour (fast)' },
+        ],
+      },
+    ],
+    // turns about the middle of the layer, or of the selection, without adding colors
+    run: (src, p) => {
+      const img = getData(src);
+      const out = p.method === 'nearest' ? rotateNearest(img, p.angle) : rotSprite(img, p.angle);
+      const c = same(src);
+      const data = new ImageData(out.width, out.height);
+      data.data.set(out.data);
+      c.ctx.putImageData(data, 0, 0);
+      return c.canvas;
+    },
+  },
+  {
+    id: 'normal-map',
+    label: 'Normal Map for 2D Lights…',
+    group: 'Pixel Art',
+    defaults: () => ({ source: 'bevel', bevel: 3, strength: 4, smooth: 0, flipY: false }),
+    controls: [
+      {
+        type: 'select',
+        key: 'source',
+        label: 'Shape from',
+        options: [
+          { value: 'bevel', label: 'Edges (a bevel)' },
+          { value: 'brightness', label: 'Brightness' },
+          { value: 'both', label: 'Edges and brightness' },
+        ],
+      },
+      { type: 'slider', key: 'bevel', label: 'Bevel', min: 1, max: 32, unit: 'px', show: (p) => p.source !== 'brightness' },
+      { type: 'slider', key: 'strength', label: 'Strength', min: 1, max: 20 },
+      { type: 'slider', key: 'smooth', label: 'Smooth', min: 0, max: 4, unit: 'px' },
+      { type: 'check', key: 'flipY', label: 'Green down (DirectX, Unreal)' },
+    ],
+    // turns the layer into its normal map: use it on a copy, then export it as name_n.png
+    run: (src, p) => {
+      const out = normalMap(getData(src), { source: p.source, bevel: p.bevel, strength: p.strength, smooth: p.smooth, flipY: !!p.flipY });
+      const c = same(src);
+      const data = new ImageData(out.width, out.height);
+      data.data.set(out.data);
+      c.ctx.putImageData(data, 0, 0);
+      return c.canvas;
+    },
+  },
+  {
+    id: 'offset-half',
+    label: 'Offset by Half (Wrap)',
+    group: 'Pixel Art',
+    // moves the edges of a tile into the middle, where their seams can be painted out
+    run: (src) => {
+      const c = same(src);
+      const w = src.width;
+      const h = src.height;
+      const dx = Math.floor(w / 2);
+      const dy = Math.floor(h / 2);
+      for (const ox of [dx - w, dx]) for (const oy of [dy - h, dy]) c.ctx.drawImage(src, ox, oy);
+      return c.canvas;
     },
   },
   {
