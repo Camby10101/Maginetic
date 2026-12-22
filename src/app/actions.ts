@@ -51,6 +51,12 @@ import { toast } from '../ui/feedback';
 import type { MenuItem } from '../ui/menu';
 import { NumberField } from '../ui/widgets';
 import { frameDurationDialog, gifDialog, importSheetDialog, onionDialog, pngSequenceDialog, spriteSheetDialog, tagDialog } from '../ui/dialogs/animation';
+import { characterDialog, mirrorTagDialog } from '../ui/dialogs/character';
+import { newSliceDialog, slicesDialog } from '../ui/dialogs/slices';
+import { restorePixelSizeDialog } from '../ui/dialogs/pixelsize';
+import { alignFramesDialog } from '../ui/dialogs/align';
+import { openCommandPalette } from '../ui/cmdpalette';
+import { toggleTileIso } from '../ui/dialogs/prefs';
 import { goFrame, player, selectedFrames, selectFrames, stepFrame, timelineShown } from './animation';
 import { app } from './app';
 import { applyAppearance, THEMES } from './appearance';
@@ -80,6 +86,14 @@ export const PANELS: { id: string; label: string }[] = [
 // ---------- helpers ----------
 
 const hasDoc = () => !!app.doc;
+/** Why a greyed-out command can't be used, for the Command Palette, when it is plain to tell. */
+const whyOff = (e: { label: string; path: string }): string | null => {
+  const d = app.doc;
+  if (!d) return 'open or make a document first.';
+  if (/selection/i.test(`${e.label} ${e.path}`) && !d.selection.active) return 'select an area first.';
+  if (/frame|tag|animation|onion/i.test(`${e.label} ${e.path}`) && d.frames.length < 2) return 'this needs an animation: add a frame first (Animation › New Frame).';
+  return null;
+};
 const hasSel = () => !!app.doc?.selection.active;
 const hasLayer = () => !!app.doc?.active;
 const rasterActive = () => isRaster(app.doc?.active ?? null);
@@ -282,6 +296,7 @@ export function registerCommands() {
     // File
     { id: 'file.new', label: 'New…', key: 'Mod+N', icon: 'new-file', run: () => newDocumentDialog() },
     { id: 'file.newTemplate', label: 'New from Game Template…', key: 'Mod+Alt+N', icon: 'sheet', run: () => newFromTemplateDialog() },
+    { id: 'file.newCharacter', label: 'New Character…', icon: 'character', run: () => characterDialog('new') },
     { id: 'file.open', label: 'Open…', key: 'Mod+O', icon: 'open', run: () => openDialog() },
     { id: 'file.close', label: 'Close', key: 'Mod+W', enabled: hasDoc, run: () => closeDoc() },
     { id: 'file.closeAll', label: 'Close All', key: 'Mod+Alt+W', enabled: hasDoc, run: () => closeAll() },
@@ -637,6 +652,19 @@ export function registerCommands() {
       }),
     },
     { id: 'anim.tagProps', label: 'Tag Properties…', enabled: () => !!app.doc?.tagAt(), run: op((d) => d.tagAt() && tagDialog(d, d.tagAt())) },
+    { id: 'anim.mirrorTag', label: 'Mirror Tag…', icon: 'flip-h', enabled: () => !!app.doc?.tagAt(), run: op((d) => d.tagAt() && mirrorTagDialog(d, d.tagAt()!)) },
+    { id: 'anim.addMoves', label: 'Add Character Moves…', icon: 'character', enabled: hasDoc, run: () => characterDialog('add') },
+    { id: 'slice.new', label: 'New Slice…', icon: 'slice', enabled: hasDoc, run: () => newSliceDialog(app.doc!) },
+    { id: 'slice.manage', label: 'Slices…', enabled: hasDoc, run: () => slicesDialog(app.doc!) },
+    {
+      id: 'view.slices',
+      label: 'Show Slices',
+      checked: () => settings.showSlices,
+      run: () => {
+        settings.showSlices = !settings.showSlices;
+        emitSettings();
+      },
+    },
     {
       id: 'anim.onion',
       label: 'Onion Skin',
@@ -675,6 +703,19 @@ export function registerCommands() {
       },
     },
     {
+      id: 'layer.reference',
+      label: 'Reference Layer',
+      enabled: rasterActive,
+      checked: () => !!app.doc?.active?.reference,
+      run: op((d) => {
+        const l = d.active;
+        if (!isRaster(l)) throw new OpError('Select a pixel layer first.');
+        const on = !l.reference;
+        d.updateProps(l, { reference: on }, on ? 'Make Reference Layer' : 'Make Normal Layer');
+        toast(on ? `"${l.name}" is a reference layer now: it shows while you draw and never exports.` : `"${l.name}" is a normal layer again and exports with the rest.`, 'info', 3200);
+      }),
+    },
+    {
       id: 'anim.shared',
       label: 'Same on All Frames',
       icon: 'pin',
@@ -703,12 +744,19 @@ export function registerCommands() {
       },
     },
     { id: 'anim.exportSheet', label: 'Export Sprite Sheet…', key: 'Mod+Alt+E', icon: 'sheet', enabled: hasDoc, run: op((d) => spriteSheetDialog(d)) },
-    { id: 'anim.exportGif', label: 'Export Animated GIF…', key: 'Mod+Alt+G', icon: 'gif', enabled: hasDoc, run: op((d) => gifDialog(d)) },
+    { id: 'anim.exportGif', label: 'Export Animation…', key: 'Mod+Alt+G', icon: 'gif', enabled: hasDoc, run: op((d) => gifDialog(d)) },
     { id: 'anim.exportFrames', label: 'Export Frames as PNGs…', icon: 'film', enabled: hasDoc, run: op((d) => pngSequenceDialog(d)) },
     { id: 'anim.importSheet', label: 'Import Sprite Sheet…', icon: 'sheet', run: () => importSheetDialog() },
 
     // Help
     { id: 'help.shortcuts', label: 'Keyboard Shortcuts', key: 'F1', icon: 'keyboard', run: () => shortcutsDialog() },
+    { id: 'help.commandPalette', label: 'Command Palette…', key: 'Mod+Shift+P', icon: 'zoom', run: () => openCommandPalette(MENUS, whyOff) },
+    { id: 'image.restorePixelSize', label: 'Restore Pixel Size…', icon: 'grid', enabled: hasDoc, run: () => restorePixelSizeDialog() },
+    { id: 'anim.alignFrames', label: 'Align Frames…', icon: 'move', enabled: hasDoc, run: () => alignFramesDialog() },
+    { id: 'view.valueCheck', label: 'Value Check', key: 'Mod+Shift+Y', icon: 'adjust', enabled: hasDoc, checked: () => !!app.view?.checks.value, run: () => app.view.toggleCheck('value') },
+    { id: 'view.silhouetteCheck', label: 'Silhouette Check', key: 'Mod+Alt+Y', icon: 'character', enabled: hasDoc, checked: () => !!app.view?.checks.silhouette, run: () => app.view.toggleCheck('silhouette') },
+    { id: 'view.flipView', label: 'Flip View', key: 'Mod+Shift+H', icon: 'flip-h', enabled: hasDoc, checked: () => !!app.view?.checks.flip, run: () => app.view.toggleCheck('flip') },
+    { id: 'view.tileIso', label: 'Isometric Tile Grid', icon: 'tile', checked: () => settings.tileIso, run: () => toggleTileIso() },
     { id: 'help.about', label: 'About Maginetic', icon: 'info', run: () => aboutDialog() },
     { id: 'help.project', label: 'Project Page', run: () => platform.openExternal(REPO) },
     { id: 'help.issues', label: 'Report a Problem', run: () => platform.openExternal(`${REPO}/issues`) },
@@ -797,6 +845,7 @@ export const MENUS: MenuDef[] = [
     items: () => [
       item('file.new'),
       item('file.newTemplate'),
+      item('file.newCharacter'),
       item('file.open'),
       { label: 'Open Recent', submenu: recentItems, hidden: !isElectron },
       sep,
@@ -857,6 +906,7 @@ export const MENUS: MenuDef[] = [
       sep,
       item('image.size'),
       item('image.canvasSize'),
+      item('image.restorePixelSize'),
       {
         label: 'Image Rotation',
         submenu: () => [item('image.rotate180'), item('image.rotateCW'), item('image.rotateCCW'), item('image.rotateAny'), sep, item('image.flipH'), item('image.flipV')],
@@ -914,6 +964,7 @@ export const MENUS: MenuDef[] = [
         item('layer.lock'),
         item('layer.alphaLock'),
         item('anim.shared'),
+        item('layer.reference'),
         sep,
         item('layer.mergeDown'),
         item('layer.mergeVisible'),
@@ -958,9 +1009,11 @@ export const MENUS: MenuDef[] = [
       item('view.pixelGrid'),
       item('view.tileGrid'),
       item('view.tileSize'),
+      item('view.tileIso'),
       item('view.tilePreview'),
       item('view.wrapPaint'),
       { label: 'Symmetry', icon: 'symmetry', submenu: symmetryItems },
+      { label: 'Slices', icon: 'slice', submenu: () => [item('slice.new'), item('slice.manage'), sep, item('view.slices')] },
       sep,
       item('pixel.paletteSwap'),
       item('pixel.colorRamp'),
@@ -975,6 +1028,7 @@ export const MENUS: MenuDef[] = [
       item('pixel.scaleHalf'),
       item('pixel.scale2x'),
       item('pixel.scale3x'),
+      item('image.restorePixelSize'),
       sep,
       item('pixel.exportTiled'),
       item('pixel.exportFont'),
@@ -997,9 +1051,12 @@ export const MENUS: MenuDef[] = [
       item('anim.deleteFrame'),
       item('anim.duration'),
       item('anim.reverse'),
+      item('anim.alignFrames'),
       sep,
+      item('anim.addMoves'),
       item('anim.newTag'),
       item('anim.tagProps'),
+      item('anim.mirrorTag'),
       item('anim.playTag'),
       sep,
       item('anim.onion'),
@@ -1029,7 +1086,12 @@ export const MENUS: MenuDef[] = [
       item('view.tileGrid'),
       item('view.tilePreview'),
       item('select.showEdges'),
+      item('view.slices'),
       { label: 'Symmetry', icon: 'symmetry', submenu: symmetryItems },
+      sep,
+      item('view.valueCheck'),
+      item('view.silhouetteCheck'),
+      item('view.flipView'),
       sep,
       { label: 'Theme', submenu: () => THEMES.map((t) => ({ label: t.label, checked: () => settings.theme === t.id, action: () => setTheme(t.id) })) },
       item('view.fullscreen'),
@@ -1056,6 +1118,7 @@ export const MENUS: MenuDef[] = [
     id: 'help',
     label: 'Help',
     items: () => [
+      item('help.commandPalette'),
       item('help.shortcuts'),
       sep,
       item('file.recover'),

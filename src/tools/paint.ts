@@ -11,6 +11,7 @@ import { bestPatchOffset, seamlessClone } from '../core/heal';
 import { isRaster, maskOrigin, type Layer, type RasterLayer } from '../core/layer';
 import { ditherOn, toRGBs } from '../core/palette';
 import { paletteShade } from '../core/ramp';
+import { cleanLine, evenLinePoints, lineRatioLabel } from '../core/snap';
 import { toast } from '../ui/feedback';
 import type { CanvasView } from '../view/view';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
@@ -579,10 +580,19 @@ export class PencilTool extends BufferTool {
   readonly name = 'Pencil';
   readonly icon = 'pencil';
   readonly group = 'brush';
-  hint = 'Hard-edged pixel painting. Shift-click draws a line. Pixel-perfect removes doubled corners.';
+  hint = 'Hard-edged pixel painting. Shift-click draws a line, Ctrl+Shift-click a clean one (2:1, 3:1…). Pixel-perfect removes doubled corners.';
   altPicks = true;
   opts = toolOptions('pencil', { size: 1, shape: 'square', opacity: 100, pixelPerfect: true, ink: 'normal', onPalette: false });
   private plotter: PixelPlotter | null = null;
+  /** A fresh plotter for this stroke's colour and ink (a line being dragged out is redrawn with a new one). */
+  private newPlotter: (() => PixelPlotter) | null = null;
+  /**
+   * The Shift-click line from the last point, while the button is held: dragging moves its end, and Ctrl
+   * snaps it to the nearest clean ratio. `ratio` labels it ("2:1") while its steps are even.
+   */
+  private line: { from: { x: number; y: number }; x: number; y: number; snap: boolean; ratio: string | null } | null = null;
+  /** The document lastEnd belongs to: a line never starts from a point in another document. */
+  private lastDoc: Doc | null = null;
 
   options(): OptSpec[] {
     return [
@@ -645,41 +655,106 @@ export class PencilTool extends BufferTool {
     const mask = this.tgt!.which === 'mask';
     const hex = mask ? '#000000' : toHex(color);
     const ink = this.mode() === 'erase' ? 'normal' : this.opts.ink;
-    this.plotter = new PixelPlotter(
-      this.buf!.ctx,
-      {
-        size: this.opts.size,
-        shape: this.opts.shape,
-        pixelPerfect: this.opts.pixelPerfect,
-        ink,
-        // on a mask the two colours are both "paint": the pattern alone decides
-        color2: mask ? undefined : toHex(this.app.bg),
-        shadePalette: this.opts.onPalette ? toRGBs(currentSwatches()) : null,
-        wrap: wrapPainting(doc),
-      },
-      hex,
-      doc,
-      (r) => this.touched(r),
-      shade,
-    );
+    const opts: PlotterOptions = {
+      size: this.opts.size,
+      shape: this.opts.shape,
+      pixelPerfect: this.opts.pixelPerfect,
+      ink,
+      // on a mask the two colours are both "paint": the pattern alone decides
+      color2: mask ? undefined : toHex(this.app.bg),
+      shadePalette: this.opts.onPalette ? toRGBs(currentSwatches()) : null,
+      wrap: wrapPainting(doc),
+    };
+    const ctx = this.buf!.ctx;
+    this.newPlotter = () => new PixelPlotter(ctx, opts, hex, doc, (r) => this.touched(r), shade);
+    this.plotter = this.newPlotter();
     const x = Math.floor(p.x);
     const y = Math.floor(p.y);
-    if (p.shift && this.lastEnd) {
-      this.plotter.point(this.lastEnd.x, this.lastEnd.y);
-      this.plotter.lineTo(x, y);
-    } else this.plotter.point(x, y);
+    if (p.shift && this.lastEnd && this.lastDoc === doc) {
+      this.line = { from: { ...this.lastEnd }, x, y, snap: p.ctrl, ratio: null };
+      this.drawLine();
+    } else {
+      this.line = null;
+      this.plotter.point(x, y);
+    }
+  }
+
+  /**
+   * Draws the Shift-click line from the last point to the pointer, over the version drawn before: in even
+   * steps, or snapped to the nearest clean ratio (1:1, 2:1, 3:1…) a whole number of steps long.
+   */
+  private drawLine() {
+    const l = this.line;
+    const doc = this.doc;
+    if (!l || !doc || !this.buf || !this.newPlotter) return;
+    // the stroke so far is only the line: wipe it and plot it afresh (pixel-perfect and shading start over too)
+    if (this.bounds) {
+      const b = this.bounds;
+      this.buf.ctx.clearRect(b.x, b.y, b.w, b.h);
+      doc.markPixels(b);
+    }
+    const pts = l.snap ? cleanLine(l.from.x, l.from.y, l.x, l.y).points : evenLinePoints(l.from.x, l.from.y, l.x, l.y);
+    const plotter = this.newPlotter();
+    for (const [x, y] of pts) plotter.point(x, y);
+    this.plotter = plotter;
+    const [ex, ey] = pts[pts.length - 1];
+    l.ratio = lineRatioLabel(ex - l.from.x, ey - l.from.y);
+    this.view.requestOverlay();
   }
 
   move(p: ToolPointer) {
     if (!this.plotter || !this.live) return;
-    this.plotter.lineTo(Math.floor(p.x), Math.floor(p.y));
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const l = this.line;
+    if (l) {
+      if (x === l.x && y === l.y && p.ctrl === l.snap) return;
+      Object.assign(l, { x, y, snap: p.ctrl });
+      this.drawLine();
+      return;
+    }
+    this.plotter.lineTo(x, y);
   }
 
   up() {
     if (!this.plotter || !this.live) return;
     this.lastEnd = this.plotter.last;
+    this.lastDoc = this.doc;
     this.plotter = null;
+    this.line = null;
     this.commit_(this.label(), this.icon);
+  }
+
+  keyDown(e: KeyboardEvent): boolean {
+    if (super.keyDown(e)) {
+      // Escape dropped the stroke
+      this.line = null;
+      return true;
+    }
+    if (e.key !== 'Control' && e.key !== 'Meta') return false;
+    const l = this.line;
+    if (l && this.pressed && this.live) {
+      if (!e.repeat && !l.snap) {
+        l.snap = true;
+        this.drawLine();
+      }
+      return true;
+    }
+    // Ctrl joining a held Shift asks for a clean line: keep the temporary Move tool out of the way
+    return e.shiftKey;
+  }
+
+  keyUp(e: KeyboardEvent): boolean {
+    const l = this.line;
+    if ((e.key === 'Control' || e.key === 'Meta') && l?.snap && this.pressed && this.live) {
+      l.snap = false;
+      this.drawLine();
+    }
+    return false;
+  }
+
+  overlay(_ctx: CanvasRenderingContext2D, view: CanvasView) {
+    if (this.line?.ratio && this.pressed && this.live) view.showCursorLabel(this.line.ratio);
   }
 }
 
@@ -749,6 +824,20 @@ export class EraserTool extends BrushTool {
       this.pencil.pressed = false;
       this.pencil.up();
     } else super.up(p);
+  }
+
+  // the pixel eraser is a pencil underneath: its Shift-click lines, their ratio label and Escape go through to it
+  keyDown(e: KeyboardEvent): boolean {
+    return this.opts.mode === 'pencil' ? this.pencil.keyDown(e) : super.keyDown(e);
+  }
+
+  keyUp(e: KeyboardEvent): boolean {
+    return this.opts.mode === 'pencil' ? this.pencil.keyUp(e) : super.keyUp(e);
+  }
+
+  overlay(ctx: CanvasRenderingContext2D, view: CanvasView) {
+    if (this.opts.mode === 'pencil') this.pencil.overlay(ctx, view);
+    else super.overlay(ctx, view);
   }
 
   optionChanged(key: string) {

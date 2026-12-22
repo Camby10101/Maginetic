@@ -6,6 +6,7 @@ import { saveSettings, settings } from '../app/settings';
 import { checkerPattern } from '../core/canvas';
 import type { Doc, Tag } from '../core/doc';
 import { frameDurationDialog, onionDialog, spriteSheetDialog, tagDialog } from './dialogs/animation';
+import { mirrorTagDialog } from './dialogs/character';
 import { cssVar, drag, h } from './dom';
 import { icon } from './icons';
 import { contextMenu, type MenuItem } from './menu';
@@ -90,7 +91,7 @@ export class Timeline {
       cmd('tag', 'New tag from the selected frames', 'anim.newTag', 'Alt+T'),
       sep(),
       cmd('sheet', 'Export sprite sheet…', 'anim.exportSheet', 'Mod+Alt+E'),
-      cmd('gif', 'Export animated GIF…', 'anim.exportGif', 'Mod+Alt+G'),
+      cmd('gif', 'Export animation (GIF or PNG)…', 'anim.exportGif', 'Mod+Alt+G'),
       sep(),
       iconButton('close', 'Hide the timeline (Animation › Timeline brings it back)', () => void runCommand('anim.timeline')),
     );
@@ -213,6 +214,7 @@ export class Timeline {
       { sep: true },
       item('anim.duration', { label: many ? `Frame Duration (${sel.length} frames)…` : 'Frame Duration…' }),
       item('anim.reverse', { disabled: !many }),
+      item('anim.alignFrames'),
       { sep: true },
       item('anim.newTag', { label: many ? `New Tag from Frames ${sel[0] + 1}–${sel[sel.length - 1] + 1}…` : 'New Tag…' }),
       { sep: true },
@@ -234,8 +236,15 @@ export class Timeline {
       rows[r] = t.to;
       const bar = h(
         'div',
-        { class: 'tl-tag', dataset: { tip: `Tag "${t.name}": frames ${t.from + 1}–${t.to + 1}, ${DIR_NAME[t.dir]}`, tipSub: 'Click: select · Double-click: properties' } },
+        {
+          class: 'tl-tag',
+          dataset: {
+            tip: `Tag "${t.name}": frames ${t.from + 1}–${t.to + 1}, ${DIR_NAME[t.dir]}${t.repeat ? `, ${t.repeat === 1 ? 'once' : `${t.repeat} times`}` : ''}`,
+            tipSub: 'Click: select · Double-click: properties',
+          },
+        },
         h('span', { class: 'tl-tag-name' }, t.name),
+        t.repeat ? h('span', { class: 'tl-tag-rep' }, `${t.repeat}×`) : null,
         dirMark(t.dir),
       );
       bar.style.left = `${t.from * CELL + 1}px`;
@@ -252,6 +261,7 @@ export class Timeline {
         contextMenu(e, [
           { label: 'Tag Properties…', icon: 'tag', action: () => void tagDialog(d, t) },
           { label: `Export "${t.name}" as Sprite Sheet…`, icon: 'sheet', action: () => void spriteSheetDialog(d, { kind: 'tag', id: t.id }) },
+          { label: 'Mirror Tag…', icon: 'flip-h', action: () => void mirrorTagDialog(d, t) },
           { sep: true },
           { label: 'Delete Tag', icon: 'trash', action: () => d.removeTag(t.id) },
         ]),

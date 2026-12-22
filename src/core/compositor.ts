@@ -63,9 +63,12 @@ export class Compositor {
   private useLive: boolean;
   /** When set, only layers it accepts are drawn. */
   only: ((l: Layer) => boolean) | null = null;
+  /** Draws reference layers: on for the canvas view, off for renders that end up in files. */
+  private refs: boolean;
 
-  constructor(private doc: Doc, opts: { live?: boolean } = {}) {
+  constructor(private doc: Doc, opts: { live?: boolean; refs?: boolean } = {}) {
     this.useLive = opts.live ?? true;
+    this.refs = opts.refs ?? true;
     const c = createCanvas(doc.width, doc.height);
     this.canvas = c.canvas;
     this.ctx = c.ctx;
@@ -103,6 +106,7 @@ export class Compositor {
     ctx.clearRect(R.x, R.y, R.w, R.h);
     for (const layer of this.doc.layers) {
       if (!layer.visible) continue;
+      if (layer.reference && !this.refs) continue;
       if (this.only && !this.only(layer)) continue;
       if (isRaster(layer)) this.drawRaster(layer, R);
       else this.drawAdjustment(layer, R);

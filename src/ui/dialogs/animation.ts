@@ -1,4 +1,4 @@
-// Animation dialogs: sprite sheet export and import, animated GIF, tags, frame timing and onion skin.
+// Animation dialogs: sprite sheet export and import, animated GIF and PNG, tags, frame timing and onion skin.
 import { playOrder, selectedFrames } from '../../app/animation';
 import { app } from '../../app/app';
 import { saveSettings, settings } from '../../app/settings';
@@ -8,11 +8,27 @@ import { uid } from '../../core/events';
 import { applyCel, type Cel } from '../../core/layer';
 import { normalMap } from '../../core/normalmap';
 import { imgCanvas } from '../../core/ops';
+import type { Img } from '../../core/pixelscale';
 import { zipSync } from 'fflate';
-import { encodeGIF, type GifFrame } from '../../io/gif';
+import { encodeAPNG } from '../../io/apng';
+import { encodeGIF } from '../../io/gif';
 import { decodeImage, encodePNG } from '../../io/formats';
 import { godotSpriteFrames } from '../../io/gamedata';
-import { godotAnimations, guessFrameSize, layoutSheet, safeName, sequenceNames, sheetData, sliceSheet, type SheetLayout, type SheetPlan, type SheetTag } from '../../io/spritesheet';
+import {
+  drawSheet,
+  godotAnimations,
+  godotRegions,
+  guessFrameSize,
+  layoutSheet,
+  packSheet,
+  safeName,
+  sequenceNames,
+  sheetData,
+  sliceSheet,
+  type SheetLayout,
+  type SheetPlan,
+  type SheetTag,
+} from '../../io/spritesheet';
 import { isElectron, platform, stripExt } from '../../platform';
 import { Dialog, row } from '../dialog';
 import { cssVar, h } from '../dom';
@@ -143,7 +159,31 @@ function previewFrames(d: Doc, maxW: number, maxH: number): (i: number) => HTMLC
   };
 }
 
-const sheetTags = (d: Doc): SheetTag[] => d.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color }));
+const sheetTags = (d: Doc): SheetTag[] => d.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color, repeat: t.repeat }));
+
+/** A frame's pixels, read from its canvas the first time they're asked for. */
+function pixelReader(frames: Map<number, HTMLCanvasElement>): (i: number) => ImageData {
+  const cache = new Map<number, ImageData>();
+  return (i) => {
+    let px = cache.get(i);
+    if (!px) {
+      const c = frames.get(i)!;
+      px = c.getContext('2d')!.getImageData(0, 0, c.width, c.height);
+      cache.set(i, px);
+    }
+    return px;
+  };
+}
+
+/** Shows a control as on or off: an off one is dimmed and can't be clicked or tabbed to. */
+function setLive(el: HTMLElement, on: boolean) {
+  if (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) el.disabled = !on;
+  else {
+    el.tabIndex = on ? 0 : -1;
+    el.style.pointerEvents = on ? '' : 'none';
+    el.setAttribute('aria-disabled', String(!on));
+  }
+}
 
 // ---------- sprite sheet export ----------
 
@@ -152,10 +192,25 @@ const LAYOUTS: { value: SheetLayout; label: string; tip: string }[] = [
   { value: 'vertical', label: 'Column', tip: 'All frames in one column' },
   { value: 'grid', label: 'Grid', tip: 'Rows of a set number of frames' },
   { value: 'tags', label: 'Row per tag', tip: 'Each tag on its own row: walk, idle, jump...' },
+  { value: 'packed', label: 'Packed', tip: 'Frames packed close together, trimmed to what is drawn, with repeats stored once. The data file says where each one is.' },
 ];
 
 const MAX_SIDE = 16384;
 const MAX_AREA = 120_000_000;
+
+const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
+
+/** What trimming and merging saved on a packed sheet, in words; '' when they saved nothing. */
+function packSavings(plan: SheetPlan, frameArea: number): string {
+  const stored = plan.frames.filter((f) => f.sameAs === undefined);
+  const merged = plan.frames.length - stored.length;
+  const trimmed = pct(stored.length * frameArea - stored.reduce((s, f) => s + f.w * f.h, 0), stored.length * frameArea);
+  const parts: string[] = [];
+  if (trimmed > 0) parts.push(`trimming saved ${trimmed}% of the pixels`);
+  if (merged) parts.push(`merging stored ${merged} repeated frame${merged === 1 ? '' : 's'} once`);
+  const text = parts.join(' and ');
+  return text && `${text[0].toUpperCase()}${text.slice(1)}.`;
+}
 
 /** Animation › Export Sprite Sheet: lays the frames out on one image, with a JSON file for game engines. */
 export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
@@ -168,20 +223,32 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
 
   const dlg = new Dialog<boolean>('Export Sprite Sheet', { icon: 'sheet', width: 560 });
   const frames = renderFrames(d, d.frames.map((_, i) => i));
+  // the packed layout trims and compares the frames' pixels
+  const pixels = pixelReader(frames);
   const preview = previewBox(520, 200);
   const info = h('div', { class: 'form-hint anim-info' });
-  // "Row per tag": which tag each row holds
+  // a second line: which tag each row holds ("Row per tag"), or what packing saved
   const rowsInfo = h('div', { class: 'form-hint' });
   let sheet: HTMLCanvasElement | null = null;
-  let plan = layoutSheet([], 1, 1, { ...o, layout: o.layout });
+  let plan: SheetPlan = { width: 0, height: 0, frames: [] };
   let ok = true;
   let exportBtn: HTMLButtonElement | null = null;
 
   const build = () => {
     const { indices } = framesFor(d, choice);
-    plan = layoutSheet(indices, d.width, d.height, { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale }, sheetTags(d));
+    const packed = o.layout === 'packed';
+    const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale };
+    plan = packed ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude }) : layoutSheet(indices, d.width, d.height, lay, sheetTags(d));
     ok = plan.width > 0 && plan.width <= MAX_SIDE && plan.height <= MAX_SIDE && plan.width * plan.height <= MAX_AREA;
-    if (ok) {
+    if (ok && packed) {
+      // drawn from the pixels, so edges can be extruded
+      sheet = imgCanvas(drawSheet(plan, pixels, o.scale));
+      preview.show(sheet, (ctx, k) => {
+        ctx.strokeStyle = 'rgba(255, 178, 63, 0.9)';
+        ctx.lineWidth = 1 / k;
+        for (const f of plan.frames) if (f.sameAs === undefined) ctx.strokeRect(f.x + 0.5 / k, f.y + 0.5 / k, f.w - 1 / k, f.h - 1 / k);
+      });
+    } else if (ok) {
       const c = createCanvas(plan.width, plan.height);
       c.ctx.imageSmoothingEnabled = false;
       for (const f of plan.frames) c.ctx.drawImage(frames.get(f.index)!, f.x, f.y, f.w, f.h);
@@ -198,23 +265,41 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       preview.show(null);
     }
     const files = (o.data === 'none' ? 'PNG' : o.data === 'godot' ? 'PNG + Godot .tres' : 'PNG + JSON') + (o.normals ? ' + normal map' : '');
+    const fw = d.width * o.scale;
+    const fh = d.height * o.scale;
+    let size = `${plan.width} × ${plan.height} px`;
+    if (packed) {
+      // against the near-square grid of whole frames that the sheet would otherwise be
+      const grid = layoutSheet(indices, d.width, d.height, { ...lay, layout: 'grid', columns: 0 });
+      const saved = pct(grid.width * grid.height - plan.width * plan.height, grid.width * grid.height);
+      size += saved > 0 ? `, ${saved}% smaller than a grid` : saved < 0 ? `, ${-saved}% larger than a grid` : '';
+    }
     info.textContent = ok
-      ? `${plan.width} × ${plan.height} px · ${plan.frames.length} frame${plan.frames.length === 1 ? '' : 's'} of ${d.width * o.scale} × ${d.height * o.scale} · ${files}`
-      : `The sheet would be ${plan.width} × ${plan.height} px, too large for one image (up to ${MAX_SIDE} px a side). Try a grid layout or a smaller scale.`;
+      ? `${size} · ${plan.frames.length} frame${plan.frames.length === 1 ? '' : 's'} of ${fw} × ${fh} · ${files}`
+      : `The sheet would be ${plan.width} × ${plan.height} px, too large for one image (up to ${MAX_SIDE} px a side). Try ${packed ? 'a smaller scale' : 'a grid layout or a smaller scale'}.`;
     info.classList.toggle('error', !ok);
     if (exportBtn) exportBtn.disabled = !ok;
-    // shown either way (dimmed when it doesn't apply), so the dialog keeps its size
-    columns.el.disabled = o.layout !== 'grid';
+    // shown either way (dimmed when they don't apply), so the dialog keeps its size
+    setLive(columns.el, o.layout === 'grid');
     columnsRow.classList.toggle('off', o.layout !== 'grid');
-    const names: string[] = [];
+    for (const el of [trim.el, merge.el, extrude.el]) setLive(el, packed);
+    packRow.classList.toggle('off', !packed);
+    let note = '';
+    let caution = false;
     if (o.layout === 'tags' && plan.tagSlots) {
+      const names: string[] = [];
       const tags = sheetTags(d);
       plan.tagSlots.forEach((s, i) => s && names.push(tags[i].name));
       const last = Math.max(-1, ...plan.tagSlots.map((s) => s?.to ?? -1));
       if (plan.frames.length - 1 > last) names.push('frames in no tag');
+      if (names.length) note = `Rows, top to bottom: ${names.join(', ')}`;
+    } else if (packed && ok) {
+      caution = o.data === 'none';
+      note = caution ? 'A packed sheet needs its data file: without one, a game can’t tell where the frames are.' : packSavings(plan, fw * fh);
     }
-    rowsInfo.textContent = names.length ? `Rows, top to bottom: ${names.join(', ')}` : '';
-    rowsInfo.style.display = names.length ? '' : 'none';
+    rowsInfo.textContent = note;
+    rowsInfo.classList.toggle('caution', caution);
+    rowsInfo.style.display = note ? '' : 'none';
   };
 
   const which = new Dropdown<string>(choices.map((c) => ({ value: c.value, label: c.label })), valueOf(choice), (v) => {
@@ -227,6 +312,18 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   });
   const columns = new NumberField({ min: 0, max: 999, value: o.columns, width: 52, onChange: (v) => ((o.columns = v), build()) });
   const columnsRow = row('Columns', columns.el, h('span', { class: 'form-hint inline' }, '0 = as square as possible'));
+  const trim = checkbox('Trim', o.trim, (v) => ((o.trim = v), build()), 'Crops each frame to its drawn pixels. The data file keeps where each one sits, so it stays in place in the game.');
+  const merge = checkbox('Merge duplicates', o.merge, (v) => ((o.merge = v), build()), 'Identical frames share one place on the sheet.');
+  const extrude = new NumberField({ min: 0, max: 16, value: o.extrude, width: 44, onChange: (v) => ((o.extrude = v), build()) });
+  const packRow = row(
+    'Packing',
+    trim.el,
+    merge.el,
+    h('span', { class: 'gap' }),
+    h('span', { class: 'opt-label', dataset: { tip: 'Extrude', tipSub: 'Repeats each frame’s edge pixels outward, so a game that smooths or scales the sheet doesn’t pick up colors from the next frame.' } }, 'Extrude'),
+    extrude.el,
+    h('span', { class: 'unit' }, 'px'),
+  );
   const scale = new Dropdown<number>([1, 2, 3, 4, 5, 6, 8, 10].map((s) => ({ value: s, label: `${s}×` })), o.scale, (v) => ((o.scale = v), build()), 80);
   const spacing = new NumberField({ min: 0, max: 64, value: o.spacing, width: 44, onChange: (v) => ((o.spacing = v), build()) });
   const border = new NumberField({ min: 0, max: 64, value: o.border, width: 44, onChange: (v) => ((o.border = v), build()) });
@@ -245,6 +342,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     row('Frames', which.el),
     row('Layout', layout.el),
     columnsRow,
+    packRow,
     row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels')),
     row('Spacing', spacing.el, h('span', { class: 'unit' }, 'px'), h('span', { class: 'gap' }), h('span', { class: 'opt-label' }, 'Border'), border.el, h('span', { class: 'unit' }, 'px')),
     row(
@@ -256,7 +354,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
           class: 'form-hint inline',
           dataset: {
             tip: 'For game engines',
-            tipSub: 'JSON: frame positions, durations and tags in the Aseprite format, which Phaser, Unity, LÖVE and GameMaker importers read. Godot: a SpriteFrames resource with one animation per tag, ready for AnimatedSprite2D.',
+            tipSub: 'JSON: frame positions, durations, tags and slices in the Aseprite format, which Phaser, Unity, LÖVE and GameMaker importers read. Godot: a SpriteFrames resource with one animation per tag, ready for AnimatedSprite2D.',
           },
         },
         'for game engines',
@@ -294,13 +392,13 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     let note = '';
     if (o.normals) {
       const nt = platform.companion(target, '_n.png');
-      await platform.writeTo(nt, await encodePNG(normalSheet(plan, frames)));
+      await platform.writeTo(nt, await encodePNG(normalSheet(plan, pixels, o.scale)));
       note += ` and ${nt.name}`;
     }
     if (o.data === 'godot') {
       const tres = godotSpriteFrames({
         image: target.name,
-        regions: plan.frames.map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h })),
+        regions: godotRegions(plan, d.width, d.height, o.scale),
         animations: godotAnimations(plan, sheetTags(d), d.frames.map((f) => f.duration)),
       });
       const gt = platform.companion(target, 'tres');
@@ -317,6 +415,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
         durations: d.frames.map((f) => f.duration),
         tags: sheetTags(d),
         appVersion: info.version,
+        slices: d.slices,
       });
       const jt = platform.companion(target, 'json');
       await platform.writeTo(jt, new TextEncoder().encode(JSON.stringify(json, null, 1)));
@@ -330,21 +429,21 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   }
 }
 
-/** The sheet's normal map: each frame's normals worked out at its own size, then placed and scaled like the frame. */
-function normalSheet(plan: SheetPlan, frames: Map<number, HTMLCanvasElement>): HTMLCanvasElement {
-  const out = createCanvas(plan.width, plan.height);
-  out.ctx.imageSmoothingEnabled = false;
-  const done = new Map<number, HTMLCanvasElement>();
-  for (const f of plan.frames) {
-    let n = done.get(f.index);
+/**
+ * The sheet's normal map: each frame's normals worked out at its own size, then placed like the frame (trimmed,
+ * scaled and extruded the same way on a packed sheet).
+ */
+function normalSheet(plan: SheetPlan, pixels: (i: number) => ImageData, scale: number): HTMLCanvasElement {
+  const done = new Map<number, Img>();
+  const normals = (i: number) => {
+    let n = done.get(i);
     if (!n) {
-      const src = frames.get(f.index)!;
-      n = imgCanvas(normalMap(src.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, src.width, src.height)));
-      done.set(f.index, n);
+      n = normalMap(pixels(i));
+      done.set(i, n);
     }
-    out.ctx.drawImage(n, f.x, f.y, f.w, f.h);
-  }
-  return out.canvas;
+    return n;
+  };
+  return imgCanvas(drawSheet(plan, normals, scale));
 }
 
 // ---------- PNG sequence ----------
@@ -431,16 +530,29 @@ export async function pngSequenceDialog(d: Doc) {
   }
 }
 
-// ---------- animated GIF ----------
+// ---------- animated GIF and PNG ----------
 
+const ANIM_FORMATS: { value: 'gif' | 'apng'; label: string; tip: string }[] = [
+  { value: 'gif', label: 'GIF', tip: 'Plays almost everywhere. Up to 256 colors, and pixels are either see-through or not.' },
+  { value: 'apng', label: 'Animated PNG', tip: 'Every color and every level of transparency. Web browsers play it.' },
+];
+
+const FORMAT_HINTS = {
+  gif: 'GIF keeps up to 256 colors and on/off transparency. Frame times round to hundredths of a second.',
+  apng: 'Animated PNG keeps every color and full transparency, with exact frame times. Web browsers play it; some apps show only the first frame.',
+};
+
+/** Animation › Export Animation: the frames as an animated GIF or animated PNG, with a preview. */
 export async function gifDialog(d: Doc) {
   app.finishTool();
   const o = { ...settings.gif };
+  if (o.format !== 'apng') o.format = 'gif';
   const choices = frameChoices(d);
   let choice: FrameChoice = { kind: 'all' };
-  const dlg = new Dialog<boolean>('Export Animated GIF', { icon: 'gif', width: 420 });
+  const dlg = new Dialog<boolean>('Export Animation', { icon: 'gif', width: 420 });
   const info = h('div', { class: 'form-hint' });
-  // a preview that plays the way the GIF will
+  const hint = h('div', { class: 'form-hint' });
+  // a preview that plays the way the file will
   const preview = previewBox(380, 150);
   const frameAt = previewFrames(d, 380, 150);
   let shown: number[] = [];
@@ -460,12 +572,14 @@ export async function gifDialog(d: Doc) {
     const { indices, tag } = framesFor(d, choice);
     shown = playOrder(indices, tag?.dir ?? 'forward');
     const ms = shown.reduce((s, i) => s + d.frames[i].duration, 0);
-    // a ping-pong tag plays its middle frames twice, so the GIF has more frames than the tag
+    // a ping-pong tag plays its middle frames twice, so the file has more frames than the tag
     const how = shown.length !== indices.length ? ` (${indices.length} played ping-pong)` : tag?.dir === 'reverse' ? ' (reversed)' : '';
     info.textContent = `${d.width * o.scale} × ${d.height * o.scale} px · ${shown.length} frames${how} · ${(ms / 1000).toFixed(2)} s${o.loop ? ', looping' : ''}`;
+    hint.textContent = FORMAT_HINTS[o.format];
     step = 0;
     tick();
   };
+  const format = segmented<'gif' | 'apng'>(ANIM_FORMATS, o.format, (v) => ((o.format = v), update()));
   const which = new Dropdown<string>(choices.map((c) => ({ value: c.value, label: c.label })), 'all', (v) => {
     choice = choices.find((c) => c.value === v)!.pick;
     update();
@@ -480,12 +594,13 @@ export async function gifDialog(d: Doc) {
     (v) => ((o.loop = v), update()),
   );
   dlg.add(
+    row('Format', format.el),
     row('Frames', which.el),
     row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels')),
     row('Loop', loop.el),
     preview.el,
     info,
-    h('div', { class: 'form-hint' }, 'GIF keeps up to 256 colors and on/off transparency. Frame times round to hundredths of a second.'),
+    hint,
   );
   dlg.button('Cancel', false);
   dlg.button('Export…', true, { primary: true });
@@ -499,21 +614,28 @@ export async function gifDialog(d: Doc) {
   const { indices, tag } = framesFor(d, choice);
   const order = playOrder(indices, tag?.dir ?? 'forward');
   const base = stripExt(d.name) || 'animation';
-  const target = await platform.pickSavePath({ name: `${base}${tag ? `-${tag.name.replace(/[^\w-]+/g, '_')}` : ''}.gif`, filters: [{ name: 'GIF image', extensions: ['gif'] }], title: 'Export Animated GIF' });
+  const apng = o.format === 'apng';
+  const target = await platform.pickSavePath({
+    name: `${base}${tag ? `-${tag.name.replace(/[^\w-]+/g, '_')}` : ''}.${apng ? 'png' : 'gif'}`,
+    filters: [apng ? { name: 'Animated PNG', extensions: ['png'] } : { name: 'GIF image', extensions: ['gif'] }],
+    title: apng ? 'Export Animated PNG' : 'Export Animated GIF',
+  });
   if (!target) return;
   document.body.classList.add('busy');
   try {
     const w = d.width * o.scale;
     const hh = d.height * o.scale;
     const rendered = renderFrames(d, order);
-    const c = createCanvas(w, hh);
+    const c = createCanvas(w, hh, true);
     c.ctx.imageSmoothingEnabled = false;
-    const gf: GifFrame[] = order.map((i) => {
+    const pixels = order.map((i) => {
       c.ctx.clearRect(0, 0, w, hh);
       c.ctx.drawImage(rendered.get(i)!, 0, 0, w, hh);
       return { data: c.ctx.getImageData(0, 0, w, hh).data, delay: d.frames[i].duration };
     });
-    const bytes = encodeGIF(gf, w, hh, { loop: o.loop ? 0 : -1 });
+    const bytes = apng
+      ? encodeAPNG(pixels.map((f) => ({ rgba: f.data, delay: f.delay })), w, hh, { loop: o.loop ? 0 : 1 })
+      : encodeGIF(pixels, w, hh, { loop: o.loop ? 0 : -1 });
     await platform.writeTo(target, bytes);
     toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${kb(bytes.length)})`, 'ok', 4500);
   } catch (err) {
@@ -615,6 +737,12 @@ const DIRS: { value: TagDir; label: string }[] = [
   { value: 'pingpong', label: 'Ping-pong' },
 ];
 
+/** Repeat counts offered for a tag (0 loops forever). */
+const REPEATS = [0, 1, 2, 3, 4, 5, 6, 8, 10];
+
+/** How a tag's repeat count reads: Loop, Once, 2 times… */
+export const repeatLabel = (n: number) => (n > 0 ? (n === 1 ? 'Once' : `${n} times`) : 'Loop');
+
 /** Tag properties; with no tag, makes a new one over `range`. */
 export async function tagDialog(d: Doc, tag: Tag | null, range?: [number, number]) {
   const n = d.frames.length;
@@ -624,6 +752,7 @@ export async function tagDialog(d: Doc, tag: Tag | null, range?: [number, number
     to: (tag?.to ?? range?.[1] ?? d.frameIndex) + 1,
     color: tag?.color ?? TAG_COLORS.find((c) => !d.tags.some((t) => t.color === c)) ?? TAG_COLORS[0],
     dir: tag?.dir ?? ('forward' as TagDir),
+    repeat: Math.max(0, Math.round(tag?.repeat ?? 0)),
   };
   const dlg = new Dialog<'ok' | 'delete'>(tag ? 'Tag Properties' : 'New Tag', { icon: 'tag', width: 400 });
   const name = h('input', { class: 'input', type: 'text', value: o.name, placeholder: 'walk, idle, jump…', spellcheck: false, maxLength: 64 });
@@ -645,7 +774,18 @@ export async function tagDialog(d: Doc, tag: Tag | null, range?: [number, number
     );
   renderChips();
   const dir = segmented<TagDir>(DIRS, o.dir, (v) => (o.dir = v));
-  dlg.add(row('Name', name), row('Frames', from.el, h('span', { class: 'unit' }, 'to'), to.el, h('span', { class: 'form-hint inline' }, `of ${n}`)), row('Color', chips), row('Plays', dir.el));
+  // a count from an opened file that isn't in the list is offered too
+  const counts = REPEATS.includes(o.repeat) ? REPEATS : [...REPEATS, o.repeat].sort((p, q) => p - q);
+  const repeat = new Dropdown<number>(counts.map((c) => ({ value: c, label: repeatLabel(c) })), o.repeat, (v) => (o.repeat = v), 96);
+  repeat.el.dataset.tip = 'How many times the tag plays';
+  repeat.el.dataset.tipSub = 'Then it stops on its last frame. Sprite sheet data keeps it for game engines. With ping-pong, each way counts as one.';
+  dlg.add(
+    row('Name', name),
+    row('Frames', from.el, h('span', { class: 'unit' }, 'to'), to.el, h('span', { class: 'form-hint inline' }, `of ${n}`)),
+    row('Color', chips),
+    row('Plays', dir.el),
+    row('Repeat', repeat.el),
+  );
   if (tag) dlg.button('Delete Tag', 'delete', { left: true, danger: true });
   dlg.button('Cancel', null);
   dlg.button('OK', 'ok', { primary: true });
@@ -658,8 +798,9 @@ export async function tagDialog(d: Doc, tag: Tag | null, range?: [number, number
   const a = Math.min(o.from, o.to) - 1;
   const b = Math.max(o.from, o.to) - 1;
   const nm = name.value.trim();
-  if (tag) d.updateTag(tag.id, { name: nm || tag.name, from: a, to: b, color: o.color, dir: o.dir });
-  else d.addTag(a, b, nm || undefined, { color: o.color, dir: o.dir });
+  const times = o.repeat > 0 ? o.repeat : undefined;
+  if (tag) d.updateTag(tag.id, { name: nm || tag.name, from: a, to: b, color: o.color, dir: o.dir, repeat: times });
+  else d.addTag(a, b, nm || undefined, { color: o.color, dir: o.dir, repeat: times });
 }
 
 // ---------- frame duration ----------

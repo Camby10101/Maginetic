@@ -28,6 +28,7 @@
   WriteRegStr SHCTX "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}" "FriendlyAppName" "${PRODUCT_NAME}"
   WriteRegStr SHCTX "Software\Classes\Applications\${APP_EXECUTABLE_FILENAME}\shell\open\command" "" '"$appExe" "%1"'
   !insertmacro magineticOpenWith ".png"
+  !insertmacro magineticOpenWith ".apng"
   !insertmacro magineticOpenWith ".jpg"
   !insertmacro magineticOpenWith ".jpeg"
   !insertmacro magineticOpenWith ".gif"
@@ -42,6 +43,7 @@
 
 !macro customUnInstall
   !insertmacro magineticRemoveOpenWith ".png"
+  !insertmacro magineticRemoveOpenWith ".apng"
   !insertmacro magineticRemoveOpenWith ".jpg"
   !insertmacro magineticRemoveOpenWith ".jpeg"
   !insertmacro magineticRemoveOpenWith ".gif"

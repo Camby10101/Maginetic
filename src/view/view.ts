@@ -1,15 +1,51 @@
 // The canvas viewport: shows the active document with zoom and pan, draws grids,
 // marching ants and tool overlays, and turns pointer input into tool events.
+// It also runs the readability checks, which change only what is on screen.
+import '../styles/view-checks.css';
 import { player } from '../app/animation';
 import type { App } from '../app/app';
 import { settings } from '../app/settings';
 import { checkerPattern, createCanvas, type Ctx } from '../core/canvas';
 import type { Doc } from '../core/doc';
+import { Emitter } from '../core/events';
 import { isRaster } from '../core/layer';
-import { clamp } from '../core/geom';
+import { clamp, union, type Rect } from '../core/geom';
+import { isoGridLines } from '../core/snap';
+import { LUMA_MATRIX, matrixPrim, svgFilter } from '../core/svgfilters';
 import type { ToolPointer } from '../tools/tool';
 import { cssVar, h } from '../ui/dom';
+import { toast } from '../ui/feedback';
+import { icon } from '../ui/icons';
 import { closeMenus } from '../ui/menu';
+import { drawSlices } from './sliceoverlay';
+
+/**
+ * Readability checks, on screen only: `value` shows the canvas in greyscale (light and dark contrast),
+ * `silhouette` every painted pixel in solid black (does the shape read?) and `flip` mirrors the view left
+ * to right (the painter's mirror, to catch lopsided drawing). They combine.
+ */
+export type ViewCheck = 'value' | 'silhouette' | 'flip';
+
+/** The checks in menu order, with the names their chips show on the canvas. */
+export const VIEW_CHECKS: readonly { id: ViewCheck; label: string }[] = [
+  { id: 'value', label: 'Value check' },
+  { id: 'silhouette', label: 'Silhouette check' },
+  { id: 'flip', label: 'Flipped' },
+];
+
+/** Turns every pixel that isn't fully transparent solid black (for the silhouette check). */
+const silhouetteFilter = () =>
+  svgFilter([
+    {
+      tag: 'feComponentTransfer',
+      children: [
+        { tag: 'feFuncR', attrs: { type: 'linear', slope: 0, intercept: 0 } },
+        { tag: 'feFuncG', attrs: { type: 'linear', slope: 0, intercept: 0 } },
+        { tag: 'feFuncB', attrs: { type: 'linear', slope: 0, intercept: 0 } },
+        { tag: 'feFuncA', attrs: { type: 'linear', slope: 255, intercept: 0 } },
+      ],
+    },
+  ]);
 
 export const ZOOM_STEPS = [
   1 / 32, 1 / 24, 1 / 16, 1 / 12, 1 / 8, 1 / 6, 1 / 4, 1 / 3, 1 / 2, 2 / 3, 1, 1.5, 2, 3, 4, 5, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128,
@@ -53,13 +89,26 @@ export class CanvasView {
   private idleTimer = 0;
   /** Extra elements layered over the canvas (text editor). */
   layerHost: HTMLDivElement;
+  /** Which readability checks are on. Change them with setCheck or toggleCheck. */
+  readonly checks: Record<ViewCheck, boolean> = { value: false, silhouette: false, flip: false };
+  /** Fires with the check's id whenever a readability check is turned on or off. */
+  readonly checkEvents = new Emitter<{ change: ViewCheck }>();
+  /** Chips in the corner naming the checks that are on. */
+  private chips: HTMLDivElement;
+  /** A short label beside the pointer (a line's ratio), asked for by the tool on each overlay redraw. */
+  private label: HTMLDivElement;
+  private labelText: string | null = null;
+  /** The composite as the value or silhouette check shows it, redone where the composite changes. */
+  private checked: { canvas: HTMLCanvasElement; ctx: Ctx; src: HTMLCanvasElement; mode: 'value' | 'silhouette'; version: number; stale: Rect | null } | null = null;
 
   constructor(private app: App) {
     this.main = h('canvas', { class: 'view-main' });
     this.over = h('canvas', { class: 'view-over' });
     this.hud = h('div', { class: 'perf-hud hidden' });
     this.layerHost = h('div', { class: 'view-layers' });
-    this.el = h('div', { class: 'viewport' }, this.main, this.over, this.layerHost, this.hud);
+    this.chips = h('div', { class: 'view-checks', hidden: true });
+    this.label = h('div', { class: 'view-cursor-label', hidden: true });
+    this.el = h('div', { class: 'viewport' }, this.main, this.over, this.layerHost, this.hud, this.chips, this.label);
     this.mctx = this.main.getContext('2d', { alpha: false })!;
     this.octx = this.over.getContext('2d')!;
 
@@ -101,6 +150,9 @@ export class CanvasView {
     app.onDoc('pixels', () => this.requestMain());
     app.onDoc('layers', () => this.requestMain());
     app.onDoc('selection', () => this.requestOverlay());
+    // slice boxes: when they change, and on each frame (their keys follow the frames)
+    app.onDoc('slices', () => this.requestOverlay());
+    app.onDoc('frame', () => this.requestOverlay());
     app.onDoc('resize', () => {
       this.clampPan();
       this.requestAll();
@@ -168,8 +220,144 @@ export class CanvasView {
     this.doc = doc;
     if (doc && !doc.view.initialized && this.w > 1) this.fit();
     this.updateCursor();
+    this.updateChips();
     this.requestAll();
     this.app.events.emit('view', undefined);
+  }
+
+  // ---------- readability checks ----------
+
+  /**
+   * Turns a readability check on or off. They change only the screen, never the image, and last until
+   * turned off (for every document). Flipping waits while a drag or pan is under way.
+   */
+  setCheck(which: ViewCheck, on: boolean) {
+    if (this.checks[which] === on) return;
+    if (which === 'flip' && (this.activePointer !== null || this.pan)) return;
+    this.checks[which] = on;
+    if (which === 'flip') {
+      this.el.classList.toggle('view-flipped', on);
+      // the mouse stays put on screen, so the canvas point under it mirrors
+      const w = this.over.getBoundingClientRect().width || this.w;
+      this.pointer.sx = w - this.pointer.sx;
+      this.refreshPointerDoc();
+      const lp = this.lastPointer;
+      if (lp) this.lastPointer = { ...lp, sx: w - lp.sx, x: this.toDoc(w - lp.sx, lp.sy).x };
+      if (this.pointer.inside && this.doc) this.app.events.emit('cursor', { x: this.pointer.x, y: this.pointer.y });
+      this.app.events.emit('view', undefined);
+    }
+    if (which === 'silhouette' && on) this.warnIfSolid();
+    this.updateChips();
+    this.requestAll();
+    this.checkEvents.emit('change', which);
+  }
+
+  /** Turns a readability check on if it is off, off if it is on. */
+  toggleCheck(which: ViewCheck) {
+    this.setCheck(which, !this.checks[which]);
+  }
+
+  /** True while any readability check is on. */
+  get checking(): boolean {
+    return this.checks.value || this.checks.silhouette || this.checks.flip;
+  }
+
+  private updateChips() {
+    const on = VIEW_CHECKS.filter((c) => this.checks[c.id]);
+    this.chips.replaceChildren(
+      ...on.map((c) =>
+        h(
+          'button',
+          { class: 'view-check', type: 'button', tabIndex: -1, dataset: { tip: 'Turn off' }, onClick: () => this.setCheck(c.id, false) },
+          h('span', {}, c.label),
+          icon('close'),
+        ),
+      ),
+    );
+    this.chips.hidden = !this.doc || !on.length;
+  }
+
+  /** A silhouette of a canvas painted edge to edge is one black block: say how to see the shape. */
+  private warnIfSolid() {
+    const d = this.doc;
+    if (!d) return;
+    d.compositor.render();
+    const src = d.compositor.canvas;
+    // big pictures are judged from a small copy: any transparent pixel lowers the averaged alpha
+    const k = Math.min(1, 2048 / Math.max(src.width, src.height));
+    const w = Math.max(1, Math.round(src.width * k));
+    const hh = Math.max(1, Math.round(src.height * k));
+    const c = createCanvas(w, hh, true);
+    c.ctx.imageSmoothingQuality = 'high';
+    c.ctx.drawImage(src, 0, 0, w, hh);
+    const a = c.ctx.getImageData(0, 0, w, hh).data;
+    for (let i = 3; i < a.length; i += 4) if (a[i] < 255) return;
+    toast('Every pixel of the canvas is painted. Hide the background layer to see the silhouette.', 'info', 4200);
+  }
+
+  /** Shows a short label beside the pointer. Tools call it from overlay(); it lasts for that redraw. */
+  showCursorLabel(text: string) {
+    this.labelText = text;
+  }
+
+  private placeLabel() {
+    const el = this.label;
+    const text = this.labelText;
+    if (!text || !this.doc) {
+      if (!el.hidden) el.hidden = true;
+      return;
+    }
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = false;
+    // below and to the right of the pointer on screen, kept inside the canvas
+    const px = this.checks.flip ? this.w - this.pointer.sx : this.pointer.sx;
+    const py = this.pointer.sy;
+    const bw = el.offsetWidth;
+    const bh = el.offsetHeight;
+    let x = px + 16;
+    let y = py + 18;
+    if (x + bw > this.w - 4) x = px - 12 - bw;
+    if (y + bh > this.h - 4) y = py - 12 - bh;
+    el.style.transform = `translate(${Math.round(clamp(x, 4, this.w - bw - 4))}px, ${Math.round(clamp(y, 4, this.h - bh - 4))}px)`;
+  }
+
+  /** Which picture the value and silhouette checks show, or null with neither on (silhouette wins: it is black anyway). */
+  private get checkMode(): 'value' | 'silhouette' | null {
+    return this.checks.silhouette ? 'silhouette' : this.checks.value ? 'value' : null;
+  }
+
+  /**
+   * The composite in greyscale (Rec. 709 luma, as Black & White and Desaturate use) or as a solid black
+   * silhouette of every pixel that isn't fully transparent. Kept between frames and redone only where the
+   * composite changed. Null when neither check is on.
+   */
+  private checkedComposite(d: Doc): HTMLCanvasElement | null {
+    const mode = this.checkMode;
+    if (!mode) {
+      this.checked = null;
+      return null;
+    }
+    const comp = d.compositor;
+    const src = comp.canvas;
+    let c = this.checked;
+    if (!c || c.src !== src || c.mode !== mode || c.canvas.width !== src.width || c.canvas.height !== src.height) {
+      const reuse = c && c.canvas.width === src.width && c.canvas.height === src.height ? c.canvas : null;
+      const canvas = reuse ?? createCanvas(src.width, src.height).canvas;
+      c = this.checked = { canvas, ctx: canvas.getContext('2d')!, src, mode, version: -1, stale: null };
+    }
+    // renders the view didn't see (or a fresh cache) mean the whole picture may have changed
+    const area = c.version !== comp.version ? d.rect : c.stale;
+    c.version = comp.version;
+    c.stale = null;
+    if (area) {
+      const ctx = c.ctx;
+      ctx.save();
+      ctx.clearRect(area.x, area.y, area.w, area.h);
+      ctx.filter = mode === 'value' ? svgFilter([matrixPrim(LUMA_MATRIX)]) : silhouetteFilter();
+      ctx.drawImage(src, area.x, area.y, area.w, area.h, area.x, area.y, area.w, area.h);
+      ctx.restore();
+    }
+    return c.canvas;
   }
 
   // ---------- coordinates ----------
@@ -357,7 +545,14 @@ export class CanvasView {
     if (d?.compositor.isDirty) {
       this.busyUntil = performance.now() + 200;
       const t0 = performance.now();
-      d.compositor.render();
+      const before = d.compositor.version;
+      const r = d.compositor.render();
+      // the value or silhouette picture needs redoing only where the composite changed
+      const c = this.checked;
+      if (c && c.src === d.compositor.canvas && c.version === before) {
+        c.version = d.compositor.version;
+        c.stale = union(c.stale, r);
+      }
       this.perf.comp = performance.now() - t0;
       this.needMain = true;
     }
@@ -405,18 +600,27 @@ export class CanvasView {
     const y1 = Math.round(oy + d.height * z);
     const s = Math.max(1, Math.round(dpr));
 
-    // hard pixel drop shadow
+    // hard pixel drop shadow (to the lower right on screen, also when the view is flipped)
     ctx.fillStyle = this.colors.shadow;
-    ctx.fillRect(ox + 4 * s, oy + 4 * s, x1 - ox, y1 - oy);
+    ctx.fillRect(ox + (this.checks.flip ? -4 : 4) * s, oy + 4 * s, x1 - ox, y1 - oy);
 
-    // transparency checkerboard
-    ctx.save();
-    ctx.translate(ox, oy);
-    ctx.fillStyle = checkerPattern(ctx, settings.checkerSize * s, this.colors.checkerA, this.colors.checkerB);
-    ctx.fillRect(0, 0, x1 - ox, y1 - oy);
-    ctx.restore();
+    // transparency checkerboard; a silhouette reads best on plain white
+    const backdrop = (x: number, y: number, w: number, hh: number) => {
+      if (this.checks.silhouette) {
+        ctx.fillStyle = this.colors.checkerB;
+        ctx.fillRect(x, y, w, hh);
+        return;
+      }
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.fillStyle = checkerPattern(ctx, settings.checkerSize * s, this.colors.checkerA, this.colors.checkerB);
+      ctx.fillRect(0, 0, w, hh);
+      ctx.restore();
+    };
+    backdrop(ox, oy, x1 - ox, y1 - oy);
 
-    // the composite, only the visible part
+    // the composite, only the visible part (as the value or silhouette check shows it, when one is on)
+    const pic = this.checkedComposite(d) ?? d.compositor.canvas;
     const vx0 = clamp(Math.floor(-ox / z), 0, d.width);
     const vy0 = clamp(Math.floor(-oy / z), 0, d.height);
     const vx1 = clamp(Math.ceil((W - ox) / z), 0, d.width);
@@ -427,7 +631,7 @@ export class CanvasView {
       ctx.imageSmoothingQuality = fast ? 'low' : 'high';
       if (fast) this.redrawWhenIdle();
       ctx.drawImage(
-        d.compositor.canvas,
+        pic,
         vx0, vy0, vx1 - vx0, vy1 - vy0,
         ox + vx0 * z, oy + vy0 * z, (vx1 - vx0) * z, (vy1 - vy0) * z,
       );
@@ -449,12 +653,8 @@ export class CanvasView {
           const tw2 = Math.round(ox + (i + 1) * tw) - tx;
           const th2 = Math.round(oy + (j + 1) * th) - ty;
           if (tx > W || ty > H || tx + tw2 < 0 || ty + th2 < 0) continue;
-          ctx.save();
-          ctx.translate(tx, ty);
-          ctx.fillStyle = checkerPattern(ctx, settings.checkerSize * s, this.colors.checkerA, this.colors.checkerB);
-          ctx.fillRect(0, 0, tw2, th2);
-          ctx.restore();
-          ctx.drawImage(d.compositor.canvas, tx, ty, tw2, th2);
+          backdrop(tx, ty, tw2, th2);
+          ctx.drawImage(pic, tx, ty, tw2, th2);
         }
       }
     }
@@ -466,14 +666,17 @@ export class CanvasView {
       for (let y = vy0; y <= vy1; y++) ctx.fillRect(Math.max(0, ox), Math.round(oy + y * z), Math.min(W, x1) - Math.max(0, ox), 1);
     }
 
-    // tile grid (pixel art)
+    // tile grid (pixel art): squares, or a diamond in every tile for isometric tiles
     if (settings.tileGrid && settings.tileW > 0 && settings.tileH > 0) {
       ctx.globalAlpha = 0.65;
       ctx.fillStyle = this.colors.accent;
       const tw = settings.tileW;
       const th = settings.tileH;
-      for (let x = Math.ceil(vx0 / tw) * tw; x <= vx1; x += tw) ctx.fillRect(Math.round(ox + x * z), Math.max(0, oy), s, Math.min(H, y1) - Math.max(0, oy));
-      for (let y = Math.ceil(vy0 / th) * th; y <= vy1; y += th) ctx.fillRect(Math.max(0, ox), Math.round(oy + y * z), Math.min(W, x1) - Math.max(0, ox), s);
+      if (settings.tileIso) this.drawIsoGrid(ctx, ox, oy, z, s, vx0, vy0, vx1, vy1);
+      else {
+        for (let x = Math.ceil(vx0 / tw) * tw; x <= vx1; x += tw) ctx.fillRect(Math.round(ox + x * z), Math.max(0, oy), s, Math.min(H, y1) - Math.max(0, oy));
+        for (let y = Math.ceil(vy0 / th) * th; y <= vy1; y += th) ctx.fillRect(Math.max(0, ox), Math.round(oy + y * z), Math.min(W, x1) - Math.max(0, ox), s);
+      }
       ctx.globalAlpha = 1;
     }
 
@@ -481,6 +684,27 @@ export class CanvasView {
     ctx.strokeStyle = this.colors.border;
     ctx.lineWidth = 1;
     ctx.strokeRect(ox - 0.5, oy - 0.5, x1 - ox + 1, y1 - oy + 1);
+  }
+
+  /**
+   * The isometric tile grid over the visible part (x0, y0)–(x1, y1) of the canvas: a diamond of
+   * tileW × tileH in every tile. ctx is in device pixels with the canvas at (ox, oy), z device pixels a pixel.
+   */
+  private drawIsoGrid(ctx: Ctx, ox: number, oy: number, z: number, s: number, x0: number, y0: number, x1: number, y1: number) {
+    const tw = settings.tileW;
+    const th = settings.tileH;
+    // lines closer than a few device pixels would only wash the picture over
+    if ((z * tw * th) / Math.hypot(tw, th) < 3) return;
+    ctx.save();
+    ctx.strokeStyle = this.colors.accent;
+    ctx.lineWidth = s;
+    ctx.beginPath();
+    for (const [ax, ay, bx, by] of isoGridLines(x0, y0, x1, y1, tw, th)) {
+      ctx.moveTo(ox + ax * z, oy + ay * z);
+      ctx.lineTo(ox + bx * z, oy + by * z);
+    }
+    ctx.stroke();
+    ctx.restore();
   }
 
   /** Rendered neighbour frames for the onion skin, cached until their pixels change. */
@@ -564,12 +788,19 @@ export class CanvasView {
     const ctx = this.octx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.over.width, this.over.height);
+    // the tool asks for the pointer label afresh on every redraw
+    this.labelText = null;
     const d = this.doc;
-    if (!d) return;
+    if (!d) {
+      this.placeLabel();
+      return;
+    }
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     const tool = this.app.tool;
     if (d.selection.active && settings.showSelectionEdges && !tool.hidesSelection) this.drawAnts(ctx, d);
     this.drawSymmetry(ctx, d);
+    // (names would read backwards on a flipped view, so they are left off there)
+    if (settings.showSlices) drawSlices(ctx, d, this, !this.checks.flip);
     try {
       tool.overlay(ctx, this);
     } catch (err) {
@@ -577,6 +808,7 @@ export class CanvasView {
     }
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     if (this.pointer.inside && tool.brushCursor && !this.pan && !this.spaceDown) this.drawBrushCursor(ctx);
+    this.placeLabel();
   }
 
   private drawAnts(ctx: Ctx, d: Doc) {
@@ -677,10 +909,18 @@ export class CanvasView {
     this.over.style.cursor = c;
   }
 
-  private toPointer(e: PointerEvent | MouseEvent): ToolPointer {
+  /**
+   * Viewport coordinates of a mouse event. A flipped view is mirrored on screen, so this maps the point
+   * back through the mirror: tools and overlays always work on the unflipped canvas.
+   */
+  private viewPoint(e: MouseEvent): { sx: number; sy: number } {
     const r = this.over.getBoundingClientRect();
     const sx = e.clientX - r.left;
-    const sy = e.clientY - r.top;
+    return { sx: this.checks.flip ? r.width - sx : sx, sy: e.clientY - r.top };
+  }
+
+  private toPointer(e: PointerEvent | MouseEvent): ToolPointer {
+    const { sx, sy } = this.viewPoint(e);
     const d = this.toDoc(sx, sy);
     const pe = e as PointerEvent;
     const pen = pe.pointerType === 'pen';
@@ -742,7 +982,8 @@ export class CanvasView {
     if (!this.doc) return;
     this.app.events.emit('cursor', { x: p.x, y: p.y });
     if (this.pan && e.pointerId === this.pan.id) {
-      this.doc.view.panX = this.pan.px + (e.clientX - this.pan.sx);
+      // on a flipped view the picture follows the hand on screen, so it pans the other way on the canvas
+      this.doc.view.panX = this.pan.px + (e.clientX - this.pan.sx) * (this.checks.flip ? -1 : 1);
       this.doc.view.panY = this.pan.py + (e.clientY - this.pan.sy);
       this.clampPan();
       this.changed();
@@ -798,9 +1039,7 @@ export class CanvasView {
   private onWheel(e: WheelEvent) {
     if (!this.doc) return;
     e.preventDefault();
-    const r = this.over.getBoundingClientRect();
-    const sx = e.clientX - r.left;
-    const sy = e.clientY - r.top;
+    const { sx, sy } = this.viewPoint(e);
     const zoomGesture = e.ctrlKey || e.altKey || (settings.wheelZooms && !e.shiftKey);
     if (zoomGesture) {
       // touchpad pinch sends small ctrl+wheel deltas: zoom smoothly; mouse wheels step
@@ -810,8 +1049,10 @@ export class CanvasView {
       return;
     }
     const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.h : 1;
-    if (e.shiftKey) this.panBy(-(e.deltaY || e.deltaX) * k, 0);
-    else this.panBy(-e.deltaX * k, -e.deltaY * k);
+    // sideways scrolling moves the picture the same way on screen when the view is flipped
+    const fx = this.checks.flip ? -1 : 1;
+    if (e.shiftKey) this.panBy(-(e.deltaY || e.deltaX) * k * fx, 0);
+    else this.panBy(-e.deltaX * k * fx, -e.deltaY * k);
   }
 
   /** Last known pointer, for tools that react to key presses. */

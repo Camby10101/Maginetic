@@ -4,6 +4,7 @@ import { createCanvas } from '../core/canvas';
 import { Doc, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc';
 import { uid } from '../core/events';
 import { applyCel, celOf, emptyCel, isRaster, RasterLayer, type BlendMode, type Cel } from '../core/layer';
+import { validSlices } from '../core/slices';
 import { ASE_BLEND_MODES, readAseprite, writeAseprite, type AseCel, type AseWriteCel, type AseWriteLayer } from './aseprite';
 
 const BLENDS = new Set<string>([
@@ -56,12 +57,14 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
       dir = 'pingpong';
       warnings.add('"Ping-pong reverse" tags were opened as ping-pong.');
     }
-    if (t.repeat > 0) warnings.add('Tag repeat counts were not kept (tags loop).');
     // Aseprite's default tag colour is black, which reads as no colour at all on the timeline
     const color = HEX6.test(t.color) && t.color.toLowerCase() !== '#000000' ? t.color.toLowerCase() : TAG_COLORS[k % TAG_COLORS.length];
-    return { id: uid('T'), name: (t.name || `Tag ${k + 1}`).slice(0, 64), from, to, color, dir };
+    const tag: Tag = { id: uid('T'), name: (t.name || `Tag ${k + 1}`).slice(0, 64), from, to, color, dir };
+    if (t.repeat > 0) tag.repeat = t.repeat;
+    return tag;
   });
   doc.initFrames(frames, 0, tags);
+  doc.slices = validSlices(ase.slices.map((sl) => ({ ...sl, keys: sl.keys.filter((k) => k.frame <= last) })));
 
   // cels by layer, then by frame
   const byLayer = new Map<number, Map<number, AseCel>>();
@@ -94,8 +97,10 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
     }
     if (al.type !== 0) return; // tilemaps: the reader has warned
     const r = new RasterLayer((al.name || `Layer ${doc.layers.length + 1}`).slice(0, 128), 1, 1);
-    r.visible = shown(i) && !al.reference;
-    if (al.reference) warnings.add('Reference layers were opened as hidden layers.');
+    r.visible = shown(i);
+    r.reference = al.reference;
+    // a background layer has no Editable flag of its own to read: Aseprite keeps it editable
+    r.locked = al.locked && !al.background;
     r.opacity = clamp((al.opacity / 255) * groupOpacity(i), 0, 1);
     const blend = ASE_BLEND_MODES[al.blend] ?? 'normal';
     if (blend === 'addition') r.blend = 'add';
@@ -212,7 +217,7 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
   doc.stash();
   const raster = doc.layers.filter(isRaster);
   if (raster.length < doc.layers.length) warnings.add('Adjustment layers were left out (Aseprite has none).');
-  const layers: AseWriteLayer[] = raster.map((l) => ({ name: l.name, visible: l.visible, opacity: Math.round(l.opacity * 255), blend: aseBlend(l.blend) }));
+  const layers: AseWriteLayer[] = raster.map((l) => ({ name: l.name, visible: l.visible, opacity: Math.round(l.opacity * 255), blend: aseBlend(l.blend), reference: l.reference, locked: l.locked }));
   const cels: AseWriteCel[] = [];
   raster.forEach((l, li) => {
     if (!l.animated || doc.frames.length === 1) {
@@ -239,7 +244,8 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
     frames: doc.frames.map((f) => ({ duration: f.duration })),
     layers,
     cels,
-    tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color })),
+    tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color, repeat: t.repeat ?? 0 })),
+    slices: doc.slices.map(({ name, color, keys }) => ({ name, color, keys })),
     palette: palette.slice(0, 256),
     grid: o.grid,
   });

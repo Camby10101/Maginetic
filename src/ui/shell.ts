@@ -214,7 +214,14 @@ class Welcome {
           'div',
           { class: 'welcome-actions' },
           h('h3', {}, 'Start'),
-          h('div', { class: 'welcome-row' }, btn('New…', 'new-file', () => void runCommand('file.new'), true), btn('Open…', 'open', () => void runCommand('file.open'))),
+          h(
+            'div',
+            { class: 'welcome-row' },
+            btn('New…', 'new-file', () => void runCommand('file.new'), true),
+            btn('Open…', 'open', () => void runCommand('file.open')),
+            // its own line: three buttons don't fit the card's width
+            Object.assign(btn('New Character…', 'character', () => void runCommand('file.newCharacter')), { className: 'btn wide' }),
+          ),
           h('h3', {}, 'Quick canvas'),
           h('div', { class: 'preset-grid' }, ...presets),
           h('h3', {}, 'Game art', more),

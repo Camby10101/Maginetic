@@ -2,6 +2,7 @@
 import { ASCII } from '../io/bmfont';
 import { debounce } from '../core/events';
 import { paletteById } from '../core/palette';
+import type { CharacterView } from './character';
 
 export type ThemeId = 'studio' | 'retro' | 'mono' | 'neon';
 export type Symmetry = 'off' | 'vertical' | 'horizontal' | 'both';
@@ -23,10 +24,14 @@ export interface Settings {
   tileGrid: boolean;
   tileW: number;
   tileH: number;
+  /** Draw the tile grid as 2:1 isometric diamonds instead of squares. */
+  tileIso: boolean;
   wheelZooms: boolean;
   historyLimit: number;
   autosaveMinutes: number;
   showSelectionEdges: boolean;
+  /** Draw slices (hitboxes, pivots, 9-slice panels) over the canvas. */
+  showSlices: boolean;
   symmetry: Symmetry;
   recent: RecentFile[];
   swatches: string[];
@@ -48,10 +53,10 @@ export interface Settings {
   onion: { on: boolean; before: number; after: number; opacity: number; tint: boolean };
   /** Playback stays inside the tag the current frame is in. */
   playTag: boolean;
-  /** Last used sprite sheet export options. */
-  sheet: { layout: 'horizontal' | 'vertical' | 'grid' | 'tags'; columns: number; spacing: number; border: number; scale: number; data: 'none' | 'hash' | 'array' | 'godot'; normals: boolean };
-  /** Last used animated GIF options. */
-  gif: { scale: number; loop: boolean };
+  /** Last used sprite sheet export options. Packed sheets can trim frames to their content, store repeated frames once and extrude edges. */
+  sheet: { layout: 'horizontal' | 'vertical' | 'grid' | 'tags' | 'packed'; columns: number; spacing: number; border: number; scale: number; data: 'none' | 'hash' | 'array' | 'godot'; normals: boolean; trim: boolean; merge: boolean; extrude: number };
+  /** Last used animation export options: scale, looping and GIF or animated PNG. */
+  gif: { scale: number; loop: boolean; format: 'gif' | 'apng' };
   /** Strokes wrap around the canvas edges while Tile Preview is on. */
   wrapPaint: boolean;
   /** The Preview panel: zoom (0 = fit) and whether it plays. */
@@ -62,6 +67,8 @@ export interface Settings {
   tiled: { flips: boolean; layers: 'merged' | 'each' };
   /** Last used Export Bitmap Font options. */
   font: { cellW: number; cellH: number; chars: string; mono: boolean; spacing: number; spaceWidth: number; format: 'text' | 'xml'; sample: string };
+  /** Last used New Character options: view, sprite size, extra layers and guides. */
+  character: { view: CharacterView; w: number; h: number; weapon: boolean; shadow: boolean; guides: boolean };
 }
 
 const KEY = 'maginetic.settings';
@@ -76,10 +83,12 @@ export const DEFAULT_SETTINGS: Settings = {
   tileGrid: false,
   tileW: 16,
   tileH: 16,
+  tileIso: false,
   wheelZooms: false,
   historyLimit: 60,
   autosaveMinutes: 2,
   showSelectionEdges: true,
+  showSlices: true,
   symmetry: 'off',
   recent: [],
   swatches: [],
@@ -99,13 +108,14 @@ export const DEFAULT_SETTINGS: Settings = {
   colorMode: 'hsv',
   onion: { on: false, before: 1, after: 1, opacity: 0.4, tint: true },
   playTag: true,
-  sheet: { layout: 'horizontal', columns: 0, spacing: 0, border: 0, scale: 1, data: 'hash', normals: false },
-  gif: { scale: 1, loop: true },
+  sheet: { layout: 'horizontal', columns: 0, spacing: 0, border: 0, scale: 1, data: 'hash', normals: false, trim: true, merge: true, extrude: 0 },
+  gif: { scale: 1, loop: true, format: 'gif' },
   wrapPaint: true,
   preview: { zoom: 0, playing: true },
   seq: { scale: 1, names: 'tag', start: 0 },
   tiled: { flips: true, layers: 'merged' },
   font: { cellW: 8, cellH: 8, chars: ASCII, mono: false, spacing: 1, spaceWidth: 4, format: 'text', sample: 'The quick brown fox jumps over the lazy dog!' },
+  character: { view: 'side', w: 32, h: 32, weapon: false, shadow: true, guides: true },
 };
 
 function load(): Settings {
@@ -116,7 +126,7 @@ function load(): Settings {
     const base = structuredClone(DEFAULT_SETTINGS);
     const out = { ...base, ...s };
     // nested option groups keep defaults for keys added in later versions
-    for (const k of ['onion', 'sheet', 'gif', 'lastNew', 'preview', 'seq', 'tiled', 'font'] as const) {
+    for (const k of ['onion', 'sheet', 'gif', 'lastNew', 'preview', 'seq', 'tiled', 'font', 'character'] as const) {
       const v = s[k];
       if (v && typeof v === 'object') (out as Record<string, unknown>)[k] = { ...base[k], ...v };
     }

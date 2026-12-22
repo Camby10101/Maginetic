@@ -408,19 +408,49 @@ export function checkbox(label: string, value: boolean, onChange: (v: boolean) =
 }
 
 /** A row of toggle buttons where one is selected. */
+/**
+ * A row of choices, one picked: a group of radio buttons. Tab reaches the picked choice and the arrow keys, Home and
+ * End pick another. Outside dialogs a click hands the keyboard straight back to the app's shortcuts.
+ */
 export function segmented<T>(choices: { value: T; label?: string; icon?: string; tip?: string; key?: string }[], value: T, onChange: (v: T) => void) {
   let v = value;
-  const btns = choices.map((c) => {
-    const b = h('button', { class: `btn small${c.icon && !c.label ? ' icon' : ''}`, type: 'button', tabIndex: -1, dataset: c.tip ? { tip: c.tip, ...(c.key ? { tipKey: c.key } : {}) } : {} }, c.icon ? icon(c.icon) : null, c.label ?? null);
-    b.addEventListener('click', () => {
-      v = c.value;
-      render();
-      onChange(v);
+  const pick = (i: number) => {
+    v = choices[i].value;
+    render();
+    onChange(v);
+  };
+  const btns = choices.map((c, i) => {
+    const b = h('button', { class: `btn small${c.icon && !c.label ? ' icon' : ''}`, type: 'button', role: 'radio', tabIndex: -1, dataset: c.tip ? { tip: c.tip, ...(c.key ? { tipKey: c.key } : {}) } : {} }, c.icon ? icon(c.icon) : null, c.label ?? null);
+    if (c.icon && !c.label && c.tip) b.setAttribute('aria-label', c.tip);
+    b.addEventListener('click', (e) => {
+      pick(i);
+      // arrows nudge and letters pick tools again, rather than moving between these choices
+      if (e.detail > 0 && !el.closest('.dialog')) b.blur();
     });
     return b;
   });
-  const el = h('div', { class: 'opt-group' }, btns);
-  const render = () => choices.forEach((c, i) => btns[i].classList.toggle('on', c.value === v));
+  const el = h('div', { class: 'opt-group', role: 'radiogroup' }, btns);
+  el.addEventListener('keydown', (e) => {
+    const i = btns.indexOf(e.target as HTMLButtonElement);
+    if (i < 0 || e.ctrlKey || e.altKey || e.metaKey) return;
+    const n = btns.length;
+    const k = e.key;
+    const j = k === 'ArrowRight' || k === 'ArrowDown' ? (i + 1) % n : k === 'ArrowLeft' || k === 'ArrowUp' ? (i - 1 + n) % n : k === 'Home' ? 0 : k === 'End' ? n - 1 : -1;
+    if (j < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    btns[j].focus();
+    if (choices[j].value !== v) pick(j);
+  });
+  const render = () => {
+    const at = choices.findIndex((c) => c.value === v);
+    choices.forEach((_, i) => {
+      btns[i].classList.toggle('on', i === at);
+      btns[i].setAttribute('aria-checked', String(i === at));
+      // one Tab stop for the whole group: the picked choice, or the first when none is
+      btns[i].tabIndex = i === Math.max(0, at) ? 0 : -1;
+    });
+  };
   render();
   return {
     el,

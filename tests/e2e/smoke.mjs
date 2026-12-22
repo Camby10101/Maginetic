@@ -7,8 +7,11 @@
 //   4. Game art: a template, the preview panel, the dither ink, pixel-art filters and Scale2x, palette
 //      tools (ramp, Lospec, swap), Godot / Tiled / bitmap font / PNG frame exports, an Aseprite round
 //      trip and wrap-around painting on a seamless tile.
+//   5. Sprite tools: the character creator, reference layers, a hitbox slice made from the command palette,
+//      Mirror Tag, a packed sheet with its JSON, a .mgn round trip, animated PNG and GIF round trips, the view
+//      checks, Restore Pixel Size and Align Frames.
 // Needs a build first: `npm run build && npm run test:e2e`.
-// `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation` or `... gameart` runs one scenario.
+// `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart` or `... sprites` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,6 +35,8 @@ const check = (ok, what) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
   if (!ok) failures++;
 };
+/** A check that can't be made on this machine right now, said so rather than failed. */
+const skip = (what, why) => console.log(`skip ${what} (${why})`);
 
 async function launch(profile) {
   const app = await electron.launch({ executablePath: electronPath, args: [root], cwd: root, env: { ...process.env, MAGINETIC_USER_DATA: profile } });
@@ -157,9 +162,11 @@ async function coreFlow() {
     if (clipboardRestored) return;
     clipboardRestored = true;
     await app.evaluate(async ({ clipboard, ClipboardItem }, items) => {
-      if (!items.length) return clipboard.clear();
+      // what was there may hold nothing readable (a format Electron has no type for): that part can't come back
+      const readable = items.filter((entry) => Object.keys(entry).length);
+      if (!readable.length) return clipboard.clear();
       const toBlob = ([t, b64]) => [t, new Blob([Buffer.from(b64, 'base64')], { type: t })];
-      await clipboard.write(items.map((entry) => new ClipboardItem(Object.fromEntries(Object.entries(entry).map(toBlob)))));
+      await clipboard.write(readable.map((entry) => new ClipboardItem(Object.fromEntries(Object.entries(entry).map(toBlob)))));
     }, savedClipboard);
   };
 
@@ -190,11 +197,22 @@ async function coreFlow() {
     await page.keyboard.press('Escape');
     await page.waitForSelector('.dialog', { state: 'detached' });
 
+    // Windows refuses every program the clipboard while the screen is locked: then only the internal one is tested
+    const clipboardOpen = await app.evaluate(({ clipboard }) => {
+      try {
+        clipboard.writeText('maginetic e2e');
+        return clipboard.readText() === 'maginetic e2e';
+      } catch {
+        return false;
+      }
+    });
     await page.keyboard.press('Control+a');
     await page.keyboard.press('Control+c');
     await page.waitForTimeout(400);
-    const types = await app.evaluate(async ({ clipboard }) => (await clipboard.read()).flatMap((i) => i.types));
-    check(types.some((t) => t.startsWith('image/')), `copy puts an image on the system clipboard (${types.join(', ')})`);
+    if (clipboardOpen) {
+      const types = await app.evaluate(async ({ clipboard }) => (await clipboard.read()).flatMap((i) => i.types));
+      check(types.some((t) => t.startsWith('image/')), `copy puts an image on the system clipboard (${types.join(', ')})`);
+    } else skip('copy puts an image on the system clipboard', 'the system clipboard cannot be opened now, as when the screen is locked');
     const layers = (await pixelState(page)).layers;
     await page.keyboard.press('Control+v');
     await page.waitForTimeout(400);
@@ -795,10 +813,300 @@ async function gameArt() {
   }
 }
 
+// ---------- 5. sprite tools ----------
+
+/** The opaque pixels ("x,y", sorted) of a layer (by name, or the active one) on frame i; the playhead goes back after. */
+const framePixels = (page, name, i) =>
+  page.evaluate(([name, i]) => {
+    const d = window.__maginetic.doc;
+    const at = d.frameIndex;
+    d.gotoFrame(i);
+    const l = name ? d.layers.find((x) => x.name === name) : d.activeRaster;
+    const { width: w, height: h } = l.canvas;
+    const px = l.ctx.getImageData(0, 0, w, h).data;
+    const out = [];
+    for (let k = 0; k < w * h; k++) if (px[k * 4 + 3]) out.push(`${l.x + (k % w)},${l.y + Math.floor(k / w)}`);
+    d.gotoFrame(at);
+    return out.sort();
+  }, [name, i]);
+
+async function spriteTools() {
+  console.log('\nsprite tools');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  const menu = async (top, name) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    await page.getByRole('menuitem', { name }).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  /** Runs a command by typing into the command palette. */
+  const palette = async (text) => {
+    await page.keyboard.press('Control+Shift+p');
+    await page.locator('.cmdp-input').fill(text);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.cmdp-layer', { state: 'detached' });
+  };
+  const doc = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      if (!d) return null;
+      const box = (k) => `${k.frame}:${k.x},${k.y},${k.w},${k.h}${k.pivot ? ` p${k.pivot.x},${k.pivot.y}` : ''}${k.center ? ` c${k.center.x},${k.center.y},${k.center.w},${k.center.h}` : ''}`;
+      return {
+        name: d.name,
+        w: d.width,
+        h: d.height,
+        frames: d.frames.length,
+        index: d.frameIndex,
+        durations: d.frames.map((f) => f.duration),
+        tags: d.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, repeat: t.repeat ?? 0 })),
+        layers: d.layers.map((l) => `${l.name}${l.reference ? ' (reference)' : ''}`),
+        active: d.active?.name,
+        slices: d.slices.map((s) => ({ name: s.name, keys: s.keys.map((k) => ({ frame: k.frame, x: k.x, y: k.y, w: k.w, h: k.h })), text: `${s.name} ${s.keys.map(box).join(' ')}` })),
+      };
+    });
+  const goto = (i) => page.evaluate((i) => window.__maginetic.doc.gotoFrame(i), i);
+  /** The key of a slice that applies on frame f (the last one at or before it). */
+  const keyAt = (s, f) => s?.keys.filter((k) => k.frame <= f).pop();
+  let attack = null;
+  let swing = [];
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+
+    await part('the character creator', async () => {
+      await page.locator('.welcome .btn', { hasText: 'New Character' }).click();
+      await page.waitForSelector('.chr-dialog');
+      await page.locator('.chr-dialog input.input[type="text"]').first().fill('Knight');
+      await dialogButton('Next').click();
+      await page.locator('.chr-dialog button', { hasText: /^Platformer$/ }).click();
+      await dialogButton('Create Character').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const d = await until(page, async () => {
+        const x = await doc();
+        return x?.name === 'Knight' && x;
+      });
+      const moves = ['idle', 'run', 'jump', 'fall', 'land', 'attack', 'hurt', 'death'];
+      check(d && d.w === 32 && d.h === 32 && d.frames === 30, `New Character makes a 32 x 32 sprite with a frame for every pose (${d?.w} x ${d?.h}, ${d?.frames} frames)`);
+      check(d && same(d.tags.map((t) => t.name), moves), `with a tag for each move of the Platformer set (${d?.tags.map((t) => t.name).join(', ')})`);
+      const rep = Object.fromEntries((d?.tags ?? []).map((t) => [t.name, t.repeat]));
+      check(rep.run === 0 && rep.attack === 1 && rep.death === 1, `run loops, and attack and death play once (repeat ${rep.run}, ${rep.attack}, ${rep.death})`);
+      check(d && same([...d.layers].sort(), ['Body', 'Guides (reference)', 'Shadow']) && d.active === 'Body', `with a reference Guides layer, a Shadow and the Body, ready to draw on (${d?.layers.join(', ')}; on ${d?.active})`);
+      attack = d.tags.find((t) => t.name === 'attack');
+    });
+
+    await part('the reference layer', async () => {
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        d.setActive(d.layers.find((l) => l.name === 'Body').id);
+      });
+      await strokeDoc(page, 15.5, 12.5, 15.5, 27.5);
+      await strokeDoc(page, 11.5, 17.5, 19.5, 17.5);
+      const r = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const opaque = (c) => {
+          const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          let n = 0;
+          for (let i = 3; i < px.length; i += 4) if (px[i]) n++;
+          return n;
+        };
+        const g = d.layers.find((l) => l.name === 'Guides');
+        const guides = opaque(g.canvas);
+        const shown = opaque(d.renderFrame(0));
+        g.visible = false;
+        const hidden = opaque(d.renderFrame(0));
+        g.visible = true;
+        return { guides, shown, hidden };
+      });
+      check(r.guides > 0 && r.shown > 0 && r.shown === r.hidden, `frames render for export without the reference layer (${r.guides} guide px; ${r.shown} px with it shown, ${r.hidden} hidden)`);
+    });
+
+    await part('a hitbox from the command palette', async () => {
+      await goto(attack.from + 2);
+      await strokeDoc(page, 17.5, 13.5, 27.5, 13.5);
+      swing = await framePixels(page, 'Body', attack.from + 2);
+      await palette('new slice');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const d = await doc();
+      const s = d.slices[0];
+      const shown = (s?.keys ?? []).filter((k) => k.w > 0 && k.h > 0);
+      check(d.slices.length === 1 && s.name.startsWith('hitbox') && shown.length === 1 && shown[0].frame === attack.from + 2, `New Slice makes a hitbox on just the strike frame (${s?.text})`);
+      // fitted to the frame's own drawing: the ground shadow is the same on every frame, so it stays out
+      const xs = swing.map((p) => +p.split(',')[0]);
+      const ys = swing.map((p) => +p.split(',')[1]);
+      const b = shown[0];
+      const fits = swing.length > 0 && b && b.x === Math.min(...xs) && b.x + b.w === Math.max(...xs) + 1 && b.y === Math.min(...ys) && b.y + b.h === Math.max(...ys) + 1;
+      check(fits, `fitted to what is drawn there, without the shared shadow (${b ? `${b.x},${b.y} ${b.w} x ${b.h}` : 'none'})`);
+    });
+
+    await part('Mirror Tag', async () => {
+      const before = await doc();
+      await goto(attack.from);
+      await menu('Animation', 'Mirror Tag…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Mirror').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const d = await doc();
+      const copy = d.tags.find((t) => t.name !== 'attack' && t.name.startsWith('attack'));
+      check(d.frames === 35 && copy && copy.from === 30 && copy.to === 34 && copy.repeat === 1 && d.index === 30, `Mirror Tag adds a mirrored attack after the last frame (${copy?.name}: frames ${copy ? `${copy.from + 1}-${copy.to + 1}` : '-'} of ${d.frames})`);
+      const mirrored = await framePixels(page, 'Body', 32);
+      const flipped = swing.map((p) => p.split(',').map(Number)).map(([x, y]) => `${31 - x},${y}`).sort();
+      check(mirrored.length > 0 && same(mirrored, flipped), `with each pose flipped left to right (${mirrored.length} px)`);
+      const a = keyAt(d.slices[0], attack.from + 2);
+      const m = keyAt(d.slices[0], 32);
+      check(a && m && m.w === a.w && m.x === 32 - (a.x + a.w) && m.y === a.y, `and the hitbox flipped with it (x ${a?.x} → ${m?.x})`);
+      await page.keyboard.press('Control+z');
+      const undone = await doc();
+      check(undone.frames === 30 && same(undone.tags, before.tags) && same(undone.slices, before.slices), 'Ctrl+Z takes it all back in one step');
+      await page.keyboard.press('Control+Shift+z');
+      check((await doc()).frames === 35, 'and Ctrl+Shift+Z brings it back');
+    });
+
+    await part('a packed sprite sheet', async () => {
+      const sheet = path.join(profile, 'knight.png');
+      await answerSave(app, sheet);
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog .opt-group button', { hasText: /^Packed$/ }).click();
+      await dialogButton('Export…').click();
+      const png = await waitForFile(page, sheet);
+      const json = JSON.parse((await waitForFile(page, path.join(profile, 'knight.json')))?.toString() ?? 'null');
+      const frames = json ? Object.values(json.frames) : [];
+      const spots = new Set(frames.map((f) => `${f.frame.x},${f.frame.y}`));
+      check(png?.subarray(1, 4).toString() === 'PNG' && frames.length === 35 && spots.size < 35, `a Packed sheet stores repeated frames once (${frames.length} frames in ${spots.size} places)`);
+      const f0 = frames[0];
+      check(f0?.trimmed && f0.sourceSize.w === 32 && f0.spriteSourceSize.w < 32 && f0.spriteSourceSize.h < 32, `trimmed to what is drawn, leaving the reference layer out (${f0 ? `${f0.spriteSourceSize.w} x ${f0.spriteSourceSize.h} of 32 x 32` : 'missing'})`);
+      const tags = Object.fromEntries((json?.meta.frameTags ?? []).map((t) => [t.name, t.repeat]));
+      check(tags.attack === '1' && tags.run === undefined, `the JSON says attack plays once (repeat ${tags.attack})`);
+      const hit = json?.meta.slices?.find((s) => s.name.startsWith('hitbox'));
+      check(hit && hit.keys.some((k) => k.frame === attack.from + 2 && k.bounds.w > 0) && hit.keys.some((k) => k.frame === 32 && k.bounds.w > 0), `and lists the hitbox on its frames (${hit ? hit.keys.map((k) => `${k.frame + 1}${k.bounds.w ? '' : ' hidden'}`).join(', ') : 'missing'})`);
+    });
+
+    await part('a .mgn round trip', async () => {
+      const before = await doc();
+      const file = path.join(profile, 'knight.mgn');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+Shift+s');
+      await waitForFile(page, file);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      const back = await until(page, async () => {
+        const x = await doc();
+        return x?.frames === 35 && x;
+      });
+      const text = (d) => d?.slices.map((s) => s.text);
+      check(back && same(text(back), text(before)) && same(back.tags, before.tags) && same(back.layers, before.layers), `the .mgn keeps the slice, the tag repeats and the reference layer (${back?.slices.length} slice, ${back?.tags.length} tags)`);
+    });
+
+    await part('animated PNG and GIF round trips', async () => {
+      const total = (await doc()).durations.reduce((a, b) => a + b, 0);
+      const made = [];
+      for (const [format, file] of [['Animated PNG', 'knight-anim.png'], ['GIF', 'knight-anim.gif']]) {
+        const out = path.join(profile, file);
+        await answerSave(app, out);
+        await page.keyboard.press('Control+Alt+g');
+        await page.waitForSelector('.dialog');
+        await page.locator('.dialog .opt-group button', { hasText: new RegExp(`^${format}$`) }).click();
+        await dialogButton('Export…').click();
+        const bytes = await waitForFile(page, out);
+        await page.waitForSelector('.dialog', { state: 'detached' });
+        made.push([format, file, bytes]);
+      }
+      const [, , apng] = made[0];
+      const actl = apng ? apng.indexOf('acTL') : -1;
+      check(apng?.subarray(1, 4).toString() === 'PNG' && actl > 0 && apng.readUInt32BE(actl + 4) > 1, `Export Animation writes an animated PNG (${actl > 0 ? `${apng.readUInt32BE(actl + 4)} frames` : 'no animation'})`);
+      check(made[1][2]?.subarray(0, 6).toString() === 'GIF89a', 'and an animated GIF');
+      for (const [format, file] of made) {
+        await answerOpen(app, path.join(profile, file));
+        await page.keyboard.press('Control+o');
+        const back = await until(page, async () => {
+          const x = await doc();
+          return x?.name === file && x;
+        });
+        const sum = back ? back.durations.reduce((a, b) => a + b, 0) : 0;
+        check(back && back.frames > 1 && Math.abs(sum - total) <= back.frames * 10, `the ${format} opens again as frames with their timing (${back?.frames} frames, ${sum} of ${total} ms)`);
+      }
+    });
+
+    await part('the view checks', async () => {
+      const checks = () => page.evaluate(() => ({ ...window.__maginetic.view.checks }));
+      await palette('flip view');
+      const on = await until(page, async () => (await checks()).flip, 3000);
+      await page.keyboard.press('Control+Shift+h');
+      const off = await until(page, async () => !(await checks()).flip, 3000);
+      check(on && off, `the Command Palette runs Flip View, and Ctrl+Shift+H turns it off (${on ? 'on' : 'not on'}, then ${off ? 'off' : 'still on'})`);
+      for (const [keys, name] of [['Control+Shift+y', 'value'], ['Control+Alt+y', 'silhouette']]) {
+        await page.keyboard.press(keys);
+        const a = (await checks())[name];
+        await page.keyboard.press(keys);
+        const b = (await checks())[name];
+        check(a && !b, `${keys.replace('Control', 'Ctrl').replace(/\+(\w)$/, (_, k) => `+${k.toUpperCase()}`)} turns the ${name} check on and off`);
+      }
+    });
+
+    await part('Restore Pixel Size', async () => {
+      const before = await frameState(page);
+      await palette('scale 400%');
+      const big = await until(page, async () => {
+        const x = await doc();
+        return x?.w === 128 && x;
+      });
+      check(big && big.h === 128, `Scale 400% (Hard Pixels) makes it ${big?.w} x ${big?.h}`);
+      await menu('Image', 'Restore Pixel Size…');
+      await page.waitForSelector('.rps-dialog');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const small = await until(page, async () => {
+        const x = await doc();
+        return x?.w === 32 && x;
+      });
+      const after = await frameState(page);
+      check(small && small.h === 32 && same(after.pixels, before.pixels), `Restore Pixel Size finds the 4 px grid and shrinks every frame back (${small?.w} x ${small?.h})`);
+    });
+
+    await part('Align Frames', async () => {
+      await page.keyboard.press('Home');
+      await page.keyboard.press('Alt+n');
+      await until(page, async () => (await doc())?.index === 1);
+      const first = await framePixels(page, null, 0);
+      await page.keyboard.press('v');
+      await strokeDoc(page, 15.5, 20.5, 18.5, 20.5);
+      const moved = await framePixels(page, null, 1);
+      check(moved.length === first.length && !same(moved, first), `the Move tool moves the copy of the first frame over (${moved.length} px)`);
+      await menu('Animation', 'Align Frames…');
+      await page.waitForSelector('.alf-dialog');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const aligned = await until(page, async () => {
+        const p = await framePixels(page, null, 1);
+        return same(p, first) && p;
+      });
+      check(aligned, 'Align Frames lines it up with the first frame again');
+    });
+  } catch (err) {
+    check(false, `sprite tools stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
 if (!only || only === 'gameart') await gameArt();
+if (!only || only === 'sprites') await spriteTools();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

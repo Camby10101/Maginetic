@@ -117,6 +117,11 @@ export abstract class LayerBase {
   opacity = 1;
   blend: BlendMode = 'normal';
   mask: LayerMask | null = null;
+  /**
+   * A reference layer (a sketch, a traced picture, guides) shows while you draw but is left out of exports,
+   * other frames' renders and the animation preview.
+   */
+  reference = false;
   /** Bumped whenever pixels change, so thumbnails know to refresh. */
   version = 0;
   abstract readonly kind: LayerKind;
@@ -234,10 +239,11 @@ export interface LayerProps {
   opacity: number;
   blend: BlendMode;
   alphaLocked?: boolean;
+  reference?: boolean;
 }
 
 export function getProps(l: Layer): LayerProps {
-  const p: LayerProps = { name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend };
+  const p: LayerProps = { name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend, reference: l.reference };
   if (isRaster(l)) p.alphaLocked = l.alphaLocked;
   return p;
 }
@@ -249,6 +255,7 @@ export function setProps(l: Layer, p: Partial<LayerProps>) {
   if (p.opacity !== undefined) l.opacity = p.opacity;
   if (p.blend !== undefined) l.blend = p.blend;
   if (p.alphaLocked !== undefined && isRaster(l)) l.alphaLocked = p.alphaLocked;
+  if (p.reference !== undefined) l.reference = p.reference;
 }
 
 export function duplicateLayer(l: Layer): Layer {

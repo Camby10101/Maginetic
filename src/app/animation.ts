@@ -1,15 +1,18 @@
 // Animation playback and frame navigation, shared by the timeline, the menus and the shortcuts.
 import type { Doc } from '../core/doc';
 import { Emitter } from '../core/events';
-import { nextFrame } from '../core/playback';
+import { endsPass, lastPlayedFrame, nextFrame } from '../core/playback';
 import { app } from './app';
 import { settings } from './settings';
 
-/** Frames played: the current frame's tag (when looping a tag), otherwise all of them. */
-export function playRange(d: Doc): { from: number; to: number; dir: 'forward' | 'reverse' | 'pingpong' } {
+/**
+ * Frames played: the current frame's tag (when looping a tag), otherwise all of them. `repeat` is how many
+ * times the tag plays before playback stops (0 loops).
+ */
+export function playRange(d: Doc): { from: number; to: number; dir: 'forward' | 'reverse' | 'pingpong'; repeat: number } {
   const t = settings.playTag ? d.tagAt() : null;
-  if (t) return { from: t.from, to: t.to, dir: t.dir };
-  return { from: 0, to: d.frames.length - 1, dir: 'forward' };
+  if (t) return { from: t.from, to: t.to, dir: t.dir, repeat: t.repeat ?? 0 };
+  return { from: 0, to: d.frames.length - 1, dir: 'forward', repeat: 0 };
 }
 
 class Player {
@@ -20,6 +23,8 @@ class Player {
   private dir = 1;
   /** When the next frame is due (performance.now). */
   private due = 0;
+  /** Passes through a tag that plays a set number of times. */
+  private passes = 0;
 
   private hooked = false;
 
@@ -43,9 +48,12 @@ class Player {
     app.finishTool();
     if (d.live) return;
     const r = playRange(d);
-    if (d.frameIndex < r.from || d.frameIndex > r.to) d.gotoFrame(r.from);
+    const start = r.dir === 'reverse' ? r.to : r.from;
+    // a tag that plays a set number of times starts over from the top when it already stands where it stops
+    if (d.frameIndex < r.from || d.frameIndex > r.to || (r.repeat && d.frameIndex === lastPlayedFrame(r, r.repeat))) d.gotoFrame(start);
     this.doc = d;
     this.playing = true;
+    this.passes = 0;
     this.dir = r.dir === 'reverse' ? -1 : 1;
     this.due = performance.now() + d.frame.duration;
     this.schedule();
@@ -73,6 +81,8 @@ class Player {
     if (!this.playing || !d || d !== app.doc) return this.stop();
     const r = playRange(d);
     const n = nextFrame(d.frameIndex, this.dir, r);
+    // a tag set to play a number of times stops on its last frame once it has
+    if (r.repeat && endsPass(d.frameIndex, this.dir, r) && ++this.passes >= r.repeat) return this.stop();
     this.dir = n.dir;
     // refused while a stroke is being painted: try again next tick
     d.gotoFrame(n.i);

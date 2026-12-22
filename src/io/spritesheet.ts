@@ -1,9 +1,13 @@
-// Sprite sheets: laying frames out on a sheet, the frame data file that game engines read
-// (the widely supported Aseprite JSON format, or a Godot SpriteFrames resource), and slicing a sheet back into frames.
-import { playOrder } from '../core/playback';
-import type { GodotAnim } from './gamedata';
+// Sprite sheets: laying frames out on a sheet (in rows, a grid, a row per tag, or packed tight with trimming
+// and merging), the frame data file that game engines read (the widely supported Aseprite JSON format, or a
+// Godot SpriteFrames resource), and slicing a sheet back into frames.
+import type { Img } from '../core/pixelscale';
+import { playOrder, repeatOrder } from '../core/playback';
+import { remapSlices, scaleSlices, slicesJSON, type Slice } from '../core/slices';
+import type { GodotAnim, GodotRegion } from './gamedata';
+import { extrudeEdges, packFrames, packItems, type Box, type Pixels } from './sheetpack';
 
-export type SheetLayout = 'horizontal' | 'vertical' | 'grid' | 'tags';
+export type SheetLayout = 'horizontal' | 'vertical' | 'grid' | 'tags' | 'packed';
 
 export interface SheetTag {
   name: string;
@@ -12,6 +16,8 @@ export interface SheetTag {
   to: number;
   direction: 'forward' | 'reverse' | 'pingpong';
   color?: string;
+  /** Plays this many times, as in Aseprite; 0 or missing loops forever. */
+  repeat?: number;
 }
 
 export interface SheetOptions {
@@ -29,10 +35,15 @@ export interface SheetOptions {
 export interface PlacedFrame {
   /** Index of the source frame. */
   index: number;
+  /** Its place on the sheet (scaled). */
   x: number;
   y: number;
   w: number;
   h: number;
+  /** Packed sheets: the part of the frame on the sheet, in frame pixels before scaling. Missing: the whole frame. */
+  src?: Box;
+  /** Packed sheets: the frame shares its place with this earlier frame (by index), which holds the same pixels. */
+  sameAs?: number;
 }
 
 export interface SheetPlan {
@@ -44,11 +55,24 @@ export interface SheetPlan {
    * when none of its frames are on the sheet). A frame in two tags is on the sheet twice.
    */
   tagSlots?: ({ from: number; to: number } | null)[];
+  /** Packed sheets: edge pixels repeated outward around each piece. */
+  extrude?: number;
+}
+
+/** Options of the "packed" layout, on top of spacing, border and scale. */
+export interface PackSheetOptions {
+  /** Crop each frame to its drawn pixels. */
+  trim: boolean;
+  /** Store identical frames once. */
+  merge: boolean;
+  /** Repeat each piece's edge pixels this far outward (sheet pixels). */
+  extrude: number;
 }
 
 /**
  * Places `indices` frames of fw x fh on a sheet. With the "tags" layout every tag gets its own
- * row, and frames outside all tags share a last row.
+ * row, and frames outside all tags share a last row. The "packed" layout needs the frames' pixels:
+ * see packSheet.
  */
 export function layoutSheet(indices: number[], fw: number, fh: number, o: SheetOptions, tags: SheetTag[] = []): SheetPlan {
   const scale = Math.max(1, Math.round(o.scale));
@@ -61,8 +85,9 @@ export function layoutSheet(indices: number[], fw: number, fh: number, o: SheetO
   let tagRows: (number | null)[] | null = null;
   if (o.layout === 'horizontal') rows = [indices];
   else if (o.layout === 'vertical') rows = indices.map((i) => [i]);
-  else if (o.layout === 'grid') {
-    const cols = o.columns > 0 ? Math.round(o.columns) : Math.max(1, Math.ceil(Math.sqrt(indices.length)));
+  else if (o.layout !== 'tags') {
+    // a grid ("packed" has no pixels to pack here, so it gets a near-square grid of whole frames)
+    const cols = o.layout === 'grid' && o.columns > 0 ? Math.round(o.columns) : Math.max(1, Math.ceil(Math.sqrt(indices.length)));
     rows = [];
     for (let i = 0; i < indices.length; i += cols) rows.push(indices.slice(i, i + cols));
   } else {
@@ -108,6 +133,57 @@ export function layoutSheet(indices: number[], fw: number, fh: number, o: SheetO
   return plan;
 }
 
+/**
+ * The "packed" layout: frames `indices` (fw × fh, pixels from `pixels`) trimmed to what is drawn on them
+ * (with `trim`), identical frames stored once (with `merge`) and the pieces packed into the smallest sheet.
+ * Spacing goes between pieces, the border around them all and extrusion around each piece. Frames keep the
+ * order of `indices`; each has `src`, the part of the frame on the sheet, and a merged frame has `sameAs`.
+ */
+export function packSheet(indices: number[], pixels: (i: number) => Pixels, o: SheetOptions & PackSheetOptions): SheetPlan {
+  const items = packItems(indices, pixels, o);
+  const extrude = Math.max(0, Math.round(o.extrude));
+  const r = packFrames(items, { merge: o.merge, skipEmpty: false, padding: o.spacing, border: o.border, extrude, scale: o.scale });
+  const frames = r.frames.map((f): PlacedFrame => {
+    const p: PlacedFrame = { index: f.index, x: f.x, y: f.y, w: f.w, h: f.h, src: { ...f.src } };
+    if (f.sameAs !== undefined) p.sameAs = f.sameAs;
+    return p;
+  });
+  return { width: r.width, height: r.height, frames, ...(extrude ? { extrude } : {}) };
+}
+
+/**
+ * Draws a sheet from the frames' pixels: each frame's part (`src`, or the whole frame) scaled up by whole
+ * pixels into its place, then with `plan.extrude` each piece's edge pixels repeated outward. A frame that
+ * shares its place with another is drawn once. Works for every layout; the packed one needs it for extrusion.
+ */
+export function drawSheet(plan: SheetPlan, pixels: (i: number) => Pixels, scale: number): Img {
+  const W = plan.width;
+  const H = plan.height;
+  const out = new Uint8ClampedArray(W * H * 4);
+  const k = Math.max(1, Math.round(scale));
+  const drawn = plan.frames.filter((f) => f.sameAs === undefined && f.w > 0 && f.h > 0);
+  for (const f of drawn) {
+    const px = pixels(f.index);
+    const s = f.src ?? { x: 0, y: 0, w: px.width, h: px.height };
+    const x0 = Math.max(0, -f.x);
+    const x1 = Math.min(f.w, W - f.x, s.w * k);
+    for (let y = Math.max(0, -f.y); y < Math.min(f.h, H - f.y, s.h * k); y++) {
+      const from = (s.y + Math.floor(y / k)) * px.width + s.x;
+      const to = (f.y + y) * W + f.x;
+      for (let x = x0; x < x1; x++) {
+        const si = (from + Math.floor(x / k)) * 4;
+        const ti = (to + x) * 4;
+        out[ti] = px.data[si];
+        out[ti + 1] = px.data[si + 1];
+        out[ti + 2] = px.data[si + 2];
+        out[ti + 3] = px.data[si + 3];
+      }
+    }
+  }
+  if (plan.extrude) for (const f of drawn) extrudeEdges(out, W, H, f, plan.extrude);
+  return { width: W, height: H, data: out };
+}
+
 export interface SheetDataOptions {
   /** Name of the sheet image file, written into meta.image. */
   image: string;
@@ -119,6 +195,8 @@ export interface SheetDataOptions {
   durations: number[];
   tags: SheetTag[];
   appVersion: string;
+  /** The sprite's slices, with keys on the sprite's frames; written to meta.slices. */
+  slices?: Slice[];
 }
 
 const tagColor = (c?: string) => {
@@ -126,20 +204,57 @@ const tagColor = (c?: string) => {
   return `#${hex.length === 6 ? hex : '000000'}ff`;
 };
 
+/** A tag's repeat count as a whole number (at most 65535, as Aseprite stores it); 0 loops forever. */
+export const repeatOf = (t: { repeat?: number }) => (t.repeat && t.repeat >= 0.5 ? Math.min(65535, Math.round(t.repeat)) : 0);
+
+/**
+ * Where a frame's piece sits in the whole frame, in sheet pixels (scaled), or null when the piece is the
+ * whole frame. `spriteSourceSize` in the JSON, a margin in Godot.
+ */
+export function trimOf(f: PlacedFrame, frameW: number, frameH: number, scale: number): Box | null {
+  if (!f.src) return null;
+  const k = Math.max(1, Math.round(scale));
+  const b = { x: f.src.x * k, y: f.src.y * k, w: f.src.w * k, h: f.src.h * k };
+  return b.x === 0 && b.y === 0 && b.w === frameW * k && b.h === frameH * k ? null : b;
+}
+
+/**
+ * Slices for meta.slices: keys moved to the frames as the file numbers them (a frame on the sheet twice
+ * gets the keys of both places), boxes scaled with the sheet. Boxes stay in whole-frame space, as Aseprite
+ * writes them, so they line up with sourceSize on trimmed frames too. A slice shown on none of the
+ * frames is left out; null when no slice is left.
+ */
+function sheetSlices(slices: Slice[] | undefined, plan: SheetPlan, scale: number): unknown[] | null {
+  if (!slices?.length || !plan.frames.length) return null;
+  const k = Math.max(1, Math.round(scale));
+  const moved = scaleSlices(remapSlices(slices, plan.frames.map((f) => f.index)), k, k);
+  const shown = moved.filter((s) => s.keys.some((key) => key.w > 0 && key.h > 0));
+  return shown.length ? slicesJSON(shown) : null;
+}
+
 /**
  * Frame data in Aseprite's JSON format, which Phaser, Godot, Unity, LÖVE and others can read.
  * Frames are named by their position on the sheet ("0", "1", …): Aseprite's "{frame}" naming,
- * which Phaser's createFromAseprite needs to find a tag's frames.
+ * which Phaser's createFromAseprite needs to find a tag's frames. A trimmed frame (packed sheets) says so,
+ * as Aseprite and TexturePacker write it: "frame" is its piece of the sheet, "spriteSourceSize" where that
+ * piece sits in the whole frame and "sourceSize" the whole frame. Merged frames point at the same piece.
+ * A tag that plays a set number of times has "repeat" (a string, as Aseprite 1.3 writes it). Slices
+ * (hitboxes, pivots, 9-slices) go in meta.slices, keyed to the frames in the file; an empty list when there are
+ * none, as Aseprite writes it (importers read meta.slices without checking for it).
  */
 export function sheetData(plan: SheetPlan, o: SheetDataOptions): Record<string, unknown> {
-  const entry = (f: PlacedFrame) => ({
-    frame: { x: f.x, y: f.y, w: f.w, h: f.h },
-    rotated: false,
-    trimmed: false,
-    spriteSourceSize: { x: 0, y: 0, w: f.w, h: f.h },
-    sourceSize: { w: f.w, h: f.h },
-    duration: Math.round(o.durations[f.index] ?? 100),
-  });
+  const k = Math.max(1, Math.round(o.scale));
+  const entry = (f: PlacedFrame) => {
+    const trim = trimOf(f, o.frameW, o.frameH, o.scale);
+    return {
+      frame: { x: f.x, y: f.y, w: f.w, h: f.h },
+      rotated: false,
+      trimmed: !!trim,
+      spriteSourceSize: trim ?? { x: 0, y: 0, w: f.w, h: f.h },
+      sourceSize: trim ? { w: o.frameW * k, h: o.frameH * k } : { w: f.w, h: f.h },
+      duration: Math.round(o.durations[f.index] ?? 100),
+    };
+  };
   // Frame numbers in the file follow the order on the sheet, so tags are remapped to match.
   const order = new Map(plan.frames.map((f, i) => [f.index, i]));
   const slotsOf = (t: SheetTag, ti: number): { from: number; to: number } | null => {
@@ -152,7 +267,8 @@ export function sheetData(plan: SheetPlan, o: SheetDataOptions): Record<string, 
   const tags = o.tags
     .map((t, ti) => {
       const s = slotsOf(t, ti);
-      return s && { name: t.name, from: s.from, to: s.to, direction: t.direction, color: tagColor(t.color) };
+      const times = repeatOf(t);
+      return s && { name: t.name, from: s.from, to: s.to, direction: t.direction, ...(times ? { repeat: String(times) } : {}), color: tagColor(t.color) };
     })
     .filter((t): t is NonNullable<typeof t> => !!t);
   const name = (i: number) => String(i);
@@ -160,6 +276,7 @@ export function sheetData(plan: SheetPlan, o: SheetDataOptions): Record<string, 
     o.format === 'hash'
       ? Object.fromEntries(plan.frames.map((f, i) => [name(i), entry(f)]))
       : plan.frames.map((f, i) => ({ filename: name(i), ...entry(f) }));
+  const slices = sheetSlices(o.slices, plan, o.scale);
   return {
     frames,
     meta: {
@@ -171,7 +288,7 @@ export function sheetData(plan: SheetPlan, o: SheetDataOptions): Record<string, 
       scale: String(o.scale),
       frameTags: tags,
       layers: [],
-      slices: [],
+      slices: slices ?? [],
     },
   };
 }
@@ -205,9 +322,21 @@ export function guessFrameSize(sheetW: number, sheetH: number): { w: number; h: 
 }
 
 /**
+ * A tag's frames in the order they show, as the app plays them. Looping (`repeat` 0): one cycle, reversed or
+ * there and back for ping-pong. Played `repeat` times: that many passes, as Aseprite plays them; with
+ * ping-pong each pass goes one way (the first forward), so 1 plays A B C, 2 plays A B C B A, and the turning
+ * frame shows once.
+ */
+export function tagPlay(frames: number[], dir: SheetTag['direction'], repeat = 0): number[] {
+  const n = Math.max(0, Math.round(repeat));
+  return n ? repeatOrder(frames, dir, n) : playOrder(frames, dir);
+}
+
+/**
  * Animations for a Godot SpriteFrames resource, as positions on the sheet: one per tag with its
- * frames in play order (reverse and ping-pong spelled out, as SpriteFrames only plays forward),
- * or a single "default" animation when no tag is on the sheet.
+ * frames in play order (reverse, ping-pong and repeats spelled out, as SpriteFrames only plays forward
+ * and either loops or plays once), or a single "default" animation when no tag is on the sheet.
+ * A tag with a repeat count doesn't loop.
  */
 export function godotAnimations(plan: SheetPlan, tags: SheetTag[], durations: number[]): GodotAnim[] {
   const first = new Map<number, number>();
@@ -223,14 +352,30 @@ export function godotAnimations(plan: SheetPlan, tags: SheetTag[], durations: nu
       if (s) for (let p = s.from; p <= s.to; p++) at.push(p);
     } else for (let i = Math.min(t.from, t.to); i <= Math.max(t.from, t.to); i++) if (first.has(i)) at.push(first.get(i)!);
     if (!at.length) return;
-    const play = playOrder(at, t.direction);
-    anims.push({ name: t.name, frames: play, durations: play.map(ms), loop: true });
+    const times = repeatOf(t);
+    const play = tagPlay(at, t.direction, times);
+    anims.push({ name: t.name, frames: play, durations: play.map(ms), loop: !times });
   });
   if (!anims.length) {
     const all = plan.frames.map((_, p) => p);
     anims.push({ name: 'default', frames: all, durations: all.map(ms), loop: true });
   }
   return anims;
+}
+
+/**
+ * Each frame's region of the sheet for a Godot AtlasTexture. A trimmed frame gets a margin that puts its
+ * piece back where it was in the whole frame (x, y: the piece's offset; w, h: what the trim took off), so
+ * it stays in place as it animates.
+ */
+export function godotRegions(plan: SheetPlan, frameW: number, frameH: number, scale: number): GodotRegion[] {
+  const k = Math.max(1, Math.round(scale));
+  return plan.frames.map((f) => {
+    const r: GodotRegion = { x: f.x, y: f.y, w: f.w, h: f.h };
+    const t = trimOf(f, frameW, frameH, scale);
+    if (t) r.margin = { x: t.x, y: t.y, w: frameW * k - t.w, h: frameH * k - t.h };
+    return r;
+  });
 }
 
 /** A name safe to use in a file name. */

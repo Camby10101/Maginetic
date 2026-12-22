@@ -62,14 +62,15 @@ const bridge: Bridge | undefined = window.maginetic;
 
 export const isElectron = !!bridge;
 
-const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif', 'psd', 'mgn', 'aseprite', 'ase'];
+// .apng is an animated PNG under its own name (most are plain .png)
+const IMAGE_EXT = ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif', 'psd', 'mgn', 'aseprite', 'ase'];
 
 export const OPEN_FILTERS: FileFilter[] = [
   { name: 'All supported', extensions: IMAGE_EXT },
   { name: 'Maginetic document', extensions: ['mgn'] },
   { name: 'Photoshop', extensions: ['psd'] },
   { name: 'Aseprite', extensions: ['aseprite', 'ase'] },
-  { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif'] },
+  { name: 'Images', extensions: ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif'] },
 ];
 
 /** The plain image types (placing images as layers, importing sheets). */

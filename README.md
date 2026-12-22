@@ -21,8 +21,10 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 
 **Pixel art**
 - Pencil with a pixel-perfect mode that removes doubled corners.
+- Hold **Shift** to draw a straight line on from the last point. Lines are laid in even steps, and the cursor shows their ratio (1:1, 2:1, 3:1 …). Add **Ctrl** to snap to the nearest clean ratio. Line shapes are laid the same way.
 - Pencil inks: ordered dither at 12.5, 25, 50 or 75% (or between the foreground and background colours), and Shade lighter / darker, which lighten or darken the pixels you draw over, one step per stroke, or move them to the next colour of your swatches. The Paint Bucket can fill with the same dither patterns.
-- Pixel grid and tile grid overlays.
+- Pixel grid and tile grid overlays. The tile grid can also be drawn as isometric diamonds the size of your tiles (**Pixel → Isometric Tile Grid**).
+- **Value Check** shows the art in greys, **Silhouette Check** as one flat shape and **Flip View** mirrored, to check contrast, readable poses and lopsided drawing. They change only the view, never the pixels.
 - Mirror and four-way symmetry painting.
 - 22 palette presets, from PICO-8, NES, Game Boy, Commodore 64 and ZX Spectrum to DawnBringer, Endesga, AAP-64, Resurrect 64 and small mood palettes such as SLSO8 and Nyx8. Import and export GIMP `.gpl` and hex palettes.
 - **Get Palette from Lospec** loads any palette from lospec.com by its name or address.
@@ -32,6 +34,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - **Rotate Pixel Art** (RotSprite) turns sprites to any angle without breaking up their lines.
 - **Scale2x** and **Scale3x** enlarge sprites with smoothed diagonals. Hard-pixel scaling (×2, ×3, ×4, ½) and scaled export are there too.
 - **Normal Map for 2D Lights** works out a normal map from a sprite's edges or brightness.
+- **Restore Pixel Size** finds the pixel grid of enlarged pixel art, such as a screenshot or a scaled-up reference, and shrinks it back to one pixel per art pixel, with a before and after preview. Each pixel takes the middle colour of its block, and **Merge near colours** cleans up what JPEG noise leaves, so a blurry reference comes back with its real palette.
 - **Offset by Half** wraps the image round by half its size, to check the middle of a seamless tile.
 - Tile Preview repeats the image around itself so you can check that tiles and textures join without seams. It is set per document, and the seamless tile templates switch it on. With **Wrap Strokes at Tile Edges** on, strokes and bucket fills that run off one edge come back in on the other.
 - Indexed PNG-8 export.
@@ -39,6 +42,9 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 
 **Game art**
 - **Game templates** set up the document for you, from the welcome screen or **File → New from Game Template** (`Ctrl+Alt+N`): characters with tagged animations (a 4-way top-down walk, a platformer hero with idle, run, jump, fall and attack, enemies, a boss and dialogue portraits), item icons, pickups, explosions, seamless tiles, tilesets, level mock-ups, parallax layers, a bitmap font sheet and a 9-slice UI panel, plus classic screens (Game Boy, NES, PICO-8, SNES, Game Boy Advance and Commodore 64) with their palettes and grids.
+- **New Character** (on the welcome screen and in the File menu) sets up a character in two steps: its name, size, palette and layers (body, a weapon, a ground shadow and guides), the view (side, top-down in 4 or 8 directions, or front-facing), then its moves. Pick from 22 moves, such as idle, walk, run, jump, attack, cast, hurt and death, or a set for a platformer, RPG, action game, shooter or NPC. Each move becomes a tagged animation with a suggested number of frames and timing, one per direction where it matters. **Animation → Add Character Moves…** adds more later.
+- **Slices** (**Pixel → Slices**) mark hitboxes, hurtboxes, pivots and 9-slice panels, on every frame or just some. They show over the canvas, keep up when frames are added, moved or mirrored, and are saved in `.mgn` and Aseprite files and in the sprite sheet JSON (`meta.slices`), keyed to the exported frames.
+- **Reference layers** (**Layer → Reference Layer**) hold a sketch, a photo or a size guide that shows while you draw but is left out of exports, sprite sheets and flattening. Merging leaves them as they are, under the merged art.
 - The **Animation Preview** panel plays the animation at its real speed and size while you draw: the current tag, all frames or one tag, at 1–8× or fitted. With Tile Preview on, it shows the tile repeated.
 - **Godot**: sprite sheets can come with a SpriteFrames resource (`.tres`), with one animation per tag, ready for AnimatedSprite2D.
 - **Phaser and other engines**: sprite sheets come with a JSON file in the Aseprite format, with each frame's place and duration and the tags. Phaser reads it directly, and importers for LÖVE, GameMaker, Unity and others understand it.
@@ -51,17 +57,19 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 **Animation and sprite sheets**
 - A timeline under the canvas with frame thumbnails. It opens by itself for small sprites, or from **Window → Timeline**.
 - Add, copy, delete, reorder (drag) and reverse frames, each with its own duration.
-- Tags name ranges of frames (walk, idle, jump…) and play forward, in reverse or ping-pong. Playback can loop the current tag.
+- Tags name ranges of frames (walk, idle, jump…) and play forward, in reverse or ping-pong, on a loop or a set number of times (an attack plays once). Playback can loop the current tag. The Animation Preview, the sprite sheet JSON and the Godot resource follow the repeat count too.
+- **Mirror Tag** copies an animation flipped left to right or top to bottom, and names the copy for you: `walk-right` becomes `walk-left`.
+- **Align Frames** lines a sprite up across frames, by default by its feet and middle, against the first frame or the canvas, so it stops jittering.
 - Onion skin shows the frames before and after, tinted red and blue, behind what you draw.
 - Layers can have their own pixels on each frame, or show the same pixels on every frame (**Layer → Same on All Frames**), which suits backgrounds.
 - Filters and adjustments can be applied to a layer on every frame at once.
-- **Export Sprite Sheet** lays the frames out in a row, a column, a grid or one row per tag, at any whole-number scale, with spacing and borders. A data file comes with it: JSON in the Aseprite format, or a Godot SpriteFrames resource (see **Game art**).
-- **Export Animated GIF**, with a preview, looping forever or played once.
-- **Import Sprite Sheet** cuts a sheet into frames.
+- **Export Sprite Sheet** lays the frames out in a row, a column, a grid, one row per tag, or **packed** close together: trimmed to what is drawn, with repeated frames stored once and edges extruded, so a game that smooths the sheet doesn't pick up colours from the next frame. Any whole-number scale, with spacing and borders. A data file comes with it: JSON in the Aseprite format, or a Godot SpriteFrames resource (see **Game art**).
+- **Export Animation** as an animated GIF or an animated PNG (full transparency and every colour), with a preview, looping forever or played once.
+- **Import Sprite Sheet** cuts a sheet into frames, and animated GIFs and PNGs open as frames with their timings.
 
 **Files**
-- Opens PNG, JPEG, WebP, GIF, BMP, ICO, AVIF, PSD and Aseprite files.
-- Saves `.mgn` projects with every layer, mask, adjustment, frame and tag.
+- Opens PNG, JPEG, WebP, GIF, BMP, ICO, AVIF, PSD and Aseprite files. Animated GIFs and PNGs open with all their frames.
+- Saves `.mgn` projects with every layer, mask, adjustment, frame, tag and slice.
 - PSD and Aseprite import and export.
 - Export to PNG, PNG-8, JPEG or WebP at any scale.
 - Autosave with crash recovery.
@@ -70,6 +78,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 **Interface**
 - Four themes: Studio (dark, default), Retro, Mono and Neon.
 - Dockable panels: Color, Swatches, Navigator, Animation Preview, Histogram, Layers and History.
+- **Command Palette** (`Ctrl+Shift+P`) runs any menu command by typing part of its name.
 - Familiar Photoshop-style shortcuts. Press **F1** in the app for the full list.
 
 ## Install
@@ -101,6 +110,9 @@ Use **Help → Uninstall Maginetic…** inside the app. You can choose to keep o
 | `Ctrl+L` / `Ctrl+M` / `Ctrl+U` | Levels / Curves / Hue/Saturation |
 | `Ctrl+'` | Pixel grid |
 | `Ctrl+Alt+N` | New from Game Template |
+| `Ctrl+Shift+P` | Command Palette |
+| `Ctrl+Shift+Y` / `Ctrl+Alt+Y` | Value Check / Silhouette Check |
+| `Ctrl+Shift+H` | Flip View |
 | `Tab` | Hide panels |
 
 **Animation**
@@ -115,7 +127,7 @@ Use **Help → Uninstall Maginetic…** inside the app. You can choose to keep o
 | `Alt+T` | New tag |
 | `F3` | Onion skin |
 | `Ctrl+Alt+E` | Export sprite sheet |
-| `Ctrl+Alt+G` | Export animated GIF |
+| `Ctrl+Alt+G` | Export animation (GIF or PNG) |
 | `Ctrl+Shift+R` | Replace Color |
 | `Ctrl+Shift+T` | Tile Preview |
 
@@ -143,11 +155,11 @@ npm run dist       # builds the Windows installer into release/
 | `src/tools` | Canvas tools. |
 | `src/ui` | The interface: shell, panels, dialogs, menus, widgets and pixel icons. |
 | `src/app` | App state, commands, menus, shortcuts, files, clipboard and settings. |
-| `src/io` | File formats (`.mgn`, PSD, Aseprite, PNG-8, GIF, sprite sheets, Godot, Tiled and BMFont) and autosave. |
+| `src/io` | File formats (`.mgn`, PSD, Aseprite, PNG-8, GIF and animated PNG, sprite sheets, Godot, Tiled and BMFont) and autosave. |
 | `electron` | The Electron main process and preload bridge. |
 | `build` | Installer resources (icons, wizard artwork, NSIS script). |
 | `tests` | Unit tests (Vitest) and the Electron smoke test. |
 
 ### Releasing
 
-Push a version tag (for example `v0.3.0`) that matches `version` in `package.json`. The **Release** workflow builds the installer on Windows and attaches it to a GitHub release for that tag. Running the workflow by hand builds the installer as a downloadable artifact without publishing anything.
+Push a version tag (for example `v0.4.0`) that matches `version` in `package.json`. The **Release** workflow builds the installer on Windows and attaches it to a GitHub release for that tag. Running the workflow by hand builds the installer as a downloadable artifact without publishing anything.

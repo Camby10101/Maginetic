@@ -24,6 +24,7 @@ export class Dialog<T = string> {
   footLeft: HTMLDivElement;
   private resolve!: (v: T | null) => void;
   private done = false;
+  private sizeWatch: ResizeObserver | null = null;
   readonly result: Promise<T | null>;
   /** Runs before the dialog closes; return false to keep it open. */
   beforeClose?: (v: T | null) => boolean | void;
@@ -82,8 +83,11 @@ export class Dialog<T = string> {
     const r = this.el.getBoundingClientRect();
     this.el.style.left = `${Math.round(Math.max(10, (innerWidth - r.width) / 2))}px`;
     this.el.style.top = `${Math.round(Math.max(10, (innerHeight - r.height) / 2.4))}px`;
-    // Focus the first field, otherwise the primary button.
-    const first = this.body.querySelector<HTMLElement>('input:not([type=hidden]), textarea, [tabindex="0"]');
+    // a dialog whose content grows (the next page of a wizard, more fields) moves up rather than off the bottom
+    this.sizeWatch = new ResizeObserver(() => this.keepInView());
+    this.sizeWatch.observe(this.el);
+    // Focus the first field, otherwise the primary button (a choice in a group of radio buttons is not a field).
+    const first = this.body.querySelector<HTMLElement>('input:not([type=hidden]), textarea, [tabindex="0"]:not([role=radio])');
     const primary = this.foot.querySelector<HTMLElement>('[data-primary]');
     (first ?? primary ?? this.el).focus?.();
     if (!first && !primary) this.el.tabIndex = -1;
@@ -94,6 +98,7 @@ export class Dialog<T = string> {
     if (this.done) return;
     if (this.beforeClose && this.beforeClose(v) === false) return;
     this.done = true;
+    this.sizeWatch?.disconnect();
     this.layer.remove();
     const i = stack.indexOf(this);
     if (i >= 0) stack.splice(i, 1);
@@ -104,10 +109,18 @@ export class Dialog<T = string> {
     return !this.done;
   }
 
+  /** Moves the dialog up when its bottom has gone past the window's (it never moves above the top). */
+  private keepInView() {
+    if (this.done) return;
+    const r = this.el.getBoundingClientRect();
+    if (r.bottom <= innerHeight - 10) return;
+    this.el.style.top = `${Math.round(Math.max(10, innerHeight - 10 - r.height))}px`;
+  }
+
   /** The dialog's controls that Tab can reach, in order. */
   private focusables(): HTMLElement[] {
     return [...this.el.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]')].filter(
-      (el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled && el.offsetParent !== null,
+      (el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled && el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden',
     );
   }
 
@@ -130,8 +143,9 @@ export class Dialog<T = string> {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       this.close(null);
-    } else if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement && e.target.tabIndex >= 0)) {
-      // mouse-only buttons (color chips, presets, segments: tabIndex -1) keep focus after a click; Enter still means OK there
+    } else if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement && e.target.tabIndex >= 0 && e.target.getAttribute('role') !== 'radio')) {
+      // mouse-only buttons (color chips, presets: tabIndex -1) keep focus after a click; Enter still means OK there,
+      // and on a choice of a group of radio buttons, as in any form
       this.pressPrimary(e);
     }
   }

@@ -14,6 +14,34 @@ export function nextFrame(i: number, dir: number, r: { from: number; to: number;
   return { i: n, dir };
 }
 
+/**
+ * Whether stepping on from frame i (moving in direction `dir`) finishes one pass of range r, for tags that play a set
+ * number of times. As in Aseprite, each run of a ping-pong counts: there is one pass, and back is another.
+ */
+export function endsPass(i: number, dir: number, r: { from: number; to: number; dir: string }): boolean {
+  if (r.dir === 'pingpong' && r.to > r.from) return (i === r.to && dir > 0) || (i === r.from && dir < 0);
+  return r.dir === 'reverse' ? i === r.from : i === r.to;
+}
+
+/** The frame a tag that plays `repeat` times (1 or more) stops on. */
+export function lastPlayedFrame(r: { from: number; to: number; dir: string }, repeat: number): number {
+  if (r.dir === 'pingpong') return repeat % 2 === 1 ? r.to : r.from;
+  return r.dir === 'reverse' ? r.from : r.to;
+}
+
+/** Everything a tag that plays `repeat` times (1 or more) shows before it stops, in order. */
+export function repeatOrder(indices: number[], dir: TagDir, repeat: number): number[] {
+  const n = Math.max(1, Math.round(repeat));
+  if (dir !== 'pingpong' || indices.length < 2) {
+    const one = dir === 'reverse' ? [...indices].reverse() : [...indices];
+    return Array.from({ length: n }, () => one).flat();
+  }
+  const out = [...indices];
+  const back = [...indices].reverse();
+  for (let k = 1; k < n; k++) out.push(...(k % 2 ? back : indices).slice(1));
+  return out;
+}
+
 /** One pass of the frames in play order: reversed, or there and back for ping-pong (ends not repeated). */
 export function playOrder(indices: number[], dir: TagDir): number[] {
   if (dir === 'reverse') return [...indices].reverse();

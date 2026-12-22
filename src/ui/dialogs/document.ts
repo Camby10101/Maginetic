@@ -5,6 +5,8 @@ import { applyTemplateSettings, documentFromTemplate, GAME_TEMPLATES, templateBy
 import { currentSwatches, saveSettings, settings } from '../../app/settings';
 import { toRGBs } from '../../core/palette';
 import type { RGB } from '../../core/color';
+import type { Doc } from '../../core/doc';
+import { isRaster, RasterLayer } from '../../core/layer';
 import { canvasSize, resizeImage, rotateDocument, type Interp } from '../../core/ops';
 import { Dialog, row } from '../dialog';
 import { h } from '../dom';
@@ -72,7 +74,7 @@ export function createFromPreset(p: DocPreset, bg: BgChoice = p.pixel ? 'transpa
 }
 
 /** Makes a document from a game template and applies its palette and grid. */
-export function createFromTemplate(t: GameTemplate, o: { name?: string; w?: number; h?: number; bg?: BgChoice } = {}) {
+export function createFromTemplate(t: GameTemplate, o: { name?: string; w?: number; h?: number; bg?: BgChoice; quiet?: boolean } = {}) {
   const doc = documentFromTemplate(t, o.name || nextUntitled(), o.w ?? t.w, o.h ?? t.h, bgColor(o.bg ?? 'transparent'));
   app.addDoc(doc);
   const changed = applyTemplateSettings(t);
@@ -88,10 +90,61 @@ export function createFromTemplate(t: GameTemplate, o: { name?: string; w?: numb
       app.setBg(sorted[sorted.length - 1]);
     }
   }
+  if (o.quiet) return doc;
   const what = templateSummary(t);
   const extra = changed.length ? ` With ${changed.join(' and ')}.` : '';
   toast(`${t.label}${what ? `: ${what}.` : ' is ready.'}${extra}`, 'info', 4200);
   return doc;
+}
+
+/** The row a character's feet stand on: a little above the bottom edge, leaving room for a shadow. */
+export function groundRow(h: number): number {
+  return Math.max(0, h - Math.max(1, Math.round(h / 16)) - 1);
+}
+
+/**
+ * Adds a locked "Guides" reference layer under a new character: a ground line for the feet and a dotted centre
+ * line, the same on every frame. Reference layers show while you draw and never export. For a document just
+ * made: it becomes part of the starting state, not an undo step.
+ */
+export function addGuides(doc: Doc) {
+  const { width: w, height: h } = doc;
+  const l = new RasterLayer('Guides', w, h);
+  l.animated = false;
+  l.reference = true;
+  l.locked = true;
+  l.opacity = 0.55;
+  const ground = groundRow(h);
+  l.ctx.fillStyle = '#4fa3e0';
+  l.ctx.fillRect(0, ground, w, 1);
+  const cx = Math.floor(w / 2);
+  for (let y = ground % 2; y < ground; y += 2) l.ctx.fillRect(cx, y, 1, 1);
+  doc.layers.unshift(l);
+  doc.history.clear('New');
+  doc.structureChanged();
+}
+
+/** Draws an oval ground shadow on a new character's "Shadow" layer, under the feet. Part of the starting state. */
+export function addGroundShadow(doc: Doc) {
+  const l = doc.layers.find((x) => x.name === 'Shadow');
+  if (!isRaster(l)) return;
+  const { width: w, height: h } = doc;
+  const rx = Math.max(2, Math.round(w * 0.22));
+  const ry = Math.max(1.5, h / 20);
+  const cx = w / 2;
+  const cy = groundRow(h) + 0.5;
+  l.ctx.fillStyle = '#000';
+  for (let y = Math.floor(cy - ry); y < Math.ceil(cy + ry); y++) {
+    for (let x = Math.floor(cx - rx); x < Math.ceil(cx + rx); x++) {
+      const dx = (x + 0.5 - cx) / rx;
+      const dy = (y + 0.5 - cy) / ry;
+      if (dx * dx + dy * dy <= 1) l.ctx.fillRect(x, y, 1, 1);
+    }
+  }
+  l.opacity = 0.35;
+  l.touch();
+  doc.history.clear('New');
+  doc.structureChanged();
 }
 
 /** Which list the New dialog shows, for the session. */

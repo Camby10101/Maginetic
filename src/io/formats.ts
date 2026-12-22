@@ -22,6 +22,7 @@ import {
   type TextStyle,
 } from '../core/layer';
 import { countColors, medianCut, quantize, type Dither } from '../core/palette';
+import { validSlices, type Slice } from '../core/slices';
 import { isAseprite } from './aseprite';
 
 // ---------- basics ----------
@@ -30,9 +31,18 @@ export async function encodePNG(canvas: HTMLCanvasElement): Promise<Uint8Array> 
   return new Uint8Array(await (await canvasToBlob(canvas, 'image/png')).arrayBuffer());
 }
 
+/** The message for a file no reader understands (the browser's own, "The source image could not be decoded", says little). */
+export const UNREADABLE =
+  "it isn't an image Maginetic can read, or the file is damaged. Maginetic opens PNG, JPEG, WebP, GIF, BMP, ICO, AVIF, PSD, Aseprite and .mgn files.";
+
 export async function decodeImage(bytes: Uint8Array, type = ''): Promise<HTMLCanvasElement> {
   const blob = new Blob([bytes as BlobPart], type ? { type } : {});
-  const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'default' });
+  let bmp: ImageBitmap;
+  try {
+    bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'default' });
+  } catch {
+    throw new Error(UNREADABLE);
+  }
   const c = createCanvas(bmp.width, bmp.height);
   c.ctx.drawImage(bmp, 0, 0);
   bmp.close();
@@ -41,7 +51,6 @@ export async function decodeImage(bytes: Uint8Array, type = ''): Promise<HTMLCan
 
 const sig = (b: Uint8Array, ...bytes: number[]) => bytes.every((v, i) => b[i] === v);
 
-/** Guesses the kind of file from its first bytes (falls back to the extension). */
 /** An Aseprite header: the file size it gives matches, and its colour depth is 8, 16 or 32. */
 function asepriteHeaderFits(b: Uint8Array): boolean {
   if (b.length < 128) return false;
@@ -50,6 +59,7 @@ function asepriteHeaderFits(b: Uint8Array): boolean {
   return size === b.length && (depth === 8 || depth === 16 || depth === 32);
 }
 
+/** Guesses the kind of file from its first bytes (falls back to the extension). */
 export function sniff(bytes: Uint8Array, ext: string): 'mgn' | 'psd' | 'aseprite' | 'image' {
   if (sig(bytes, 0x38, 0x42, 0x50, 0x53)) return 'psd'; // 8BPS
   if (sig(bytes, 0x50, 0x4b, 0x03, 0x04)) return 'mgn'; // zip
@@ -94,6 +104,8 @@ interface MgnLayer {
   animated?: boolean;
   /** Version 2: one entry per frame, for animated layers of documents with more than one frame. */
   cels?: (MgnCel | null)[];
+  /** Shown while drawing, never exported (0.4). */
+  reference?: boolean;
 }
 
 interface MgnDoc {
@@ -109,9 +121,11 @@ interface MgnDoc {
   frames?: { duration: number }[];
   /** The current frame. */
   frame?: number;
-  tags?: { name: string; from: number; to: number; color: string; dir: TagDir }[];
+  tags?: { name: string; from: number; to: number; color: string; dir: TagDir; repeat?: number }[];
   /** The palette an opened Aseprite file carried. */
   palette?: string[];
+  /** Hitboxes, pivots and other named boxes, with their keys by frame. */
+  slices?: Omit<Slice, 'id'>[];
 }
 
 /** FNV-1a, to spot frames whose pixels are identical. */
@@ -150,6 +164,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
   let i = 0;
   for (const l of doc.layers) {
     const e: MgnLayer = { name: l.name, kind: l.kind, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend };
+    if (l.reference) e.reference = true;
     let mask = l.mask;
     if (isRaster(l)) {
       const c0 = l.animated ? (l.cels.get(doc.frames[0].id) ?? celOf(l)) : celOf(l);
@@ -193,9 +208,10 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
     layers,
     frames: doc.frames.map((f) => ({ duration: f.duration })),
     frame: doc.frameIndex,
-    tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, color: t.color, dir: t.dir })),
+    tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, color: t.color, dir: t.dir, ...(t.repeat ? { repeat: t.repeat } : {}) })),
   };
   if (doc.palette?.length) meta.palette = doc.palette;
+  if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
   files['document.json'] = strToU8(JSON.stringify(meta, null, 1));
   // small preview for file browsers and the recovery list
   const flat = flattenToCanvas(doc);
@@ -239,9 +255,15 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     const to = Math.max(from, Math.min(last, Math.round(Number(t?.to) || 0)));
     const dir: TagDir = t?.dir === 'reverse' || t?.dir === 'pingpong' ? t.dir : 'forward';
     const color = typeof t?.color === 'string' && /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : TAG_COLORS[k % TAG_COLORS.length];
-    return [{ id: uid('T'), name: String(t?.name ?? `Tag ${k + 1}`).slice(0, 64), from, to, color, dir }];
+    const tag: Tag = { id: uid('T'), name: String(t?.name ?? `Tag ${k + 1}`).slice(0, 64), from, to, color, dir };
+    const repeat = Math.round(Number(t?.repeat) || 0);
+    if (repeat > 0) tag.repeat = Math.min(65535, repeat);
+    return [tag];
   });
   doc.initFrames(frames, Math.round(Number(meta.frame) || 0), tags);
+  doc.slices = validSlices(meta.slices)
+    .map((sl) => ({ ...sl, keys: sl.keys.filter((k) => k.frame <= last) }))
+    .filter((sl) => sl.keys.length);
   // a file stores identical frames once; every cel still gets its own canvas
   const decoded = new Map<string, HTMLCanvasElement>();
   const image = async (path: string | undefined): Promise<HTMLCanvasElement> => {
@@ -291,6 +313,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     layer.locked = !!e.locked;
     layer.opacity = typeof e.opacity === 'number' ? e.opacity : 1;
     layer.blend = e.blend ?? 'normal';
+    layer.reference = e.reference === true;
     doc.layers.push(layer);
     doc.layerCounter++;
   }
@@ -487,7 +510,8 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
       left: l.x,
       top: l.y,
       opacity: l.opacity,
-      hidden: !l.visible,
+      // a reference layer stays in the file but hidden, so the PSD looks like the export
+      hidden: !l.visible || l.reference,
       blendMode: TO_PSD[l.blend] ?? 'normal',
       transparencyProtected: l.alphaLocked,
       imageData: img,

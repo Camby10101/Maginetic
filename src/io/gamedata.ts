@@ -13,6 +13,19 @@ export interface GodotAnim {
   loop: boolean;
 }
 
+/** A frame's rectangle on the sheet. */
+export interface GodotRegion {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /**
+   * For a trimmed frame: x, y where its piece sits in the whole frame, and w, h how much larger the whole
+   * frame is. Godot's AtlasTexture margin, which keeps a trimmed frame in place.
+   */
+  margin?: { x: number; y: number; w: number; h: number };
+}
+
 const GD_ESCAPES: Record<string, string> = { '\\': '\\\\', '"': '\\"', '\n': '\\n', '\r': '\\r', '\t': '\\t' };
 
 /** A quoted Godot string. */
@@ -27,14 +40,27 @@ function gdFloat(v: number): string {
 /** A Rect2 component, which Godot writes without a forced decimal. */
 const gdNum = (v: number) => String(Math.round(v * 10000) / 10000);
 
+/** True when a region has a margin that isn't all zeros. */
+const hasMargin = (r: GodotRegion): r is GodotRegion & { margin: NonNullable<GodotRegion['margin']> } =>
+  !!r.margin && (r.margin.x !== 0 || r.margin.y !== 0 || r.margin.w !== 0 || r.margin.h !== 0);
+
 /**
  * A Godot 4 SpriteFrames resource (.tres, format=3) for a sprite sheet, for AnimatedSprite2D. `image` is the sheet's file
  * name; it is written as a path relative to the .tres (Godot resolves relative ext_resource paths against the resource's
- * folder). Each region becomes one AtlasTexture sub-resource (shared by every animation that uses it). Per animation:
- * speed = 1000 / (shortest duration in it) fps, and each frame's "duration" = its ms / shortest (a relative multiplier).
- * Frames that point at no region are left out; a missing or non-positive duration counts as 100 ms.
+ * folder). Each distinct region (with its margin) becomes one AtlasTexture sub-resource, shared by every frame and
+ * animation that uses it. Per animation: speed = 1000 / (shortest duration in it) fps, and each frame's "duration" =
+ * its ms / shortest (a relative multiplier). Frames that point at no region are left out; a missing or non-positive
+ * duration counts as 100 ms.
  */
-export function godotSpriteFrames(o: { image: string; regions: { x: number; y: number; w: number; h: number }[]; animations: GodotAnim[] }): string {
+export function godotSpriteFrames(o: { image: string; regions: GodotRegion[]; animations: GodotAnim[] }): string {
+  // regions that are the same rectangle with the same margin (merged frames of a packed sheet) share one texture
+  const firstOf = new Map<string, number>();
+  const same = o.regions.map((r, i) => {
+    const m = hasMargin(r) ? r.margin : null;
+    const key = [r.x, r.y, r.w, r.h, ...(m ? [m.x, m.y, m.w, m.h] : [])].join(',');
+    if (!firstOf.has(key)) firstOf.set(key, i);
+    return firstOf.get(key)!;
+  });
   // Names must be unique: a repeat gets the first free "_2", "_3", … (a name that is already unique never changes).
   const given = new Set(o.animations.map((a) => a.name || 'default'));
   const names = new Set<string>();
@@ -50,17 +76,21 @@ export function godotSpriteFrames(o: { image: string; regions: { x: number; y: n
     a.frames.forEach((region, i) => {
       if (!Number.isInteger(region) || region < 0 || region >= o.regions.length) return;
       const ms = a.durations[i];
-      frames.push({ region, ms: ms > 0 && Number.isFinite(ms) ? ms : 100 });
+      frames.push({ region: same[region], ms: ms > 0 && Number.isFinite(ms) ? ms : 100 });
     });
     return { name, loop: a.loop, frames };
   });
 
   const used = [...new Set(anims.flatMap((a) => a.frames.map((f) => f.region)))].sort((p, q) => p - q);
   const atlas = (region: number) => `AtlasTexture_${region}`;
+  const rect = (r: { x: number; y: number; w: number; h: number }) => `Rect2(${gdNum(r.x)}, ${gdNum(r.y)}, ${gdNum(r.w)}, ${gdNum(r.h)})`;
   const lines = [`[gd_resource type="SpriteFrames" load_steps=${used.length + 2} format=3]`, '', `[ext_resource type="Texture2D" path=${gdString(o.image)} id="1_sheet"]`, ''];
   for (const i of used) {
     const r = o.regions[i];
-    lines.push(`[sub_resource type="AtlasTexture" id="${atlas(i)}"]`, 'atlas = ExtResource("1_sheet")', `region = Rect2(${gdNum(r.x)}, ${gdNum(r.y)}, ${gdNum(r.w)}, ${gdNum(r.h)})`, '');
+    // properties in the order Godot saves them; a margin only when there is one (Godot leaves defaults out)
+    lines.push(`[sub_resource type="AtlasTexture" id="${atlas(i)}"]`, 'atlas = ExtResource("1_sheet")', `region = ${rect(r)}`);
+    if (hasMargin(r)) lines.push(`margin = ${rect(r.margin)}`);
+    lines.push('');
   }
   // Dictionary keys in alphabetical order, one per line, as Godot saves them.
   const entries = anims.map((a) => {

@@ -1,6 +1,7 @@
 // Animation Preview panel: loops the animation, or the tag being drawn, at its real speed and a
 // chosen zoom while you edit, and repeats the frame as a tile in Tile Preview.
 import { playOrder } from '../../app/animation';
+import { repeatOrder } from '../../core/playback';
 import type { App } from '../../app/app';
 import { saveSettings, settings } from '../../app/settings';
 import { checkerPattern, createCanvas, type CanvasPair } from '../../core/canvas';
@@ -41,6 +42,8 @@ export class PreviewPanel implements PanelContent {
   private tileBuf: CanvasPair | null = null;
   /** Position in the play list of the next frame to show. */
   private pos = 0;
+  /** The frame being edited without its reference layers, when it has any. */
+  private current: HTMLCanvasElement | null = null;
   /** The frame on screen. */
   private showing = -1;
   private timer = 0;
@@ -159,14 +162,14 @@ export class PreviewPanel implements PanelContent {
     return d.tagAt();
   }
 
-  /** One pass of the frames played, in play order. */
+  /** One pass of the frames played, in play order; for a tag that plays a set number of times, all of them. */
   private playList(d: Doc): number[] {
     const t = this.rangeTag(d);
     const from = t ? Math.max(0, t.from) : 0;
     const to = t ? Math.min(d.frames.length - 1, t.to) : d.frames.length - 1;
     const idx: number[] = [];
     for (let i = from; i <= to; i++) idx.push(i);
-    return playOrder(idx, t?.dir ?? 'forward');
+    return t?.repeat ? repeatOrder(idx, t.dir, t.repeat) : playOrder(idx, t?.dir ?? 'forward');
   }
 
   private restart() {
@@ -184,9 +187,12 @@ export class PreviewPanel implements PanelContent {
     const list = this.playList(d);
     if (this.pos >= list.length) this.pos = 0;
     const i = list[this.pos];
+    const last = this.pos === list.length - 1;
     this.pos = (this.pos + 1) % list.length;
     this.paint(d, i);
-    this.timer = window.setTimeout(this.tick, Math.max(16, d.frames[i]?.duration ?? 100));
+    // a tag that plays a set number of times holds its last frame a moment before the preview starts it again
+    const hold = last && (this.rangeTag(d)?.repeat ?? 0) > 0 ? 700 : 0;
+    this.timer = window.setTimeout(this.tick, Math.max(16, d.frames[i]?.duration ?? 100) + hold);
   };
 
   private repaintSoon(ms: number) {
@@ -217,8 +223,16 @@ export class PreviewPanel implements PanelContent {
   /** Frame i as an image: the live picture for the frame being edited, cached renders for the rest. */
   private frameImage(d: Doc, i: number): CanvasImageSource | null {
     if (i === d.frameIndex) {
-      if (d.compositor.isDirty) d.compositor.render();
-      return d.compositor.canvas;
+      if (!d.layers.some((l) => l.reference && l.visible)) {
+        if (d.compositor.isDirty) d.compositor.render();
+        return d.compositor.canvas;
+      }
+      // reference layers (guides, a traced sketch) are left out, as in an export
+      const c = this.current && this.current.width === d.width && this.current.height === d.height ? this.current : (this.current = createCanvas(d.width, d.height).canvas);
+      const cx = c.getContext('2d')!;
+      cx.clearRect(0, 0, c.width, c.height);
+      cx.drawImage(d.renderFrame(i, undefined, true), 0, 0);
+      return c;
     }
     const f = d.frames[i];
     if (!f) return null;

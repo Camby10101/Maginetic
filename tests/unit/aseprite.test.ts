@@ -223,8 +223,8 @@ describe('writeAseprite and readAseprite', () => {
       depth: 32,
       frames: [{ duration: 100 }, { duration: 250 }, { duration: 40 }],
       layers: [
-        { name: 'Background', type: 0, childLevel: 0, visible: true, background: false, reference: false, blend: 0, opacity: 255 },
-        { name: 'Ombre légère', type: 0, childLevel: 0, visible: false, background: false, reference: false, blend: 16, opacity: 128 },
+        { name: 'Background', type: 0, childLevel: 0, visible: true, background: false, reference: false, locked: false, blend: 0, opacity: 255 },
+        { name: 'Ombre légère', type: 0, childLevel: 0, visible: false, background: false, reference: false, locked: false, blend: 16, opacity: 128 },
       ],
       cels: [
         { layer: 0, frame: 0, x: 0, y: 0, opacity: 255, width: 6, height: 5, rgba: pixels(6, 5, 1) },
@@ -237,6 +237,7 @@ describe('writeAseprite and readAseprite', () => {
         { name: 'Idle', from: 0, to: 1, direction: 'pingpong', repeat: 0, color: '#ff8000' },
         { name: 'Blink', from: 2, to: 2, direction: 'pingpong-reverse', repeat: 0, color: '#0080ff' },
       ],
+      slices: [],
       palette: ['#000000', '#ff0000', '#00ff00', '#123456'],
       transparentIndex: 0,
       grid: { x: 0, y: 0, w: 8, h: 4 },
@@ -473,12 +474,31 @@ describe('readAseprite', () => {
   });
 
   it('reads layer flags, types and child levels', () => {
-    const chunks = [layer('Group', { type: 1, flags: 1 }), layer('Hidden', { level: 1, flags: 0 }), layer('Ref', { level: 1, flags: 1 | 64 })];
+    const chunks = [layer('Group', { type: 1, flags: 1 | 2 }), layer('Hidden', { level: 1, flags: 0 }), layer('Ref', { level: 1, flags: 1 | 2 | 64 })];
     const file = readAseprite(aseFile({ depth: 32, frames: [{ chunks }] }));
     expect(file.layers).toEqual([
-      { name: 'Group', type: 1, childLevel: 0, visible: true, background: false, reference: false, blend: 0, opacity: 255 },
-      { name: 'Hidden', type: 0, childLevel: 1, visible: false, background: false, reference: false, blend: 0, opacity: 255 },
-      { name: 'Ref', type: 0, childLevel: 1, visible: true, background: false, reference: true, blend: 0, opacity: 255 },
+      { name: 'Group', type: 1, childLevel: 0, visible: true, background: false, reference: false, locked: false, blend: 0, opacity: 255 },
+      // no Editable flag: Aseprite's padlock
+      { name: 'Hidden', type: 0, childLevel: 1, visible: false, background: false, reference: false, locked: true, blend: 0, opacity: 255 },
+      { name: 'Ref', type: 0, childLevel: 1, visible: true, background: false, reference: true, locked: false, blend: 0, opacity: 255 },
+    ]);
+  });
+
+  it('writes a locked layer without the Editable flag, and reads it back locked', () => {
+    const bytes = writeAseprite({
+      width: 2,
+      height: 2,
+      frames: [{ duration: 100 }],
+      layers: [
+        { name: 'Ink', visible: true, opacity: 255, blend: 0, locked: true },
+        { name: 'Colour', visible: true, opacity: 255, blend: 0 },
+      ],
+      cels: [],
+      tags: [],
+    });
+    expect(readAseprite(bytes).layers.map((l) => [l.name, l.locked])).toEqual([
+      ['Ink', true],
+      ['Colour', false],
     ]);
   });
 
@@ -600,7 +620,6 @@ describe('readAseprite', () => {
             rawCel(1, 1, 1, RED, { z: 2 }),
             rawCel(0, 1, 1, RED), // on a group
             rawCel(7, 1, 1, RED), // on no layer at all
-            chunk(0x2022, new Bytes().u32(1, 0, 0).str('Hitbox').u32(0, 0, 0, 4, 4)), // a slice
             chunk(0x2005, celHeader(1, 9, {}).u16(1, 1)), // an unknown kind of cel
           ],
         },
@@ -613,10 +632,51 @@ describe('readAseprite', () => {
       'Non-square pixels were not kept.',
       'Some blend modes are not supported and were set to normal.',
       'Cel z-index (per-frame layer order) was not kept.',
-      'Slices were left out.',
       'Some cels of an unknown kind were left out.',
       'Some cels were not on an image layer and were left out.',
     ]);
+  });
+
+  it('reads slices from both slice chunks, each new one with its colour from the user data after it', () => {
+    const bytes = aseFile({
+      depth: 32,
+      frames: [
+        {
+          chunks: [
+            layer('L'),
+            // the old chunk: a count, 8 reserved bytes, then slices with no user data of their own
+            chunk(0x2021, new Bytes().u32(1).zeros(8).u32(1, 0, 0).str('old').u32(0, 1, 1, 2, 2)),
+            // a new one with a pivot, then its user data: text first, then the colour
+            chunk(0x2022, new Bytes().u32(2, 2, 0).str('feet').u32(0, -3, 4, 5, 6).u32(2, 6).u32(1, 0, 0, 0, 0).u32(0x80000000, 0x80000000)),
+            chunk(0x2020, new Bytes().u32(3).str('note').u8(10, 20, 30, 255)),
+            // a 9-slice whose second key has an empty middle (that key has none)
+            chunk(0x2022, new Bytes().u32(2, 1, 0).str('panel').u32(0, 0, 0, 8, 8, 2, 2, 4, 4).u32(1, 0, 0, 8, 8, 0, 0, 0, 0)),
+          ],
+        },
+        { chunks: [] },
+      ],
+    });
+    const file = readAseprite(bytes);
+    expect(file.slices).toEqual([
+      { name: 'old', color: '#0000ff', keys: [{ frame: 0, x: 1, y: 1, w: 2, h: 2 }] },
+      {
+        name: 'feet',
+        color: '#0a141e',
+        keys: [
+          { frame: 0, x: -3, y: 4, w: 5, h: 6, pivot: { x: 2, y: 6 } },
+          { frame: 1, x: 0, y: 0, w: 0, h: 0 },
+        ],
+      },
+      {
+        name: 'panel',
+        color: '#0000ff',
+        keys: [
+          { frame: 0, x: 0, y: 0, w: 8, h: 8, center: { x: 2, y: 2, w: 4, h: 4 } },
+          { frame: 1, x: 0, y: 0, w: 8, h: 8 },
+        ],
+      },
+    ]);
+    expect(file.warnings).toEqual([]);
   });
 
   it('skips damaged chunks with a warning, but a damaged layer chunk spoils the file', () => {

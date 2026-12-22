@@ -2,8 +2,9 @@
 import { createDocument, type Doc } from '../core/doc';
 import type { RGB } from '../core/color';
 import { recovery, type RecoveryRecord } from '../io/autosave';
+import { importAnimation } from '../io/animimport';
 import { exportAseprite, importAseprite } from '../io/asedoc';
-import { decodeImage, docFromImage, exportPSD, importPSD, loadMGN, saveMGN, sniff } from '../io/formats';
+import { decodeImage, docFromImage, exportPSD, importPSD, loadMGN, saveMGN, sniff, UNREADABLE } from '../io/formats';
 import { baseName, extOf, isElectron, platform, stripExt, type OpenedFile } from '../platform';
 import { confirmDialog } from '../ui/dialog';
 import { toast } from '../ui/feedback';
@@ -60,11 +61,18 @@ export async function openFile(f: OpenedFile): Promise<Doc | null> {
       if (doc.palette) notes.push(`To paint with its ${doc.palette.length}-color palette, choose Use This File's Palette in the Swatches menu.`);
       if (notes.length) toast(notes.join(' '), 'info', 7000);
     } else {
-      const c = await decodeImage(f.data);
-      doc = docFromImage(f.name, c);
+      // an animated GIF or PNG (by its content: a .png can be animated, a .gif can be a still) opens with its frames
+      const anim = await importAnimation(f.data, f.name);
+      if (anim) {
+        doc = anim.doc;
+        if (anim.warnings.length) toast(anim.warnings.join(' '), 'info', 7000);
+      } else {
+        const c = await decodeImage(f.data);
+        doc = docFromImage(f.name, c);
+      }
     }
   } catch (err) {
-    toast(`Could not open "${f.name}": ${(err as Error).message || 'unsupported or damaged file.'}`, 'error', 5000);
+    toast(`Could not open "${f.name}": ${(err as Error).message || UNREADABLE}`, 'error', 6000);
     return null;
   }
   doc.name = f.name;

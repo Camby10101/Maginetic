@@ -13,6 +13,8 @@ export interface TemplateTag {
   /** Milliseconds per frame. */
   ms: number;
   dir?: TagDir;
+  /** Plays this many times and stops (1 = once); loops when missing. */
+  repeat?: number;
 }
 
 export interface GameTemplate {
@@ -155,7 +157,9 @@ export function templateFrames(t: GameTemplate): { frames: Frame[]; tags: Tag[] 
   for (const [k, a] of (t.tags ?? []).entries()) {
     const from = frames.length;
     for (let i = 0; i < a.frames; i++) frames.push({ id: uid('F'), duration: a.ms });
-    tags.push({ id: uid('T'), name: a.name, from, to: frames.length - 1, color: TAG_COLORS[k % TAG_COLORS.length], dir: a.dir ?? 'forward' });
+    const tag: Tag = { id: uid('T'), name: a.name, from, to: frames.length - 1, color: TAG_COLORS[k % TAG_COLORS.length], dir: a.dir ?? 'forward' };
+    if (a.repeat && a.repeat > 0) tag.repeat = a.repeat;
+    tags.push(tag);
   }
   if (!frames.length) frames.push({ id: uid('F'), duration: 100 });
   return { frames, tags };

@@ -1,0 +1,67 @@
+/* Canvas readability checks (value, silhouette, flip) and the label that follows the pointer. */
+
+/* Flip View mirrors the canvas, its overlays and the text editor; chips and labels stay readable */
+.viewport.view-flipped > canvas,
+.viewport.view-flipped > .view-layers {
+  transform: scaleX(-1);
+}
+
+/* chips naming the checks that are on, so nobody forgets one */
+.view-checks {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 6;
+  display: flex;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.view-checks[hidden] {
+  display: none;
+}
+
+.view-check {
+  --ic-main: var(--c-on-accent);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  padding: 0 1px 0 6px;
+  background: var(--c-accent);
+  color: var(--c-on-accent);
+  border: 1px solid var(--c-line-dark);
+  box-shadow: var(--drop);
+  font: 13px/1 var(--font-pixel);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.view-check:hover {
+  background: var(--c-accent-hi);
+}
+
+.view-check:active {
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+
+/* beside the pointer, e.g. a line's ratio while it is dragged out */
+.view-cursor-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 6;
+  padding: 3px 5px;
+  background: var(--c-bg2);
+  color: var(--c-text);
+  border: 1px solid var(--c-line-dark);
+  box-shadow: var(--drop);
+  font: 13px/1 var(--font-pixel);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.view-cursor-label[hidden] {
+  display: none;
+}

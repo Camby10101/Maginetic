@@ -5,7 +5,7 @@ import { alphaBounds, cloneCanvas, createCanvas, readPixels } from './canvas';
 import type { RGB } from './color';
 import type { Doc } from './doc';
 import { FnEntry } from './history';
-import { apply, boundsOfPoints, inflate, intersect, multiply, snapOut, union, type Mat, type Rect } from './geom';
+import { apply, boundsOfPoints, inflate, intersect, multiply, snapOut, union, type Mat, type Point, type Rect } from './geom';
 import {
   blendOp,
   createMask,
@@ -18,7 +18,9 @@ import {
   type LayerMask,
 } from './layer';
 import { scale2x, scale3x, type Img } from './pixelscale';
+import { countImageColors, gridSize, nearColorMap, normalGrid, remapColors, shrinkPlaced, shrinkToGrid, type Grid } from './pixelsize';
 import { Selection } from './selection';
+import { offsetSlices, transformSlices } from './slices';
 import { svgFilter } from './svgfilters';
 import { renderText, textAnchor } from './text';
 
@@ -82,24 +84,35 @@ function shiftDocMask(mask: LayerMask, w: number, h: number, dx: number, dy: num
 
 // ---------- whole-document transforms ----------
 
+/** Pixels and where they go in the document. */
+export interface Placed {
+  canvas: HTMLCanvasElement;
+  x: number;
+  y: number;
+}
+
 /**
- * Applies a matrix to every layer, mask and the selection, and sets the new document size.
- * Type layers are re-rendered when the matrix is a uniform scale, otherwise turned into pixels.
+ * Makes new pixels directly instead of resampling them through the transform's matrix (Scale2x, Restore Pixel Size).
+ * Whatever it leaves out is drawn through the matrix as usual.
  */
+interface Resampler {
+  /** A layer's pixels lying at (x, y): the new pixels and their place, or null when nothing is left of them. */
+  layer: (src: HTMLCanvasElement, x: number, y: number) => Placed | null;
+  /** Send layer masks through `layer` too (they lie where their layer does), or through `mask` when given. */
+  masks?: boolean;
+  mask?: (src: HTMLCanvasElement, x: number, y: number) => Placed | null;
+  /** A document-sized canvas (the selection, an adjustment layer's mask) at the new size. */
+  plane?: (src: HTMLCanvasElement) => HTMLCanvasElement;
+}
+
+const asMask = (canvas: HTMLCanvasElement, enabled: boolean): LayerMask => ({ canvas, ctx: canvas.getContext('2d')!, enabled });
+
 /**
- * Transforms every layer on every frame by m and sets the canvas to w × h. `render`, for a whole-number scale, makes a
- * layer's new pixels itself (Scale2x) instead of resampling them through m.
+ * Transforms every layer, mask and frame by m (old document coords to new ones), and the selection and slices, and sets the canvas
+ * to w × h. Type layers are re-rendered when m is a uniform scale, otherwise turned into pixels. `resample` makes the new
+ * pixels itself instead of resampling them through m; m must still describe the change, for type layers.
  */
-function transformDocument(
-  doc: Doc,
-  label: string,
-  icon: string,
-  m: Mat,
-  w: number,
-  h: number,
-  interp: Interp | boolean,
-  render?: (src: HTMLCanvasElement) => HTMLCanvasElement,
-) {
+function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: number, h: number, interp: Interp | boolean, resample?: Resampler) {
   const oldSel = doc.selection.active ? doc.selection.canvas : null;
   const uniform = Math.abs(m[1]) < 1e-12 && Math.abs(m[2]) < 1e-12 && m[0] > 0 && Math.abs(m[0] - m[3]) < 1e-9;
   doc.structural(
@@ -119,23 +132,44 @@ function transformDocument(
             return;
           }
           const ml = multiply(m, translate(l.x, l.y));
-          const r = boundsThrough(ml, l.canvas.width, l.canvas.height);
-          const mask = l.mask ? transformMask(l.mask, ml, r, interp) : null;
+          let out: Placed | null;
+          if (resample) out = resample.layer(l.canvas, l.x, l.y);
+          else {
+            const r = boundsThrough(ml, l.canvas.width, l.canvas.height);
+            out = { canvas: renderThrough(l.canvas, ml, r, interp), x: r.x, y: r.y };
+          }
           l.kind = 'raster';
           l.text = null;
-          l.setCanvas(render ? render(l.canvas) : renderThrough(l.canvas, ml, r, interp), r.x, r.y, mask);
+          if (!out) {
+            l.setCanvas(createCanvas(1, 1).canvas, 0, 0, l.mask ? createMask(1, 1, true) : null);
+            return;
+          }
+          const r = { x: out.x, y: out.y, w: out.canvas.width, h: out.canvas.height };
+          let mask: LayerMask | null = null;
+          if (l.mask) {
+            // a mask lies where its layer does, so the same resampling puts it in the same place
+            const same = resample?.masks && l.mask.canvas.width === l.canvas.width && l.mask.canvas.height === l.canvas.height;
+            const mo = same ? (resample!.mask ?? resample!.layer)(l.mask.canvas, l.x, l.y) : null;
+            mask = mo && mo.x === r.x && mo.y === r.y && mo.canvas.width === r.w && mo.canvas.height === r.h ? asMask(mo.canvas, l.mask.enabled) : transformMask(l.mask, ml, r, interp);
+          }
+          l.setCanvas(out.canvas, out.x, out.y, mask);
         } else if (l.mask) {
-          l.mask = transformMask(l.mask, m, { x: 0, y: 0, w, h }, interp);
+          // areas the new mask does not reach reveal, as with any other transform
+          l.mask = resample?.plane ? shiftDocMask(asMask(resample.plane(l.mask.canvas), l.mask.enabled), w, h, 0, 0) : transformMask(l.mask, m, { x: 0, y: 0, w, h }, interp);
           l.touch();
         }
       });
       doc.setSize(w, h);
+      doc.slices = transformSlices(doc.slices, m);
       if (oldSel) {
         const s = doc.selection;
-        smoothing(s.ctx, interp !== 'nearest' && interp !== false);
-        s.ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
-        s.ctx.drawImage(oldSel, 0, 0);
-        s.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        if (resample?.plane) s.ctx.drawImage(resample.plane(oldSel), 0, 0);
+        else {
+          smoothing(s.ctx, interp !== 'nearest' && interp !== false);
+          s.ctx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+          s.ctx.drawImage(oldSel, 0, 0);
+          s.ctx.setTransform(1, 0, 0, 1, 0, 0);
+        }
         s.recomputeBounds(null);
       }
     },
@@ -160,15 +194,59 @@ export function imgCanvas(img: Img): HTMLCanvasElement {
   return c.canvas;
 }
 
+/** All of a canvas's pixels. */
+const pixelsOf = (c: HTMLCanvasElement): ImageData => c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height);
+
 /** Scales the whole image 2× or 3× with Scale2x / Scale3x: pixel art keeps smooth diagonals instead of turning blocky. */
 export function smartScale(doc: Doc, k: 2 | 3) {
   const w = doc.width * k;
   const h = doc.height * k;
   if (w * h > 268_000_000) fail('That size is too large. Images can be up to about 268 megapixels.');
   const algo = k === 2 ? scale2x : scale3x;
-  transformDocument(doc, `Scale${k}x`, 'image', [k, 0, 0, k, 0, 0], w, h, 'nearest', (src) =>
-    imgCanvas(algo(src.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, src.width, src.height))),
-  );
+  transformDocument(doc, `Scale${k}x`, 'image', [k, 0, 0, k, 0, 0], w, h, 'nearest', {
+    layer: (src, x, y) => ({ canvas: imgCanvas(algo(pixelsOf(src))), x: x * k, y: y * k }),
+  });
+}
+
+/**
+ * Restore Pixel Size: shrinks pixel art that was enlarged, each art pixel a block of `scale` × `scale` pixels, back to
+ * one pixel per art pixel. Every layer, mask and frame and the selection shrink along the same grid, whose first whole
+ * block starts at (x, y); part blocks at the edges of the image are cut off. Each new pixel is the median colour of the
+ * inside of its block, which JPEG blur and stray marks barely move. With `mergeColors`, colours that many apart or
+ * less in every channel then merge into the most used of them, across every layer and frame: what is left of JPEG
+ * noise goes, and the art keeps a clean palette.
+ */
+export function restorePixelSize(doc: Doc, grid: Grid, o: { mergeColors?: number } = {}) {
+  const g = normalGrid(grid);
+  if (g.scale < 2) fail('The pixel size must be 2 or more.');
+  const { width: w, height: h } = gridSize(doc.width, doc.height, g);
+  if (w < 1 || h < 1) fail('The pixel size is larger than the image.');
+  const k = g.scale;
+  const tol = Math.max(0, Math.round(o.mergeColors ?? 0));
+  const shrink = (src: HTMLCanvasElement, x: number, y: number) => shrinkPlaced(pixelsOf(src), x, y, g);
+  // one colour map for the whole document, so a colour becomes the same colour on every layer and frame
+  let map: Map<number, number> | null = null;
+  if (tol > 0) {
+    const counts = new Map<number, number>();
+    doc.forEachCel((l) => {
+      if (!isRaster(l) || (l.kind === 'text' && l.text && !l.mask)) return;
+      const r = shrink(l.canvas, l.x, l.y);
+      if (r) countImageColors(r.img, counts);
+    });
+    map = nearColorMap(counts, tol);
+  }
+  const placed = (r: ReturnType<typeof shrink>): Placed | null => r && { canvas: imgCanvas(r.img), x: r.x, y: r.y };
+  transformDocument(doc, 'Restore Pixel Size', 'grid', [1 / k, 0, 0, 1 / k, -g.x / k, -g.y / k], w, h, 'nearest', {
+    layer: (src, x, y) => {
+      const r = shrink(src, x, y);
+      if (r && map) remapColors(r.img, map);
+      return placed(r);
+    },
+    masks: true,
+    // masks are levels of grey, not colours: they shrink but never merge
+    mask: (src, x, y) => placed(shrink(src, x, y)),
+    plane: (src) => imgCanvas(shrinkToGrid(pixelsOf(src), g)),
+  });
 }
 
 /** Rotates the whole image. Multiples of 90° are lossless. */
@@ -240,6 +318,7 @@ export function canvasSize(doc: Doc, w: number, h: number, ax: number, ay: numbe
         }
       });
       doc.setSize(w, h);
+      doc.slices = offsetSlices(doc.slices, dx, dy);
       if (oldSel) {
         doc.selection.ctx.drawImage(oldSel, dx, dy);
         doc.selection.recomputeBounds(null);
@@ -285,6 +364,7 @@ export function cropDocument(doc: Doc, r: Rect, deletePixels = true, label = 'Cr
         }
       });
       doc.setSize(r.w, r.h);
+      doc.slices = offsetSlices(doc.slices, -r.x, -r.y);
       if (oldSel) {
         doc.selection.ctx.drawImage(oldSel, -r.x, -r.y);
         doc.selection.recomputeBounds(null);
@@ -456,6 +536,106 @@ export function rotateLayer(doc: Doc, layer: RasterLayer, degrees: 90 | -90 | 18
   transformLayer(doc, layer, m, false, degrees === 180 ? 'Rotate 180°' : degrees === 90 ? 'Rotate 90° CW' : 'Rotate 90° CCW', degrees === -90 ? 'rotate-ccw' : 'rotate-cw');
 }
 
+// ---------- frames ----------
+
+/** Raster layers with their own pixels on each frame: the ones whose drawing can move frame by frame. */
+export function perFrameLayers(doc: Doc): RasterLayer[] {
+  return doc.layers.filter((l): l is RasterLayer => isRaster(l) && l.animated);
+}
+
+/** The box around what is drawn on each of the given frames, on the given layers, or null where nothing is. */
+export function frameBoxes(doc: Doc, frames: number[], layers: RasterLayer[]): (Rect | null)[] {
+  return frames.map((i) =>
+    doc.withFrame(i, () => {
+      let box: Rect | null = null;
+      for (const l of layers) {
+        const data = readPixels(l.ctx, { x: 0, y: 0, w: l.canvas.width, h: l.canvas.height });
+        box = union(box, data ? alphaBounds(data, 0, l.x, l.y) : null);
+      }
+      return box;
+    }),
+  );
+}
+
+/**
+ * The per-frame layers that hold the same picture on every frame, such as a ground shadow drawn on each: they say
+ * nothing about what changes from frame to frame. Very large animations are not looked through (none count).
+ */
+export function steadyLayers(doc: Doc, layers: RasterLayer[]): Set<RasterLayer> {
+  const n = doc.frames.length;
+  const out = new Set(layers.filter((l) => l.animated));
+  if (n < 2 || !out.size || n * doc.width * doc.height * out.size > 64_000_000) return new Set();
+  // what a layer shows on a frame, wherever on its canvas it lies: its box on the document and a hash of its pixels
+  const look = (l: RasterLayer): string => {
+    const data = readPixels(l.ctx, { x: 0, y: 0, w: l.canvas.width, h: l.canvas.height });
+    const b = data ? alphaBounds(data, 0, l.x, l.y) : null;
+    if (!b) return 'empty';
+    const px = l.ctx.getImageData(b.x - l.x, b.y - l.y, b.w, b.h).data;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < px.length; i++) h = Math.imul(h ^ px[i], 0x01000193);
+    return `${b.x},${b.y},${b.w},${b.h}:${h >>> 0}`;
+  };
+  const first = new Map<RasterLayer, string>();
+  for (let i = 0; i < n && out.size; i++) {
+    doc.withFrame(i, () => {
+      for (const l of [...out]) {
+        const k = look(l);
+        const was = first.get(l);
+        if (was === undefined) first.set(l, k);
+        else if (was !== k) out.delete(l);
+      }
+    });
+  }
+  return out;
+}
+
+/** Frame i flattened with the given layers moved by `by`, for previews: a new canvas, and the document is left as it was. */
+export function renderFrameMoved(doc: Doc, i: number, layers: RasterLayer[], by: Point): HTMLCanvasElement {
+  return doc.withFrame(i, () => {
+    const at = layers.map((l) => ({ x: l.x, y: l.y }));
+    try {
+      for (const l of layers) {
+        l.x += by.x;
+        l.y += by.y;
+      }
+      return cloneCanvas(doc.renderFrame(i)).canvas;
+    } finally {
+      layers.forEach((l, j) => {
+        l.x = at[j].x;
+        l.y = at[j].y;
+      });
+    }
+  });
+}
+
+/**
+ * Align Frames: moves what is drawn on each frame by its offset (frame index to offset), on the given layers, as one undo
+ * step. Only the cels' places change, not their pixels. Returns false when nothing would move.
+ */
+export function moveFrameContent(doc: Doc, offsets: Map<number, Point>, layers: RasterLayer[], label = 'Align Frames'): boolean {
+  const moving = layers.filter((l) => l.animated && doc.layers.includes(l));
+  if (!moving.length || ![...offsets.values()].some((o) => o.x || o.y)) return false;
+  for (const l of moving) if (l.locked) fail(`"${l.name}" is locked.`);
+  doc.structural(
+    label,
+    () => {
+      doc.eachFrame((i) => {
+        const o = offsets.get(i);
+        if (!o || (!o.x && !o.y)) return;
+        for (const l of moving) {
+          l.x += o.x;
+          l.y += o.y;
+        }
+      });
+      // thumbnails redraw
+      for (const l of moving) l.touch();
+    },
+    'move',
+    0,
+  );
+  return true;
+}
+
 // ---------- layers ----------
 
 export function newLayer(doc: Doc, name?: string): RasterLayer {
@@ -496,6 +676,9 @@ export function mergeDown(doc: Doc) {
   if (i <= 0 || !lower) fail('There is no layer below to merge into.');
   if (!isRaster(lower)) fail('The layer below is an adjustment layer, which has no pixels to merge into.');
   const lo = lower as RasterLayer;
+  // a reference layer never exports: merging into or out of one would hide art from exports, or bake a sketch in
+  if (upper!.reference) fail(`"${upper!.name}" is a reference layer, so it doesn't merge. Turn off Layer › Reference Layer first to merge it.`);
+  if (lo.reference) fail(`The layer below, "${lo.name}", is a reference layer, which never exports. Move this layer under it, or turn off Layer › Reference Layer, to merge.`);
   if (lo.locked) fail(`"${lo.name}" is locked.`);
   if (!upper!.visible) fail('The layer is hidden. Show it before merging.');
   if (!lo.visible) fail('The layer below is hidden. Show it before merging.');
@@ -560,16 +743,20 @@ function flattenedLayer(doc: Doc, layers: Layer[], name: string): RasterLayer {
 }
 
 export function mergeVisible(doc: Doc) {
-  const vis = doc.layers.filter((l) => l.visible);
+  // reference layers never export, so they stay as they are (the merged picture leaves them out too)
+  const vis = doc.layers.filter((l) => l.visible && !l.reference);
   if (vis.length < 2) fail('Merging needs at least two visible layers.');
   const merged = flattenedLayer(doc, vis, isRaster(vis[0]) ? vis[0].name : 'Merged');
   doc.structural(
     'Merge Visible',
     () => {
-      const at = doc.indexOf(vis[0]);
-      const keep = doc.layers.filter((l) => !l.visible);
-      doc.layers = keep;
-      doc.layers.splice(Math.min(at, keep.length), 0, merged);
+      // the merged picture goes where the lowest merged layer was. Of the layers that sat between the merged ones,
+      // reference layers (a sketch under the ink) go under it, where they can't cover the art; hidden ones go over it
+      const at = vis.map((l) => doc.indexOf(l));
+      const lo = Math.min(...at);
+      const hi = Math.max(...at);
+      const between = doc.layers.slice(lo, hi + 1).filter((l) => !vis.includes(l));
+      doc.layers = [...doc.layers.slice(0, lo), ...between.filter((l) => l.reference), merged, ...between.filter((l) => !l.reference), ...doc.layers.slice(hi + 1)];
       doc.activeId = merged.id;
       doc.editMask = false;
     },
@@ -578,11 +765,16 @@ export function mergeVisible(doc: Doc) {
 }
 
 export function flattenImage(doc: Doc) {
-  const l = flattenedLayer(doc, doc.layers.filter((x) => x.visible), 'Background');
+  const flat = doc.layers.filter((x) => x.visible && !x.reference);
+  const l = flattenedLayer(doc, flat, 'Background');
   doc.structural(
     'Flatten Image',
     () => {
-      doc.layers = [l];
+      // reference layers stay (they never export): those above the top flattened layer stay above the picture,
+      // the rest go under it, where they can't cover the art
+      const top = flat.length ? Math.max(...flat.map((x) => doc.indexOf(x))) : doc.layers.length - 1;
+      const refs = (from: number, to: number) => doc.layers.slice(from, to).filter((x) => x.reference);
+      doc.layers = [...refs(0, top), l, ...refs(top + 1, doc.layers.length)];
       doc.activeId = l.id;
       doc.editMask = false;
     },

@@ -6,9 +6,31 @@ import { saveSettings, settings, type ThemeId } from '../../app/settings';
 import { isElectron } from '../../platform';
 import { Dialog, row } from '../dialog';
 import { h } from '../dom';
+import { toast } from '../feedback';
 import { checkbox, Dropdown, NumberField, segmented } from '../widgets';
 
 type Scale = 'system' | 'crisp' | number;
+
+/**
+ * Turns the isometric tile grid on or off (without saving). Isometric tiles are 2:1, so turning it on
+ * while the tiles are square halves their height. Returns true when it changed the tile size.
+ */
+export function setTileIso(on: boolean): boolean {
+  settings.tileIso = on;
+  if (!on || settings.tileW !== settings.tileH || settings.tileW < 2) return false;
+  settings.tileH = Math.round(settings.tileW / 2);
+  return true;
+}
+
+/** For a menu command: the isometric tile grid on or off. Turning it on shows the tile grid too. */
+export function toggleTileIso() {
+  const on = !settings.tileIso;
+  const resized = setTileIso(on);
+  if (on) settings.tileGrid = true;
+  saveSettings();
+  app.events.emit('settings', undefined);
+  if (resized) toast(`Isometric tiles are 2:1, so the tile grid is now ${settings.tileW} × ${settings.tileH}.`, 'info', 3200);
+}
 
 export async function preferencesDialog() {
   const changed = () => {
@@ -76,6 +98,15 @@ export async function preferencesDialog() {
     settings.tileH = v;
     changed();
   } });
+  const tileIso = checkbox(
+    'Isometric tiles (diamonds)',
+    settings.tileIso,
+    (v) => {
+      if (setTileIso(v)) tileH.set(settings.tileH);
+      changed();
+    },
+    'Draws a diamond in every tile. 2:1 sizes such as 32 × 16 give the usual isometric grid.',
+  );
   const history = new NumberField({ min: 10, max: 500, value: settings.historyLimit, width: 60, onChange: (v) => {
     settings.historyLimit = v;
     for (const d of app.docs) d.history.limit = v;
@@ -115,6 +146,7 @@ export async function preferencesDialog() {
       changed();
     }).el),
     row('Tile size', tileW.el, h('span', { class: 'unit' }, '×'), tileH.el, h('span', { class: 'unit' }, 'px')),
+    row('', tileIso.el),
     row('', checkbox('Mouse wheel zooms (instead of scrolling)', settings.wheelZooms, (v) => {
       settings.wheelZooms = v;
       changed();

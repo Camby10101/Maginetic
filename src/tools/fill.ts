@@ -6,6 +6,7 @@ import { luma, toHex, type RGB } from '../core/color';
 import { floodMask, layerPixelsDocSpace, maskToCanvas } from '../core/floodfill';
 import { intersect, snapOut, type Point, type Rect } from '../core/geom';
 import { maskOrigin, RasterLayer } from '../core/layer';
+import { evenLinePoints, lineRatioLabel, snapPixelLine } from '../core/snap';
 import { svgFilter } from '../core/svgfilters';
 import { pixelCursor } from '../view/cursors';
 import type { CanvasView } from '../view/view';
@@ -455,6 +456,8 @@ export class ShapeTool extends BufferTool {
   private last: Rect | null = null;
   private alt = false;
   private shift = false;
+  /** The ratio of the pixel line being dragged ("2:1"), shown beside the pointer while its steps are even. */
+  private ratio: string | null = null;
 
   constructor(app: App, private kind: ShapeKind) {
     super(app);
@@ -462,6 +465,7 @@ export class ShapeTool extends BufferTool {
     this.name = kind === 'rect' ? 'Rectangle' : kind === 'ellipse' ? 'Ellipse' : 'Line';
     this.icon = this.id;
     this.opts = toolOptions(this.id, { style: kind === 'line' ? 'stroke' : 'fill', width: kind === 'line' ? 3 : 2, antialias: true, opacity: 100, newLayer: false });
+    if (kind === 'line') this.hint = 'Drag to draw a line. Shift snaps it to 45°, or with Anti-alias off to clean pixel steps (2:1, 3:1…).';
   }
 
   options(): OptSpec[] {
@@ -508,7 +512,12 @@ export class ShapeTool extends BufferTool {
     if (this.shift) {
       const dx = x1 - x0;
       const dy = y1 - y0;
-      if (this.kind === 'line') {
+      if (this.kind === 'line' && !this.opts.antialias) {
+        // pixel lines snap to the nearest clean ratio (1:1, 2:1, 3:1…), a whole number of steps long
+        const l = snapPixelLine(dx, dy);
+        x1 = x0 + l.dx;
+        y1 = y0 + l.dy;
+      } else if (this.kind === 'line') {
         const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
         const len = Math.hypot(dx, dy);
         x1 = x0 + Math.round(Math.cos(ang) * len);
@@ -549,6 +558,7 @@ export class ShapeTool extends BufferTool {
     const rw = Math.abs(g.x1 - g.x0);
     const rh = Math.abs(g.y1 - g.y0);
     let bounds: Rect = { x: Math.floor(rx0) - pad, y: Math.floor(ry0) - pad, w: Math.ceil(rw) + pad * 2 + 1, h: Math.ceil(rh) + pad * 2 + 1 };
+    this.ratio = null;
     if (this.kind === 'line') {
       if (aa) {
         ctx.strokeStyle = strokeCol;
@@ -558,7 +568,10 @@ export class ShapeTool extends BufferTool {
         ctx.moveTo(g.x0, g.y0);
         ctx.lineTo(g.x1, g.y1);
         ctx.stroke();
-      } else this.pixelLine(ctx, g.x0, g.y0, g.x1, g.y1, Math.max(1, Math.round(w)), strokeCol);
+      } else {
+        this.pixelLine(ctx, evenLinePoints(g.x0, g.y0, g.x1, g.y1), Math.max(1, Math.round(w)), strokeCol);
+        this.ratio = lineRatioLabel(g.x1 - g.x0, g.y1 - g.y0);
+      }
     } else if (this.kind === 'rect') {
       // pixel shapes include the end pixel, smooth shapes span the drag exactly
       const x = rx0;
@@ -636,29 +649,36 @@ export class ShapeTool extends BufferTool {
     }
   }
 
-  private pixelLine(ctx: Ctx, x0: number, y0: number, x1: number, y1: number, w: number, col: string) {
+  /** A hard pixel line: a w × w square on each of its pixels (laid in even steps, see evenLinePoints). */
+  private pixelLine(ctx: Ctx, points: [number, number][], w: number, col: string) {
     ctx.fillStyle = col;
     const off = Math.floor((w - 1) / 2);
-    const dx = Math.abs(x1 - x0);
-    const dy = -Math.abs(y1 - y0);
-    const sx = x0 < x1 ? 1 : -1;
-    const sy = y0 < y1 ? 1 : -1;
-    let err = dx + dy;
-    let x = x0;
-    let y = y0;
-    for (let guard = 0; guard < 200000; guard++) {
-      ctx.fillRect(x - off, y - off, w, w);
-      if (x === x1 && y === y1) break;
-      const e2 = 2 * err;
-      if (e2 >= dy) {
-        err += dy;
-        x += sx;
-      }
-      if (e2 <= dx) {
-        err += dx;
-        y += sy;
-      }
-    }
+    for (const [x, y] of points) ctx.fillRect(x - off, y - off, w, w);
+  }
+
+  /** Pressing or letting go of Shift or Alt mid-drag changes the shape straight away. */
+  private modifier(e: KeyboardEvent, down: boolean) {
+    if (e.repeat || !this.live || !this.a || !this.b) return;
+    if (e.key === 'Shift') this.shift = down;
+    else if (e.key === 'Alt') this.alt = down;
+    else return;
+    this.draw();
+    this.view.requestOverlay();
+  }
+
+  keyDown(e: KeyboardEvent): boolean {
+    if (super.keyDown(e)) return true;
+    this.modifier(e, true);
+    return false;
+  }
+
+  keyUp(e: KeyboardEvent): boolean {
+    this.modifier(e, false);
+    return false;
+  }
+
+  overlay(_ctx: CanvasRenderingContext2D, view: CanvasView) {
+    if (this.live && this.b && this.ratio) view.showCursorLabel(this.ratio);
   }
 
   up() {
@@ -666,6 +686,7 @@ export class ShapeTool extends BufferTool {
     const had = !!this.b;
     this.a = null;
     this.b = null;
+    this.ratio = null;
     if (!had) {
       this.abort();
       return;

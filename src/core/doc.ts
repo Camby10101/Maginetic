@@ -3,6 +3,7 @@ import type { RGB } from './color';
 import { Compositor } from './compositor';
 import { Emitter, uid } from './events';
 import { intersect, type Mat, type Rect } from './geom';
+import { mirrorSliceFrames, remapSlices, slicesAfterDelete, slicesAfterInsert, type Slice } from './slices';
 import {
   capturePixels,
   FnEntry,
@@ -80,6 +81,8 @@ export interface DocEvents extends Record<string, unknown> {
   frame: void;
   /** Frames or tags were added, removed, reordered or retimed. */
   frames: void;
+  /** Slices were added, removed or changed. */
+  slices: void;
 }
 
 /** One animation frame. Layers keep their pixels for it in their cels, keyed by `id`. */
@@ -100,6 +103,8 @@ export interface Tag {
   to: number;
   color: string;
   dir: TagDir;
+  /** How many times the tag plays before it stops, as in Aseprite: 0 or missing loops forever, 1 plays once. */
+  repeat?: number;
 }
 
 export const TAG_COLORS = ['#e0565b', '#f2a541', '#f7e26b', '#5fcf80', '#4fa3e0', '#9a6bd8', '#e86fb3', '#8a8f9e'];
@@ -146,7 +151,12 @@ export interface DocState {
   frames: Frame[];
   frameIndex: number;
   tags: Tag[];
+  slices: Slice[];
 }
+
+/** A deep copy of slices, so history states never share keys with the document. */
+export const cloneSlices = (slices: Slice[]): Slice[] =>
+  slices.map((s) => ({ ...s, keys: s.keys.map((k) => ({ ...k, center: k.center && { ...k.center }, pivot: k.pivot && { ...k.pivot } })) }));
 
 export class PixelTx {
   private before: ImageData;
@@ -209,6 +219,8 @@ export class Doc {
   frames: Frame[] = [{ id: uid('F'), duration: 100 }];
   frameIndex = 0;
   tags: Tag[] = [];
+  /** Named boxes a game reads back: hitboxes, hurtboxes, pivots, 9-slice panels. Their keys follow the frames. */
+  slices: Slice[] = [];
   /** The frame whose cels the layers hold right now (it differs from the current one only inside withFrame). */
   private loaded: string;
   /** True while the layers hold another frame for a moment (rendering thumbnails, onion skins, exports). */
@@ -457,15 +469,15 @@ export class Doc {
   }
 
   /**
-   * Frame i flattened, without live previews. `only` limits the layers drawn (onion skins draw
-   * animated layers only). The canvas is shared: copy it before the next call.
+   * Frame i flattened, without live previews or reference layers. `only` limits the layers drawn (onion
+   * skins draw animated layers only). The canvas is shared: copy it before the next call.
    * `live` draws the edit in progress (a stroke being painted), for the current frame only.
    */
   renderFrame(i: number, only?: (l: Layer) => boolean, live = false): HTMLCanvasElement {
     live = live && i === this.frameIndex && !!this.live;
     let c = live ? this.liveComp : this.frameComp;
     if (!c) {
-      c = new Compositor(this, { live });
+      c = new Compositor(this, { live, refs: false });
       if (live) this.liveComp = c;
       else this.frameComp = c;
     }
@@ -526,6 +538,7 @@ export class Doc {
           l.cels.set(f.id, copy && c ? cloneCel(c) : emptyCel());
         }
         this.tags = tagsAfterInsert(this.tags, this.frameIndex);
+        this.slices = slicesAfterInsert(this.slices, this.frameIndex);
         this.frames.splice(this.frameIndex + 1, 0, f);
         this.frameIndex++;
         this.load(f.id, true);
@@ -552,6 +565,7 @@ export class Doc {
         for (const i of list) {
           const f = this.frames[i];
           for (const l of this.layers) if (isRaster(l)) l.cels.delete(f.id);
+          this.slices = slicesAfterDelete(this.slices, i, this.frames.length);
           this.frames.splice(i, 1);
           this.tags = tagsAfterDelete(this.tags, i);
         }
@@ -575,9 +589,12 @@ export class Doc {
       'Reverse Frames',
       () => {
         const cur = this.frame;
+        const old = this.frames.slice();
         const run = this.frames.slice(lo, hi + 1).reverse();
         this.frames.splice(lo, run.length, ...run);
         this.frameIndex = this.frames.indexOf(cur);
+        // slice boxes belong to the drawings, so they go with their frames
+        this.slices = remapSlices(this.slices, this.frames.map((f) => old.indexOf(f)));
       },
       'film',
       0,
@@ -599,8 +616,10 @@ export class Doc {
       () => {
         this.stash();
         const cur = this.frame.id;
+        const old = this.frames.slice();
         const run = this.frames.splice(a, n);
         this.frames.splice(to, 0, ...run);
+        this.slices = remapSlices(this.slices, this.frames.map((f) => old.indexOf(f)));
         this.frameIndex = this.frames.findIndex((f) => f.id === cur);
         this.load(cur, true);
       },
@@ -624,13 +643,115 @@ export class Doc {
     );
   }
 
+  /**
+   * Adds animations after the last frame, as the character creator does: for each, `frames` new frames of `ms`
+   * each under a tag of its own. Animated layers get empty cels, or copies of frame `copyFrom`'s drawing so
+   * every move starts from that pose. Goes to the first new frame. One undoable step.
+   */
+  appendAnimations(anims: { name: string; frames: number; ms: number; dir?: TagDir; repeat?: number }[], copyFrom: number | null = null, label = 'Add Character Moves') {
+    const total = anims.reduce((s, a) => s + Math.max(0, a.frames), 0);
+    if (!total) return;
+    this.stash();
+    const src = copyFrom !== null ? this.frames[copyFrom] ?? null : null;
+    let bytes = 0;
+    if (src) {
+      for (const l of this.layers) {
+        const c = isRaster(l) && l.animated ? l.cels.get(src.id) : undefined;
+        if (c) bytes += c.canvas.width * c.canvas.height * 4 * total;
+      }
+    }
+    this.structural(
+      label,
+      () => {
+        const first = this.frames.length;
+        for (const a of anims) {
+          if (a.frames < 1) continue;
+          const from = this.frames.length;
+          for (let i = 0; i < a.frames; i++) {
+            const f: Frame = { id: uid('F'), duration: Math.max(10, Math.round(a.ms)) };
+            for (const l of this.layers) {
+              if (!isRaster(l) || !l.animated) continue;
+              const c = src ? l.cels.get(src.id) : undefined;
+              l.cels.set(f.id, c ? cloneCel(c) : emptyCel());
+            }
+            this.frames.push(f);
+          }
+          const t: Tag = { id: uid('T'), name: a.name, from, to: this.frames.length - 1, color: TAG_COLORS[this.tags.length % TAG_COLORS.length], dir: a.dir ?? 'forward' };
+          if (a.repeat && a.repeat > 0) t.repeat = a.repeat;
+          this.tags.push(t);
+        }
+        // the new frames have the slice boxes of the pose they start from (or of the last frame)
+        const from = src ? this.frames.indexOf(src) : -1;
+        this.slices = remapSlices(this.slices, this.frames.map((_, i) => (i < first ? i : from)));
+        this.frameIndex = first;
+        this.load(this.frames[first].id, true);
+      },
+      'tag',
+      bytes,
+    );
+  }
+
+  /**
+   * Copies a tag's frames to the end of the animation mirrored, left to right ('h') or top to bottom ('v'), under a
+   * new tag that plays the same way: walk-right becomes walk-left. Layers shared by every frame stay as they are;
+   * slice boxes on the frames are mirrored too. Goes to the first copy. One undoable step; null if there is no such tag.
+   */
+  mirrorTag(id: string, name: string, axis: 'h' | 'v' = 'h'): Tag | null {
+    const src = this.tags.find((t) => t.id === id);
+    if (!src) return null;
+    this.stash();
+    const run = this.frames.slice(src.from, src.to + 1);
+    let bytes = 0;
+    for (const l of this.layers) {
+      if (!isRaster(l) || !l.animated) continue;
+      for (const f of run) {
+        const c = l.cels.get(f.id);
+        if (c) bytes += c.canvas.width * c.canvas.height * 4;
+      }
+    }
+    const used = new Set(this.tags.map((t) => t.color));
+    const tag: Tag = {
+      id: uid('T'),
+      name,
+      from: this.frames.length,
+      to: this.frames.length + run.length - 1,
+      color: TAG_COLORS.find((c) => !used.has(c)) ?? TAG_COLORS[this.tags.length % TAG_COLORS.length],
+      dir: src.dir,
+    };
+    if (src.repeat) tag.repeat = src.repeat;
+    this.structural(
+      'Mirror Tag',
+      () => {
+        const first = this.frames.length;
+        for (const f of run) {
+          const copy: Frame = { id: uid('F'), duration: f.duration };
+          for (const l of this.layers) {
+            if (!isRaster(l) || !l.animated) continue;
+            const c = l.cels.get(f.id);
+            l.cels.set(copy.id, c ? mirroredCel(c, axis, this.width, this.height) : emptyCel());
+          }
+          this.frames.push(copy);
+        }
+        this.tags.push(tag);
+        this.slices = mirrorSliceFrames(this.slices, src.from, src.to, first, axis, this.width, this.height);
+        this.frameIndex = first;
+        this.load(this.frames[first].id, true);
+      },
+      axis === 'h' ? 'flip-h' : 'flip-v',
+      bytes,
+    );
+    return tag;
+  }
+
   /** Adds a tag over frames from..to (one undo step) and returns it. */
-  addTag(from: number, to: number, name?: string, o: { color?: string; dir?: TagDir } = {}): Tag {
+  addTag(from: number, to: number, name?: string, o: { color?: string; dir?: TagDir; repeat?: number } = {}): Tag {
     const lo = Math.max(0, Math.min(from, to));
     const hi = Math.min(this.frames.length - 1, Math.max(from, to));
     const used = new Set(this.tags.map((t) => t.color));
     const color = o.color ?? TAG_COLORS.find((c) => !used.has(c)) ?? TAG_COLORS[this.tags.length % TAG_COLORS.length];
     const t: Tag = { id: uid('T'), name: name ?? this.nextTagName(), from: lo, to: hi, color, dir: o.dir ?? 'forward' };
+    const repeat = Math.round(o.repeat ?? 0);
+    if (repeat > 0) t.repeat = Math.min(65535, repeat);
     this.structural('New Tag', () => this.tags.push(t), 'tag', 0);
     return t;
   }
@@ -667,6 +788,27 @@ export class Doc {
     let best: Tag | null = null;
     for (const t of this.tags) if (i >= t.from && i <= t.to && (!best || t.to - t.from < best.to - best.from)) best = t;
     return best;
+  }
+
+  // ---------- slices ----------
+
+  /** Adds a slice (one undo step). */
+  addSlice(s: Slice, label = 'New Slice') {
+    this.structural(label, () => this.slices.push(s), 'slice', 0);
+  }
+
+  /** Replaces a slice with what `fn` makes of it (one undo step); nothing happens when it comes back unchanged. */
+  updateSlice(id: string, fn: (s: Slice) => Slice, label = 'Slice Properties') {
+    const i = this.slices.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    const next = fn(this.slices[i]);
+    if (JSON.stringify(next) === JSON.stringify(this.slices[i])) return;
+    this.structural(label, () => (this.slices[i] = { ...next, id }), 'slice', 0);
+  }
+
+  removeSlice(id: string) {
+    if (!this.slices.some((s) => s.id === id)) return;
+    this.structural('Delete Slice', () => (this.slices = this.slices.filter((s) => s.id !== id)), 'trash', 0);
   }
 
   // ---------- pixel targets & transactions ----------
@@ -901,6 +1043,7 @@ export class Doc {
       frames: this.frames.map((f) => ({ ...f })),
       frameIndex: this.frameIndex,
       tags: this.tags.map((t) => ({ ...t })),
+      slices: cloneSlices(this.slices),
       layers: this.layers.map((layer) => {
         const s: LayerSnapshot = {
           layer,
@@ -935,6 +1078,7 @@ export class Doc {
     this.frames = s.frames.map((f) => ({ ...f }));
     this.frameIndex = s.frameIndex;
     this.tags = s.tags.map((t) => ({ ...t }));
+    this.slices = cloneSlices(s.slices);
     this.loaded = this.frames[this.frameIndex].id;
     this.stampAll++;
     this.layers = s.layers.map((ls) => {
@@ -962,6 +1106,7 @@ export class Doc {
     this.events.emit('active', undefined);
     this.events.emit('frames', undefined);
     this.events.emit('frame', undefined);
+    this.events.emit('slices', undefined);
   }
 
   /**
@@ -978,6 +1123,7 @@ export class Doc {
     this.events.emit('selection', undefined);
     this.events.emit('frames', undefined);
     this.events.emit('frame', undefined);
+    this.events.emit('slices', undefined);
     if (bytes === undefined) {
       // canvases the operation made: the after state's, counting each once
       const seen = new Set<HTMLCanvasElement>();
@@ -1008,6 +1154,30 @@ export class Doc {
     this.selection.resize(w, h);
     this.compositor.resize();
   }
+}
+
+/** A copy of a cel mirrored across the canvas (w × h): its pixels, its mask and where it sits. Type turns into pixels. */
+function mirroredCel(c: Cel, axis: 'h' | 'v', w: number, h: number): Cel {
+  const cw = c.canvas.width;
+  const ch = c.canvas.height;
+  // (a mask lies where its layer does, so it flips within the layer's box)
+  const flip = (src: HTMLCanvasElement) => {
+    const k = createCanvas(src.width, src.height);
+    k.ctx.setTransform(axis === 'h' ? -1 : 1, 0, 0, axis === 'v' ? -1 : 1, axis === 'h' ? cw : 0, axis === 'v' ? ch : 0);
+    k.ctx.drawImage(src, 0, 0);
+    k.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    return k;
+  };
+  const px = flip(c.canvas);
+  const m = c.mask ? flip(c.mask.canvas) : null;
+  return {
+    canvas: px.canvas,
+    x: axis === 'h' ? w - (c.x + cw) : c.x,
+    y: axis === 'v' ? h - (c.y + ch) : c.y,
+    mask: m && c.mask ? { canvas: m.canvas, ctx: m.ctx, enabled: c.mask.enabled } : null,
+    kind: 'raster',
+    text: null,
+  };
 }
 
 // ---------- factories ----------
@@ -1043,11 +1213,10 @@ export function documentFromCanvas(name: string, source: CanvasImageSource & { w
   return doc;
 }
 
-/** Renders the flattened document into a new canvas. */
+/** Renders the flattened current frame into a new canvas, as it would export (reference layers left out). */
 export function flattenToCanvas(doc: Doc): HTMLCanvasElement {
-  doc.compositor.invalidate(null);
-  doc.compositor.render();
+  const src = doc.renderFrame(doc.frameIndex, undefined, true);
   const c = createCanvas(doc.width, doc.height);
-  c.ctx.drawImage(doc.compositor.canvas, 0, 0);
+  c.ctx.drawImage(src, 0, 0);
   return c.canvas;
 }

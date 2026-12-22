@@ -46,6 +46,8 @@ const EXTRA_KEYS: { label: string; key: string }[] = [
   { label: 'Brush size smaller / bigger', key: '[ / ]' },
   { label: 'Brush hardness lower / higher', key: 'Shift+[ / Shift+]' },
   { label: 'Tool opacity 10% … 100%', key: '1 … 0' },
+  { label: 'Straight line on from the last point', key: 'Shift+click' },
+  { label: 'Snap that line to a clean ratio (1:1, 2:1 …)', key: 'Shift+Ctrl+click' },
   { label: 'Swap colors', key: 'X' },
   { label: 'Default colors', key: 'D' },
   { label: 'Show / hide panels', key: 'Tab' },

@@ -286,6 +286,7 @@ export class LayersPanel implements PanelContent {
       flags.append(pin);
     }
     if (isRaster(l) && l.alphaLocked) flags.append(icon('alpha'));
+    if (l.reference) flags.append(h('span', { class: 'lr-ref', dataset: { tip: 'Reference layer', tipSub: 'Shows while you draw, never exports' } }, 'Ref'));
     if (l.locked) flags.append(icon('lock'));
     const meta: string[] = [];
     if (l.blend !== 'normal') meta.push(BLEND_MODES.find((b) => b.id === l.blend)?.label ?? l.blend);
@@ -433,7 +434,7 @@ export class LayersPanel implements PanelContent {
     }
     items.push({ sep: true }, item('layer.selectPixels'));
     if (raster && l.kind === 'text') items.push(item('layer.rasterize'));
-    if (raster) items.push(item('anim.shared'));
+    if (raster) items.push(item('anim.shared'), item('layer.reference'));
     items.push({ sep: true }, item('layer.mergeDown'), item('layer.mergeVisible'), item('image.flatten'));
     return items;
   }

@@ -1,0 +1,192 @@
+/* Command palette (Ctrl+Shift+P): a search box over a list of every menu command. */
+
+.cmdp-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 72px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.cmdp {
+  display: flex;
+  flex-direction: column;
+  width: min(600px, calc(100vw - 32px));
+  max-height: min(480px, calc(100vh - 110px));
+  background: var(--c-bg1);
+  border: 1px solid var(--c-line-dark);
+  box-shadow: var(--raised), 5px 5px 0 var(--c-shadow-a);
+}
+
+.cmdp-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 8px 10px;
+  background: var(--c-head);
+  border-bottom: 1px solid var(--c-line-dark);
+  box-shadow: inset 0 1px 0 var(--c-bevel);
+  --ic-main: var(--c-head-text);
+}
+
+.cmdp-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  font-family: var(--font-pixel);
+  font-size: 15px;
+  color: var(--c-text);
+  background: var(--c-input);
+  border: 1px solid var(--c-line-dark);
+  box-shadow: inset 1px 1px 0 var(--c-bevel-lo);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.cmdp-input:focus {
+  border-color: var(--c-accent);
+}
+
+.cmdp-input::placeholder {
+  color: var(--c-text-off);
+}
+
+.cmdp-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 3px 0;
+}
+
+.cmdp-group {
+  padding: 6px 10px 2px;
+  font-family: var(--font-caps);
+  font-size: 10px;
+  letter-spacing: 0.4px;
+  color: var(--c-text-faint);
+  text-transform: uppercase;
+}
+
+.cmdp-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, max-content) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  height: 25px;
+  padding: 0 12px 0 8px;
+  color: var(--c-text);
+  white-space: nowrap;
+}
+
+.cmdp-row.on {
+  color: var(--c-on-accent);
+  background: var(--c-accent);
+  --ic-main: var(--c-on-accent);
+  --ic-acc: var(--c-on-accent);
+}
+
+/* commands that can't run right now, as in the menus */
+.cmdp-row.off {
+  color: var(--c-text-off);
+}
+
+.cmdp-row.off.on {
+  color: var(--c-text-off);
+  background: var(--c-bg4);
+  --ic-main: var(--c-text-off);
+  --ic-acc: var(--c-text-off);
+}
+
+.cmdp-row.off svg.px-icon {
+  opacity: 0.5;
+}
+
+.cmdp-icon {
+  display: flex;
+  justify-content: center;
+}
+
+.cmdp-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-pixel);
+  font-size: 14px;
+}
+
+.cmdp-label b {
+  color: var(--c-accent);
+  font-weight: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cmdp-row.on .cmdp-label b,
+.cmdp-row.off .cmdp-label b {
+  color: inherit;
+}
+
+.cmdp-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--c-text-faint);
+}
+
+.cmdp-row.on .cmdp-path {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.cmdp-row.off .cmdp-path {
+  color: inherit;
+}
+
+.cmdp-row kbd {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  color: var(--c-text-dim);
+}
+
+.cmdp-row.on kbd,
+.cmdp-row.off kbd {
+  color: inherit;
+}
+
+.cmdp-empty {
+  padding: 14px 12px;
+  color: var(--c-text-faint);
+}
+
+.cmdp-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--c-text-faint);
+  border-top: 1px solid var(--c-line-dark);
+  box-shadow: inset 0 1px 0 var(--c-bevel);
+}
+
+.cmdp-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdp-note.warn {
+  color: var(--c-danger);
+}
+
+.cmdp-count {
+  flex: none;
+}

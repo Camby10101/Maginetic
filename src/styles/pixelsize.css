@@ -1,0 +1,67 @@
+/* Image › Restore Pixel Size: what was found, and the image before and after side by side. */
+
+.rps-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.rps-status svg.px-icon {
+  margin-top: 1px;
+}
+
+.rps-panes {
+  display: grid;
+  grid-template-columns: repeat(2, 258px);
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rps-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rps-cap {
+  font-family: var(--font-caps);
+  font-size: 10px;
+  letter-spacing: 0.4px;
+  color: var(--c-text-dim);
+}
+
+.rps-view {
+  width: 258px;
+  height: 210px;
+  overflow: hidden;
+  background: var(--c-bg0);
+  border: 1px solid var(--c-line-dark);
+  box-shadow: var(--sunken);
+  cursor: grab;
+  touch-action: none;
+}
+
+.rps-view.dragging {
+  cursor: grabbing;
+}
+
+.rps-view canvas {
+  display: block;
+  width: 256px;
+  height: 208px;
+}
+
+.rps-result.error {
+  color: var(--c-danger);
+}
+.rps-merge {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 6px;
+}
+.rps-merge .form-hint { margin: 0; }

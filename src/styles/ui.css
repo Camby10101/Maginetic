@@ -2428,11 +2428,16 @@ textarea.input {
 /* ---------- welcome extras ---------- */
 .welcome-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .welcome-row .btn {
   flex: 1;
+}
+
+.welcome-row .btn.wide {
+  flex-basis: 100%;
 }
 
 .welcome .btn.preset {
@@ -3003,4 +3008,187 @@ textarea.input {
 
 .inline-group.off {
   opacity: 0.45;
+}
+
+
+/* ---------- character creator ---------- */
+
+.chr-dialog .dialog-body {
+  gap: 10px;
+}
+
+.chr-steps {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.chr-step {
+  flex: 1;
+  padding: 4px 8px;
+  font-family: var(--font-caps);
+  font-size: 11px;
+  color: var(--c-text-off);
+  background: var(--c-input);
+  box-shadow: var(--sunken);
+  white-space: pre;
+}
+
+.chr-step.on {
+  color: var(--c-on-accent);
+  background: var(--c-accent);
+  box-shadow: var(--raised);
+}
+
+.chr-page,
+.chr-new,
+.chr-add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* under its checkbox, past the row labels */
+.chr-add > .form-hint {
+  margin: -4px 0 0 112px;
+}
+
+/* room for the longest view's two lines, so picking a view never moves the buttons */
+.chr-view-note {
+  min-height: calc(2 * 1.35em);
+  line-height: 1.35;
+}
+
+.chr-sizes {
+  margin-left: 8px;
+}
+
+.chr-sizes .btn.on {
+  color: var(--c-on-accent);
+  background: var(--c-accent);
+}
+
+.chr-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+
+.chr-moves {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 4px 6px;
+  background: var(--c-input);
+  box-shadow: var(--sunken);
+}
+
+.chr-group {
+  margin: 6px 0 2px;
+  font-family: var(--font-caps);
+  font-size: 10px;
+  color: var(--c-text-faint);
+  text-transform: uppercase;
+}
+
+.chr-group:first-child {
+  margin-top: 0;
+}
+
+.chr-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto 42px;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.chr-row.off .chr-num,
+.chr-row.off .opt-group,
+.chr-row.off .chr-dirs {
+  opacity: 0.4;
+}
+
+.chr-move {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.chr-name {
+  width: 120px;
+}
+
+.chr-num {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chr-dirs {
+  font-size: 11px;
+  color: var(--c-text-dim);
+  text-align: right;
+}
+
+.chr-foot {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.chr-strip-box {
+  min-height: 16px;
+}
+
+.chr-strip {
+  display: flex;
+  gap: 1px;
+  height: 14px;
+  background: var(--c-line-dark);
+  box-shadow: 0 0 0 1px var(--c-line-dark);
+}
+
+.chr-strip.empty {
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--c-text-off);
+  background: var(--c-input);
+}
+
+.chr-block {
+  min-width: 2px;
+}
+
+.chr-summary {
+  font-size: 11px;
+  color: var(--c-text-dim);
+}
+
+.chr-summary.warn {
+  color: var(--c-danger);
+}
+
+.tl-tag-rep {
+  flex: none;
+  margin-left: auto;
+  padding-left: 4px;
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+.tl-tag-rep + .tl-tag-dir {
+  margin-left: 4px;
+}
+
+.lr-ref {
+  padding: 0 3px;
+  font-family: var(--font-caps);
+  font-size: 9px;
+  line-height: 13px;
+  color: var(--c-text-dim);
+  box-shadow: var(--sunken);
 }

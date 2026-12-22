@@ -20,6 +20,8 @@ export interface AseLayer {
   background: boolean;
   /** Reference layer flag (64). */
   reference: boolean;
+  /** No Editable flag (2): Aseprite's padlock. */
+  locked: boolean;
   /** Index into ASE_BLEND_MODES. */
   blend: number;
   /** 0–255. */
@@ -51,6 +53,27 @@ export interface AseTag {
   color: string;
 }
 
+/** A slice key: the box from this frame on, until the next key. A 0 × 0 box hides the slice. */
+export interface AseSliceKey {
+  frame: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** The 9-slice middle, relative to the box. */
+  center?: { x: number; y: number; w: number; h: number };
+  /** The pivot, relative to the box. */
+  pivot?: { x: number; y: number };
+}
+
+export interface AseSlice {
+  name: string;
+  /** '#rrggbb' */
+  color: string;
+  /** Sorted by frame, one per frame. */
+  keys: AseSliceKey[];
+}
+
 export interface AseFile {
   width: number;
   height: number;
@@ -60,6 +83,8 @@ export interface AseFile {
   /** Every image cel of every frame (tilemap cels left out), in file order. */
   cels: AseCel[];
   tags: AseTag[];
+  /** Named boxes (hitboxes, pivots, 9-slice panels) with a key per frame where they change. */
+  slices: AseSlice[];
   /** '#rrggbb' entries, or '#rrggbbaa' when alpha < 255. */
   palette: string[];
   transparentIndex: number;
@@ -115,12 +140,19 @@ const TILEMAP_CEL = 3;
 
 const DIRECTIONS: readonly AseDirection[] = ['forward', 'reverse', 'pingpong', 'pingpong-reverse'];
 
+// slice flags
+const SLICE_NINE = 1;
+const SLICE_PIVOT = 2;
+/** What Aseprite writes for a key without a pivot in a slice whose other keys have one. */
+const NO_PIVOT = -0x80000000;
+/** Aseprite's default slice colour, for slices from the old chunk, which has no user data. */
+const DEFAULT_SLICE_COLOR = '#0000ff';
+
 /** Deflate expands data at most about 1032 times: a cel that claims more is damaged, and not worth allocating. */
 const MAX_INFLATE_RATIO = 1032;
 
 const WARN = {
   tilemap: 'Tilemap layers were left out.',
-  slices: 'Slices were left out.',
   zIndex: 'Cel z-index (per-frame layer order) was not kept.',
   damaged: 'Some damaged parts of the file were left out.',
   links: 'Some linked cels pointed at missing cels and were left out.',
@@ -217,6 +249,9 @@ class Reader {
   u32() {
     return this.view.getUint32(this.take(4), true);
   }
+  i32() {
+    return this.view.getInt32(this.take(4), true);
+  }
   skip(n: number) {
     this.take(n);
   }
@@ -244,6 +279,7 @@ class Parser {
   private readonly layers: AseLayer[] = [];
   private readonly cels: StoredCel[] = [];
   private readonly tags: AseTag[] = [];
+  private readonly slices: AseSlice[] = [];
   private readonly frames: { duration: number }[] = [];
   /** Each frame's palette. A palette is replaced rather than changed, so frames share one until it changes. */
   private readonly palettes: number[][] = [];
@@ -252,6 +288,8 @@ class Parser {
   private newPaletteSeen = false;
   /** The tag the next user data chunk belongs to, or -1. */
   private nextTag = -1;
+  /** The slice the next user data chunk belongs to, or null. */
+  private nextSlice: AseSlice | null = null;
 
   constructor(
     private readonly depth: 8 | 16 | 32,
@@ -264,7 +302,10 @@ class Parser {
   }
 
   chunk(type: number, r: Reader, frame: number) {
-    if (OWNS_USER_DATA.has(type)) this.nextTag = -1;
+    if (OWNS_USER_DATA.has(type)) {
+      this.nextTag = -1;
+      this.nextSlice = null;
+    }
     try {
       switch (type) {
         case OLD_PALETTE:
@@ -289,9 +330,16 @@ class Parser {
         case USER_DATA_CHUNK:
           this.userData(r);
           break;
-        case OLD_SLICES_CHUNK:
+        case OLD_SLICES_CHUNK: {
+          // the old chunk: a count, then slices laid out as in the new chunk, with no user data
+          const count = r.u32();
+          r.skip(8);
+          for (let i = 0; i < count && r.left > 0; i++) this.slices.push(this.slice(r, DEFAULT_SLICE_COLOR));
+          break;
+        }
         case SLICE_CHUNK:
-          this.warn(WARN.slices);
+          this.nextSlice = this.slice(r, DEFAULT_SLICE_COLOR);
+          this.slices.push(this.nextSlice);
           break;
         // colour profiles, cel extras, external files, masks, paths and tilesets have nothing to carry over
       }
@@ -365,6 +413,7 @@ class Parser {
       visible: !!(flags & VISIBLE),
       background,
       reference: !!(flags & REFERENCE),
+      locked: !(flags & EDITABLE),
       blend: own && known ? blend : 0,
       opacity: own && this.flags & LAYER_OPACITY_VALID ? opacity : 255,
     });
@@ -448,7 +497,38 @@ class Parser {
     for (const t of read) this.tags.push(t);
   }
 
+  private slice(r: Reader, color: string): AseSlice {
+    const count = r.u32();
+    const flags = r.u32();
+    r.skip(4);
+    const name = r.str();
+    const byFrame = new Map<number, AseSliceKey>();
+    for (let i = 0; i < count; i++) {
+      const key: AseSliceKey = { frame: r.u32(), x: r.i32(), y: r.i32(), w: r.u32(), h: r.u32() };
+      if (flags & SLICE_NINE) {
+        const center = { x: r.i32(), y: r.i32(), w: r.u32(), h: r.u32() };
+        // (an empty middle means this key has none)
+        if (center.w && center.h) key.center = center;
+      }
+      if (flags & SLICE_PIVOT) {
+        const pivot = { x: r.i32(), y: r.i32() };
+        if (pivot.x !== NO_PIVOT || pivot.y !== NO_PIVOT) key.pivot = pivot;
+      }
+      byFrame.set(key.frame, key);
+    }
+    return { name, color, keys: [...byFrame.values()].sort((a, b) => a.frame - b.frame) };
+  }
+
   private userData(r: Reader) {
+    const slice = this.nextSlice;
+    if (slice) {
+      // a slice has one user data chunk, with its colour
+      this.nextSlice = null;
+      const flags = r.u32();
+      if (flags & 1) r.str(); // text
+      if (flags & 2) slice.color = hexRGB(r.u8(), r.u8(), r.u8());
+      return;
+    }
     const tag = this.tags[this.nextTag];
     // user data of the sprite, a layer, a cel…: nothing to carry over
     if (!tag) return;
@@ -465,6 +545,9 @@ class Parser {
       t.from = Math.min(t.from, last);
       t.to = Math.min(Math.max(t.to, t.from), last);
     }
+    const slices = this.slices
+      .map((s) => ({ ...s, keys: s.keys.filter((k) => k.frame <= last) }))
+      .filter((s) => s.keys.length);
     const first = this.palettes[0];
     const grey = this.depth === 8 && !first.length;
     if (grey) this.warn(WARN.noPalette);
@@ -478,6 +561,7 @@ class Parser {
       layers: this.layers,
       cels,
       tags: this.tags,
+      slices,
       palette: (grey ? GREY_RAMP : first).map(toHex),
       transparentIndex: head.transparentIndex,
       grid: head.grid,
@@ -622,6 +706,10 @@ export interface AseWriteLayer {
   visible: boolean;
   opacity: number;
   blend: number;
+  /** Aseprite's reference layer: shown while drawing, left out of exports. */
+  reference?: boolean;
+  /** Locked: written without the Editable flag, as Aseprite saves its padlock. */
+  locked?: boolean;
 }
 
 export interface AseWriteCel {
@@ -644,7 +732,10 @@ export interface AseWriteInput {
   /** Bottom to top; all written as normal image layers at child level 0. */
   layers: AseWriteLayer[];
   cels: AseWriteCel[];
-  tags: { name: string; from: number; to: number; direction: AseDirection; color: string }[];
+  /** `repeat` is how many times the tag plays (0 or missing: forever). */
+  tags: { name: string; from: number; to: number; direction: AseDirection; color: string; repeat?: number }[];
+  /** Slices, written in the first frame with a user data chunk each for the colour. Keys past the last frame are left out. */
+  slices?: AseSlice[];
   /** Up to 256 '#rrggbb' colours, written as a palette chunk (and an old 0x0004 chunk for old readers). Optional. */
   palette?: string[];
   grid?: { w: number; h: number };
@@ -681,6 +772,11 @@ class Writer {
   u32(v: number) {
     this.room(4);
     this.view.setUint32(this.pos, v, true);
+    this.pos += 4;
+  }
+  i32(v: number) {
+    this.room(4);
+    this.view.setInt32(this.pos, v, true);
     this.pos += 4;
   }
   /** (The buffer starts zeroed and is never rewound.) */
@@ -726,6 +822,8 @@ const isWord = (v: number) => isIndex(v, 0x10000);
 const isShort = (v: number) => v >= -0x8000 && v <= 0x7fff;
 const clampInt = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : lo);
 const toByte = (v: number) => (Number.isFinite(v) ? clampInt(v, 0, 255) : 255);
+const toLong = (v: number) => clampInt(v, -0x80000000, 0x7fffffff);
+const toDword = (v: number) => clampInt(v, 0, 0xffffffff);
 
 function check(ok: boolean, message: string) {
   if (!ok) throw new Error(message);
@@ -827,7 +925,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
       }
       for (const l of layers) {
         chunk(LAYER_CHUNK, () => {
-          out.u16((l.visible ? VISIBLE : 0) | EDITABLE);
+          out.u16((l.visible ? VISIBLE : 0) | (l.locked ? 0 : EDITABLE) | (l.reference ? REFERENCE : 0));
           out.u16(0); // image layer
           out.u16(0); // child level
           out.zeros(4); // default width and height (ignored)
@@ -846,7 +944,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
             out.u16(from);
             out.u16(clampInt(Math.max(t.from, t.to), from, frames.length - 1));
             out.u8(Math.max(0, DIRECTIONS.indexOf(t.direction)));
-            out.u16(0); // repeat forever
+            out.u16(clampInt(t.repeat ?? 0, 0, 65535)); // 0 plays forever
             out.zeros(6);
             const [r, g, b] = parseColor(t.color); // deprecated, for old readers
             out.u8(r);
@@ -867,6 +965,50 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
             out.u8(255);
           });
         }
+      }
+      for (const sl of input.slices ?? []) {
+        const byFrame = new Map<number, AseSliceKey>();
+        for (const k of sl.keys) if (isIndex(k.frame, frames.length)) byFrame.set(k.frame, k);
+        const keys = [...byFrame.values()].sort((a, b) => a.frame - b.frame);
+        if (!keys.length) continue;
+        let flags = 0;
+        for (const k of keys) {
+          if (k.center && k.center.w > 0 && k.center.h > 0) flags |= SLICE_NINE;
+          if (k.pivot) flags |= SLICE_PIVOT;
+        }
+        chunk(SLICE_CHUNK, () => {
+          out.u32(keys.length);
+          out.u32(flags);
+          out.u32(0); // reserved
+          out.str(sl.name);
+          for (const k of keys) {
+            out.u32(k.frame);
+            out.i32(toLong(k.x));
+            out.i32(toLong(k.y));
+            out.u32(toDword(k.w));
+            out.u32(toDword(k.h));
+            if (flags & SLICE_NINE) {
+              // (a key without a middle gets an empty one, which reads back as none)
+              const c = k.center && k.center.w > 0 && k.center.h > 0 ? k.center : { x: 0, y: 0, w: 0, h: 0 };
+              out.i32(toLong(c.x));
+              out.i32(toLong(c.y));
+              out.u32(toDword(c.w));
+              out.u32(toDword(c.h));
+            }
+            if (flags & SLICE_PIVOT) {
+              out.i32(k.pivot ? toLong(k.pivot.x) : NO_PIVOT);
+              out.i32(k.pivot ? toLong(k.pivot.y) : NO_PIVOT);
+            }
+          }
+        });
+        chunk(USER_DATA_CHUNK, () => {
+          const [r, g, b] = parseColor(sl.color);
+          out.u32(2); // has a colour
+          out.u8(r);
+          out.u8(g);
+          out.u8(b);
+          out.u8(255);
+        });
       }
     }
 

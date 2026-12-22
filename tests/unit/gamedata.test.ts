@@ -155,6 +155,64 @@ animations = [{
     expect(text.match(/"name": &"[^"]*"/g)).toEqual(['"name": &"a"', '"name": &"a_3"', '"name": &"a_2"', '"name": &"default"', '"name": &"a_4"']);
   });
 
+  it('writes margins for trimmed frames, and one texture for identical regions', () => {
+    const text = godotSpriteFrames({
+      image: 'hero.png',
+      regions: [
+        { x: 0, y: 0, w: 10, h: 12, margin: { x: 3, y: 4, w: 22, h: 20 } },
+        // a merged frame in the same place: the same texture
+        { x: 0, y: 0, w: 10, h: 12, margin: { x: 3, y: 4, w: 22, h: 20 } },
+        // the same piece placed elsewhere in its frame: a texture of its own
+        { x: 0, y: 0, w: 10, h: 12, margin: { x: 5, y: 4, w: 20, h: 20 } },
+        // an all-zero margin is left out, as Godot leaves out default values
+        { x: 10, y: 0, w: 32, h: 32, margin: { x: 0, y: 0, w: 0, h: 0 } },
+        { x: 10, y: 0, w: 32, h: 32 },
+      ],
+      animations: [{ name: 'run', frames: [0, 1, 2, 3, 4], durations: [100, 100, 100, 100, 100], loop: false }],
+    });
+    expect(text).toBe(`[gd_resource type="SpriteFrames" load_steps=5 format=3]
+
+[ext_resource type="Texture2D" path="hero.png" id="1_sheet"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_0"]
+atlas = ExtResource("1_sheet")
+region = Rect2(0, 0, 10, 12)
+margin = Rect2(3, 4, 22, 20)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_2"]
+atlas = ExtResource("1_sheet")
+region = Rect2(0, 0, 10, 12)
+margin = Rect2(5, 4, 20, 20)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_3"]
+atlas = ExtResource("1_sheet")
+region = Rect2(10, 0, 32, 32)
+
+[resource]
+animations = [{
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_0")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_0")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_2")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_3")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_3")
+}],
+"loop": false,
+"name": &"run",
+"speed": 10.0
+}]
+`);
+  });
+
   it('writes a valid resource without animations, and animations without frames', () => {
     expect(godotSpriteFrames({ image: 'a.png', regions: regions(2), animations: [] })).toBe(`[gd_resource type="SpriteFrames" load_steps=2 format=3]
 

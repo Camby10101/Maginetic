@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { tagsAfterDelete, tagsAfterInsert, type Tag } from '../../src/core/doc';
 import { History, type HistoryEntry } from '../../src/core/history';
-import { nextFrame, playOrder } from '../../src/core/playback';
+import { endsPass, lastPlayedFrame, nextFrame, playOrder, repeatOrder } from '../../src/core/playback';
 
 describe('playback order', () => {
   const walk = (from: number, to: number, dir: string, start: number, startDir: number, steps: number) => {
@@ -133,5 +133,35 @@ describe('history on animation frames', () => {
     go('B');
     h.push(entry('nudge', 'nudge'));
     expect(h.entries.length).toBe(2);
+  });
+});
+
+describe('tags that play a set number of times', () => {
+  const idx = [2, 3, 4, 5];
+  it('lists every frame shown before the tag stops', () => {
+    expect(repeatOrder(idx, 'forward', 2)).toEqual([2, 3, 4, 5, 2, 3, 4, 5]);
+    expect(repeatOrder(idx, 'reverse', 1)).toEqual([5, 4, 3, 2]);
+    // each run of a ping-pong is one pass, as in Aseprite: there, back, there
+    expect(repeatOrder(idx, 'pingpong', 1)).toEqual([2, 3, 4, 5]);
+    expect(repeatOrder(idx, 'pingpong', 2)).toEqual([2, 3, 4, 5, 4, 3, 2]);
+    expect(repeatOrder(idx, 'pingpong', 3)).toEqual([2, 3, 4, 5, 4, 3, 2, 3, 4, 5]);
+    expect(repeatOrder([7], 'pingpong', 3)).toEqual([7, 7, 7]);
+  });
+
+  it('knows where each pass ends and where playback stops', () => {
+    const pp = { from: 2, to: 5, dir: 'pingpong' };
+    expect(endsPass(5, 1, pp)).toBe(true);
+    expect(endsPass(2, -1, pp)).toBe(true);
+    expect(endsPass(2, 1, pp)).toBe(false);
+    expect(endsPass(4, 1, pp)).toBe(false);
+    expect(endsPass(5, 1, { from: 2, to: 5, dir: 'forward' })).toBe(true);
+    expect(endsPass(2, -1, { from: 2, to: 5, dir: 'reverse' })).toBe(true);
+    expect(lastPlayedFrame(pp, 1)).toBe(5);
+    expect(lastPlayedFrame(pp, 2)).toBe(2);
+    expect(lastPlayedFrame({ from: 2, to: 5, dir: 'reverse' }, 3)).toBe(2);
+    // the player and the list agree on where it stops
+    for (const dir of ['forward', 'reverse', 'pingpong'] as const) {
+      for (const n of [1, 2, 3]) expect(repeatOrder(idx, dir, n).at(-1)).toBe(lastPlayedFrame({ from: 2, to: 5, dir }, n));
+    }
   });
 });

@@ -1,0 +1,55 @@
+/* Animation › Align Frames */
+.alf-panes {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-top: 10px;
+}
+.alf-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.alf-cap {
+  font-family: var(--font-caps);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--c-text-dim);
+}
+.alf-view {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 208px;
+  background: var(--c-bg0);
+  border: 1px solid var(--c-line-dark);
+  box-shadow: var(--sunken);
+  cursor: pointer;
+  overflow: hidden;
+}
+.alf-canvas {
+  display: block;
+  image-rendering: pixelated;
+}
+.alf-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+}
+.alf-counter {
+  flex: none;
+  font-size: 11px;
+  color: var(--c-text-faint);
+}
+.alf-summary {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--c-text);
+}
+.alf-summary.warn {
+  color: var(--c-danger);
+}
