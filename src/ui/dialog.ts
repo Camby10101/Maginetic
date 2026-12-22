@@ -86,12 +86,24 @@ export class Dialog<T = string> {
     // a dialog whose content grows (the next page of a wizard, more fields) moves up rather than off the bottom
     this.sizeWatch = new ResizeObserver(() => this.keepInView());
     this.sizeWatch.observe(this.el);
-    // Focus the first field, otherwise the primary button (a choice in a group of radio buttons is not a field).
-    const first = this.body.querySelector<HTMLElement>('input:not([type=hidden]), textarea, [tabindex="0"]:not([role=radio])');
-    const primary = this.foot.querySelector<HTMLElement>('[data-primary]');
-    (first ?? primary ?? this.el).focus?.();
-    if (!first && !primary) this.el.tabIndex = -1;
+    if (!this.focusFirst()) {
+      this.el.tabIndex = -1;
+      this.el.focus();
+    }
     return this.result;
+  }
+
+  /**
+   * Focuses the first field in `within` (default the whole body), otherwise the primary button: a choice in a group of
+   * radio buttons is not a field. A wizard calls it when it changes page. Returns false when there was nothing to focus.
+   */
+  focusFirst(within: HTMLElement = this.body): boolean {
+    const fields = within.querySelectorAll<HTMLElement>('input:not([type=hidden]), textarea, [tabindex="0"]:not([role=radio])');
+    const first = [...fields].find((el) => !(el as HTMLInputElement).disabled && el.offsetParent !== null);
+    const primary = this.foot.querySelector<HTMLButtonElement>('[data-primary]');
+    const target = first ?? (primary && !primary.disabled ? primary : null);
+    target?.focus();
+    return !!target;
   }
 
   close(v: T | null) {

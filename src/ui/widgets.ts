@@ -407,10 +407,10 @@ export function checkbox(label: string, value: boolean, onChange: (v: boolean) =
   };
 }
 
-/** A row of toggle buttons where one is selected. */
 /**
  * A row of choices, one picked: a group of radio buttons. Tab reaches the picked choice and the arrow keys, Home and
- * End pick another. Outside dialogs a click hands the keyboard straight back to the app's shortcuts.
+ * End pick another, passing over disabled ones. Outside dialogs a click hands the keyboard straight back to the app's
+ * shortcuts.
  */
 export function segmented<T>(choices: { value: T; label?: string; icon?: string; tip?: string; key?: string }[], value: T, onChange: (v: T) => void) {
   let v = value;
@@ -435,20 +435,26 @@ export function segmented<T>(choices: { value: T; label?: string; icon?: string;
     if (i < 0 || e.ctrlKey || e.altKey || e.metaKey) return;
     const n = btns.length;
     const k = e.key;
-    const j = k === 'ArrowRight' || k === 'ArrowDown' ? (i + 1) % n : k === 'ArrowLeft' || k === 'ArrowUp' ? (i - 1 + n) % n : k === 'Home' ? 0 : k === 'End' ? n - 1 : -1;
-    if (j < 0) return;
+    const step = k === 'ArrowRight' || k === 'ArrowDown' ? 1 : k === 'ArrowLeft' || k === 'ArrowUp' ? -1 : 0;
+    if (!step && k !== 'Home' && k !== 'End') return;
     e.preventDefault();
     e.stopPropagation();
+    // the choices to try, nearest first: arrows go round from this one, Home from the start and End from the end
+    const all = [...btns.keys()];
+    const order = step ? all.slice(1).map((d) => (i + step * d + n) % n) : k === 'Home' ? all : all.reverse();
+    const j = order.find((t) => !btns[t].disabled);
+    if (j === undefined) return;
     btns[j].focus();
     if (choices[j].value !== v) pick(j);
   });
   const render = () => {
     const at = choices.findIndex((c) => c.value === v);
+    // one Tab stop for the whole group: the picked choice, or else the first one that can be picked
+    const stop = at >= 0 && !btns[at].disabled ? at : Math.max(0, btns.findIndex((b) => !b.disabled));
     choices.forEach((_, i) => {
       btns[i].classList.toggle('on', i === at);
       btns[i].setAttribute('aria-checked', String(i === at));
-      // one Tab stop for the whole group: the picked choice, or the first when none is
-      btns[i].tabIndex = i === Math.max(0, at) ? 0 : -1;
+      btns[i].tabIndex = i === stop ? 0 : -1;
     });
   };
   render();
@@ -456,6 +462,12 @@ export function segmented<T>(choices: { value: T; label?: string; icon?: string;
     el,
     set(nv: T) {
       v = nv;
+      render();
+    },
+    /** Greys out a choice (or brings it back): clicks, Tab and the arrow keys pass over it. */
+    disable(value: T, off = true) {
+      const i = choices.findIndex((c) => c.value === value);
+      if (i >= 0) btns[i].disabled = off;
       render();
     },
   };

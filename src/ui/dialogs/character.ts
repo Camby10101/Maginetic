@@ -108,7 +108,7 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
       syncPage1();
     },
   );
-  if (!doc) (targetSeg.el.children[1] as HTMLButtonElement).disabled = true;
+  if (!doc) targetSeg.disable('add');
 
   const nameIn = h('input', { class: 'input', type: 'text', value: name, spellcheck: false, maxLength: 60 });
   nameIn.style.width = '180px';
@@ -295,13 +295,15 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
   };
 
   dlg.add(steps, page1, page2);
-  const back = dlg.button('Back', null, { left: true, onClick: () => (show(1), false) });
+  // the keyboard goes to the new page's first control, rather than being left on a button that has gone
+  const back = dlg.button('Back', null, { left: true, onClick: () => (show(1), dlg.focusFirst(page1), false) });
   dlg.button('Cancel', null);
   const primary = dlg.button('Next', 'create', {
     primary: true,
     onClick: () => {
       if (page === 1) {
         show(2);
+        dlg.focusFirst(page2);
         return false;
       }
       return !primary.disabled;
