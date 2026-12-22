@@ -1,0 +1,27 @@
+{
+  "title": "Tile: stone wall",
+  "w": 16, "h": 16,
+  "palette": { "q": "#2e222f", "m": "#3e3546", "s": "#625565", "b": "#7f708a", "l": "#9babb2", "h": "#c7dcd0" },
+  "layers": [
+    { "name": "Stone", "cels": [
+      [
+        "mhllbqmmhlbqhbqm",
+        "hbbbbbqhbbblbbbq",
+        "lbbbbsqlbbbbbbsq",
+        "bbbbbsqbbbbbbssq",
+        "qbsssqmqbssssqqm",
+        "mqqqqmmmqqqqqmmm",
+        "bqmmhlllbqmmhlll",
+        "bbqhbbbbbbqhbbbb",
+        "bsqbsbbbbsqbbbbb",
+        "sqmqqbsssqmqbsss",
+        "qmmmmqqqqmmmqqqq",
+        "lllbqmmhlllbqmmh",
+        "bbbbbqhbbbbbbqhb",
+        "bbbbsqbbsbbbsqbb",
+        "ssssqmqbqbssqmqb",
+        "qqqqmmmqmqqqmmmq"
+      ]
+    ] }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "title": "Hero: flat colours",
+  "w": 32, "h": 32,
+  "palette": { "o": "#2e222f", "X": "#625565", "e": "#966c6c", "l": "#694f62", "V": "#c7dcd0", "W": "#ffffff", "G": "#f79617", "h": "#cd683d", "c": "#0eaf9b", "b": "#4d65b4", "s": "#fca790" },
+  "layers": [
+    { "name": "Hero", "cels": [
+      [
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "...........oooooo...............",
+        ".........oohhhhhhoo.............",
+        "......ooohhhhhhhhhho............",
+        ".....ohhhhhhhhhhhhhho...........",
+        "......oohhhhhhhhhhhhho..........",
+        "......ohhhhhhhhhssshho..........",
+        "......ohhhhhhhssssWoso..........",
+        ".....ohhhhhhhhssssooso..........",
+        "......oohhhhhhssssooso..........",
+        ".......oohhhhhsssssso...........",
+        "........oooooooooooo............",
+        "......ooccoccccccccco...........",
+        "....ooccccoccccccccco...........",
+        "...occccoooooooooooo............",
+        "..occcoo..obbbbobbbo............",
+        ".occoo....obbbbobbbo............",
+        "..oo......olllllGssGoo..........",
+        "..........obbbbbossGVVoo........",
+        ".........obbbbbbbooGooVVoo......",
+        "..........oooooooooo..ooVVo.....",
+        "...........oXXoXXo......ooVo....",
+        "..........oXXo.oXXoo......o.....",
+        ".........oeeeo..oeeeo...........",
+        ".........oeeeeo.oeeeeo..........",
+        ".........oeeeeo.oeeeeo..........",
+        "..........oooo...oooo...........",
+        "................................",
+        "................................"
+      ]
+    ] }
+  ]
+}

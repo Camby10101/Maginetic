@@ -1,0 +1,30 @@
+{
+  "title": "Four ramps that shift in hue",
+  "w": 24, "h": 19,
+  "palette": {"a": "#6e2727", "b": "#b33831", "c": "#ea4f36", "d": "#f57d4a", "e": "#fbb954", "f": "#165a4c", "g": "#239063", "h": "#1ebc73", "i": "#91db69", "j": "#cddf6c", "k": "#323353", "l": "#484a77", "m": "#4d65b4", "n": "#4d9be6", "o": "#8fd3ff", "p": "#45293f", "q": "#6b3e75", "r": "#905ea9", "s": "#a884f3", "t": "#eaaded"},
+  "layers": [
+    { "name": "Ramps", "cels": [
+      [
+        "aaaa.bbbb.cccc.dddd.eeee",
+        "aaaa.bbbb.cccc.dddd.eeee",
+        "aaaa.bbbb.cccc.dddd.eeee",
+        "aaaa.bbbb.cccc.dddd.eeee",
+        "........................",
+        "ffff.gggg.hhhh.iiii.jjjj",
+        "ffff.gggg.hhhh.iiii.jjjj",
+        "ffff.gggg.hhhh.iiii.jjjj",
+        "ffff.gggg.hhhh.iiii.jjjj",
+        "........................",
+        "kkkk.llll.mmmm.nnnn.oooo",
+        "kkkk.llll.mmmm.nnnn.oooo",
+        "kkkk.llll.mmmm.nnnn.oooo",
+        "kkkk.llll.mmmm.nnnn.oooo",
+        "........................",
+        "pppp.qqqq.rrrr.ssss.tttt",
+        "pppp.qqqq.rrrr.ssss.tttt",
+        "pppp.qqqq.rrrr.ssss.tttt",
+        "pppp.qqqq.rrrr.ssss.tttt"
+      ]
+    ] }
+  ]
+}

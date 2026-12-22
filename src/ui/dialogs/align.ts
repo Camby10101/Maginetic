@@ -7,7 +7,7 @@ import { checkerPattern, createCanvas } from '../../core/canvas';
 import type { Doc } from '../../core/doc';
 import type { Point, Rect } from '../../core/geom';
 import { isRaster, type RasterLayer } from '../../core/layer';
-import { frameBoxes, moveFrameContent, OpError, perFrameLayers, renderFrameMoved } from '../../core/ops';
+import { frameBoxes, moveFrameContent, OpError, perFrameLayers, renderFrameMoved, steadyLayers } from '../../core/ops';
 import '../../styles/alignframes.css';
 import { Dialog, row } from '../dialog';
 import { cssVar, h } from '../dom';
@@ -48,7 +48,10 @@ export async function alignFramesDialog() {
   const d: Doc = app.doc;
   app.finishTool();
   player.stop();
-  const all = perFrameLayers(d);
+  const perFrame = perFrameLayers(d);
+  // a layer drawn the same on every frame (a ground shadow) is lined up already: it stays put and isn't measured
+  const steady = steadyLayers(d, perFrame);
+  const all = perFrame.filter((l) => !steady.has(l));
   if (!all.length) {
     toast('Every layer here is the same on all frames, so there is nothing to line up.');
     return;
@@ -60,7 +63,7 @@ export async function alignFramesDialog() {
 
   // the layers each choice moves, and the boxes around their drawing on each frame (worked out when first needed)
   const active = d.active;
-  const layersFor = (scope: Scope): RasterLayer[] => (scope === 'all' ? all : isRaster(active) && active.animated ? [active] : []);
+  const layersFor = (scope: Scope): RasterLayer[] => (scope === 'all' ? all : isRaster(active) && active.animated && !steady.has(active) ? [active] : []);
   // locked and reference layers stay where they are, so they are not measured either
   const movable = (l: RasterLayer) => !l.locked && !l.reference;
   const boxCache = new Map<Scope, Map<number, Rect | null>>();
@@ -259,6 +262,7 @@ export async function alignFramesDialog() {
       text = `Moves ${stats.moved} of ${n} frame${n === 1 ? '' : 's'}, by up to ${stats.most} px${o.basis === 'first' && refAt >= 0 ? `, to line up with frame ${frames[refAt] + 1}` : ''}.`;
       if (locked.length) text += ` Locked layers stay put: ${locked.map((l) => `"${l.name}"`).join(', ')}.`;
       if (refs.length) text += ` Reference layers stay put: ${refs.map((l) => `"${l.name}"`).join(', ')}.`;
+      if (o.scope === 'all' && steady.size) text += ` Layers drawn the same on every frame stay put: ${[...steady].map((l) => `"${l.name}"`).join(', ')}.`;
     }
     summary.textContent = text;
     summary.classList.toggle('warn', !can && !!layers.length && !(stats.moved === 0 && b.some((x) => x) && (o.ax !== 'none' || o.ay !== 'none')));

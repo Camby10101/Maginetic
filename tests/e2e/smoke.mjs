@@ -10,8 +10,11 @@
 //   5. Sprite tools: the character creator, reference layers, a hitbox slice made from the command palette,
 //      Mirror Tag, a packed sheet with its JSON, a .mgn round trip, animated PNG and GIF round trips, the view
 //      checks, Restore Pixel Size and Align Frames.
+//   6. Tutorials: the welcome screen's starter characters, the Tutorials window (Shift+F1, steps, a playing
+//      picture, Try it), the Tutorials menu, the hero starter and a new character drawn over the base body.
 // Needs a build first: `npm run build && npm run test:e2e`.
-// `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart` or `... sprites` runs one scenario.
+// `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites` or `... tutorials`
+// runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,8 +41,14 @@ const check = (ok, what) => {
 /** A check that can't be made on this machine right now, said so rather than failed. */
 const skip = (what, why) => console.log(`skip ${what} (${why})`);
 
+/**
+ * Chromium stops drawing a window that is covered, minimised or behind a locked screen, and then strokes
+ * never land and waits that poll on animation frames never end. The test windows keep drawing regardless.
+ */
+const KEEP_DRAWING = ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'];
+
 async function launch(profile) {
-  const app = await electron.launch({ executablePath: electronPath, args: [root], cwd: root, env: { ...process.env, MAGINETIC_USER_DATA: profile } });
+  const app = await electron.launch({ executablePath: electronPath, args: [root, ...KEEP_DRAWING], cwd: root, env: { ...process.env, MAGINETIC_USER_DATA: profile } });
   const page = await app.firstWindow();
   page.on('pageerror', (e) => errors.push(`page error: ${e.message}`));
   page.on('console', (m) => {
@@ -1102,11 +1111,159 @@ async function spriteTools() {
   }
 }
 
+// ---------- 6. tutorials ----------
+
+async function tutorials() {
+  console.log('\ntutorials');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  const menu = async (top, name) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const doc = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      if (!d) return null;
+      return {
+        name: d.name,
+        frames: d.frames.length,
+        tags: d.tags.map((t) => `${t.name}:${t.from}-${t.to}`).join(' '),
+        layers: d.layers.map((l) => `${l.name}${l.reference ? ' (reference)' : ''}`),
+        slices: d.slices.map((s) => s.name),
+        active: d.active?.name,
+        docs: window.__maginetic.docs.length,
+      };
+    });
+  const stepTitle = () => page.locator('.learn .learn-stitle').textContent();
+
+  try {
+    await part('the welcome screen', async () => {
+      await page.locator('.welcome .preset', { hasText: 'Slime' }).waitFor();
+      const names = await page.locator('.welcome .preset .preset-name').allTextContents();
+      const want = ['Tutorials', 'Hero', 'Base Body', 'Slime'];
+      check(want.every((n) => names.includes(n)), `the welcome screen offers the Tutorials and the starter characters (${want.filter((n) => names.includes(n)).join(', ')})`);
+      await page.locator('.welcome .preset', { hasText: 'Slime' }).click();
+      const d = await until(page, async () => {
+        const x = await doc();
+        return x?.name === 'Slime' && x;
+      });
+      check(d && d.frames === 4 && d.tags === 'idle:0-3' && d.active === 'Slime', `the slime opens with its idle tagged, on its own layer (${d?.frames} frames, ${d?.tags}, on ${d?.active})`);
+    });
+
+    await part('the Tutorials window', async () => {
+      await page.keyboard.press('Shift+F1');
+      await page.waitForSelector('.learn');
+      const lessons = await page.locator('.learn .learn-lesson').count();
+      check(lessons >= 13, `Shift+F1 opens the Tutorials (${lessons} lessons)`);
+      const first = await stepTitle();
+      const drawn = await page.evaluate(() =>
+        [...document.querySelectorAll('.learn canvas.learn-px')].some((c) => {
+          const g = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          for (let i = 3; i < g.length; i += 4) if (g[i]) return true;
+          return false;
+        }),
+      );
+      check(drawn, `its first step, "${first}", draws its pictures`);
+      await page.locator('.learn .learn-foot .btn.primary').click();
+      const second = await stepTitle();
+      check(!!second && second !== first, `Next goes on to "${second}"`);
+      await page.keyboard.press('ArrowLeft');
+      check((await stepTitle()) === first, 'the Left arrow goes back');
+    });
+
+    await part('a lesson from the Tutorials menu', async () => {
+      await menu('Tutorials', 'Attacks and hitboxes');
+      await until(page, async () => (await page.locator('.learn .learn-ltitle').textContent()) === 'Attacks and hitboxes');
+      await page.locator('.learn .learn-dot').nth(3).click();
+      check((await stepTitle()) === 'Hitboxes and hurtboxes', 'the Tutorials menu opens a lesson, and its dots go to a step');
+      const note = page.locator('.learn .learn-play').first();
+      const a = await note.textContent();
+      const b = await until(page, async () => {
+        const t = await note.textContent();
+        return t !== a && t;
+      });
+      check(!!b, `the attack plays in the window (${a}, then ${b})`);
+      const before = (await doc())?.docs ?? 0;
+      await page.locator('.learn .learn-try .btn', { hasText: 'Open the attack' }).click();
+      const d = await until(page, async () => {
+        const x = await doc();
+        return x && x.docs > before && x;
+      });
+      check(d && d.frames === 6 && d.tags === 'attack:0-5' && d.slices.includes('hitbox') && d.slices.includes('hurtbox'), `Try it opens the attack as a document with its frames, tag and slices (${d?.frames} frames, ${d?.tags}, ${d?.slices.join(' and ')})`);
+    });
+
+    await part('the hero starter character', async () => {
+      await page.locator('.menu-btn', { hasText: 'Tutorials' }).click();
+      await page.getByRole('menuitem', { name: 'Starter Characters' }).click();
+      await page.getByRole('menuitem', { name: 'Hero', exact: true }).click();
+      const d = await until(page, async () => {
+        const x = await doc();
+        return x?.name === 'Hero' && x;
+      });
+      check(d && d.frames === 18 && d.tags === 'idle:0-3 walk:4-11 attack:12-17' && d.active === 'Hero', `Starter Characters › Hero has idle, walk and attack in one document (${d?.frames} frames, ${d?.tags}, on ${d?.active})`);
+    });
+
+    await part('a new character over the base body', async () => {
+      await menu('File', 'New Character…');
+      await page.waitForSelector('.chr-dialog');
+      await page.locator('.chr-dialog [role=radio]', { hasText: 'New character' }).click();
+      await page.locator('.chr-dialog .chr-sizes').getByRole('button', { name: '32', exact: true }).click();
+      await page.locator('.chr-dialog [role=radio]', { hasText: 'Side' }).click();
+      const base = page.locator('.chr-dialog .check', { hasText: 'Base body to draw over' });
+      if (!(await base.evaluate((e) => e.classList.contains('on')))) await base.click();
+      await dialogButton('Next').click();
+      await dialogButton('Create Character').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const d = await until(page, async () => {
+        const x = await doc();
+        return x?.layers.includes('Base Body (reference)') && x;
+      });
+      check(d && d.layers.indexOf('Base Body (reference)') === d.layers.indexOf('Body') - 1 && d.active === 'Body', `the character gets a see-through Base Body under Body (${d?.layers.join(', ')})`);
+      const feet = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.layers.find((x) => x.name === 'Base Body');
+        return d.frames.map((f) => {
+          const c = l.cels.get(f.id).canvas;
+          const g = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          let low = -1;
+          for (let k = 3; k < g.length; k += 4) if (g[k]) low = Math.floor((k - 3) / 4 / c.width);
+          return low;
+        });
+      });
+      check(feet.length > 0 && feet.every((y) => y === 29), `its feet stand on the ground line on all ${feet.length} frames (row ${[...new Set(feet)].join(', ')})`);
+    });
+
+    await part('the window remembers its place', async () => {
+      await page.locator('.learn [aria-label="Close Tutorials"]').click();
+      await page.waitForSelector('.learn', { state: 'detached' });
+      await page.keyboard.press('Shift+F1');
+      await page.waitForSelector('.learn');
+      check((await stepTitle()) === 'Hitboxes and hurtboxes', 'closed and opened again, the Tutorials are back on the same step');
+    });
+  } catch (err) {
+    check(false, `tutorials stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
 if (!only || only === 'gameart') await gameArt();
 if (!only || only === 'sprites') await spriteTools();
+if (!only || only === 'tutorials') await tutorials();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

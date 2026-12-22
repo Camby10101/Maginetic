@@ -42,7 +42,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 
 **Game art**
 - **Game templates** set up the document for you, from the welcome screen or **File → New from Game Template** (`Ctrl+Alt+N`): characters with tagged animations (a 4-way top-down walk, a platformer hero with idle, run, jump, fall and attack, enemies, a boss and dialogue portraits), item icons, pickups, explosions, seamless tiles, tilesets, level mock-ups, parallax layers, a bitmap font sheet and a 9-slice UI panel, plus classic screens (Game Boy, NES, PICO-8, SNES, Game Boy Advance and Commodore 64) with their palettes and grids.
-- **New Character** (on the welcome screen and in the File menu) sets up a character in two steps: its name, size, palette and layers (body, a weapon, a ground shadow and guides), the view (side, top-down in 4 or 8 directions, or front-facing), then its moves. Pick from 22 moves, such as idle, walk, run, jump, attack, cast, hurt and death, or a set for a platformer, RPG, action game, shooter or NPC. Each move becomes a tagged animation with a suggested number of frames and timing, one per direction where it matters. **Animation → Add Character Moves…** adds more later.
+- **New Character** (on the welcome screen and in the File menu) sets up a character in two steps: its name, size, palette and layers (body, a weapon, a ground shadow, guides and, for side views, a base body to draw over), the view (side, top-down in 4 or 8 directions, or front-facing), then its moves. Pick from 22 moves, such as idle, walk, run, jump, attack, cast, hurt and death, or a set for a platformer, RPG, action game, shooter or NPC. Each move becomes a tagged animation with a suggested number of frames and timing, one per direction where it matters. **Animation → Add Character Moves…** adds more later.
 - **Slices** (**Pixel → Slices**) mark hitboxes, hurtboxes, pivots and 9-slice panels, on every frame or just some. They show over the canvas, keep up when frames are added, moved or mirrored, and are saved in `.mgn` and Aseprite files and in the sprite sheet JSON (`meta.slices`), keyed to the exported frames.
 - **Reference layers** (**Layer → Reference Layer**) hold a sketch, a photo or a size guide that shows while you draw but is left out of exports, sprite sheets and flattening. Merging leaves them as they are, under the merged art.
 - The **Animation Preview** panel plays the animation at its real speed and size while you draw: the current tag, all frames or one tag, at 1–8× or fitted. With Tile Preview on, it shows the tile repeated.
@@ -59,13 +59,19 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - Add, copy, delete, reorder (drag) and reverse frames, each with its own duration.
 - Tags name ranges of frames (walk, idle, jump…) and play forward, in reverse or ping-pong, on a loop or a set number of times (an attack plays once). Playback can loop the current tag. The Animation Preview, the sprite sheet JSON and the Godot resource follow the repeat count too.
 - **Mirror Tag** copies an animation flipped left to right or top to bottom, and names the copy for you: `walk-right` becomes `walk-left`.
-- **Align Frames** lines a sprite up across frames, by default by its feet and middle, against the first frame or the canvas, so it stops jittering.
+- **Align Frames** lines a sprite up across frames, by default by its feet and middle, against the first frame or the canvas, so it stops jittering. Layers drawn the same on every frame, such as a ground shadow, stay where they are.
 - Onion skin shows the frames before and after, tinted red and blue, behind what you draw.
 - Layers can have their own pixels on each frame, or show the same pixels on every frame (**Layer → Same on All Frames**), which suits backgrounds.
 - Filters and adjustments can be applied to a layer on every frame at once.
 - **Export Sprite Sheet** lays the frames out in a row, a column, a grid, one row per tag, or **packed** close together: trimmed to what is drawn, with repeated frames stored once and edges extruded, so a game that smooths the sheet doesn't pick up colours from the next frame. Any whole-number scale, with spacing and borders. A data file comes with it: JSON in the Aseprite format, or a Godot SpriteFrames resource (see **Game art**).
 - **Export Animation** as an animated GIF or an animated PNG (full transparency and every colour), with a preview, looping forever or played once.
 - **Import Sprite Sheet** cuts a sheet into frames, and animated GIFs and PNGs open as frames with their timings.
+
+**Learn pixel art**
+- **Tutorials** (the **Tutorials** menu, or `Shift+F1`): 13 short lessons on pixel art for games, step by step, each illustrated with original pixel art drawn for it. They cover clean lines and curves, colour ramps and hue shifting, light and shading (and the pillow shading to avoid), black, coloured and selective outlines, anti-aliasing and dithering, a character from silhouette to final polish, idle and walk cycles, squash and stretch, attacks with smears and hitboxes, items, seamless and animated tiles, parallax backgrounds and getting art into a game engine.
+- Animations play in the window, and the wrong way sits beside the right way. **Try it** opens the example as a document to take apart, or the tool the step is about. The window floats over the editor while you draw, remembers where you were and ticks off finished lessons.
+- **Starter characters** open from the welcome screen or **Tutorials → Starter Characters** with every move tagged: a hero with idle, walk and an attack (a hurtbox on every move, a hitbox on the strike), a plain base body with idle and walk, and a slime with a squash-and-stretch idle.
+- **New Character** can put the **base body** under a side-view character, posed for idle and walk and standing for every other move, feet on the ground line, to draw over. It sits on a locked reference layer, so it never exports.
 
 **Files**
 - Opens PNG, JPEG, WebP, GIF, BMP, ICO, AVIF, PSD and Aseprite files. Animated GIFs and PNGs open with all their frames.
@@ -79,7 +85,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - Four themes: Studio (dark, default), Retro, Mono and Neon.
 - Dockable panels: Color, Swatches, Navigator, Animation Preview, Histogram, Layers and History.
 - **Command Palette** (`Ctrl+Shift+P`) runs any menu command by typing part of its name.
-- Familiar Photoshop-style shortcuts. Press **F1** in the app for the full list.
+- Familiar Photoshop-style shortcuts. Press **F1** in the app for the full list, or **Shift+F1** for the Tutorials.
 
 ## Install
 
@@ -114,6 +120,7 @@ Use **Help → Uninstall Maginetic…** inside the app. You can choose to keep o
 | `Ctrl+Shift+Y` / `Ctrl+Alt+Y` | Value Check / Silhouette Check |
 | `Ctrl+Shift+H` | Flip View |
 | `Tab` | Hide panels |
+| `F1` / `Shift+F1` | Keyboard shortcuts / Tutorials |
 
 **Animation**
 
@@ -141,11 +148,11 @@ npm run dev        # the editor in a browser at http://localhost:5173
 npm run dev:app    # the editor in Electron, with hot reload
 npm test           # unit tests
 npm run typecheck
-npm run build && npm run test:e2e   # launches the built app: core flow, crash recovery, animation and game art
+npm run build && npm run test:e2e   # launches the built app: core flow, crash recovery, animation, game art, sprite tools and tutorials
 npm run dist       # builds the Windows installer into release/
 ```
 
-`npm run assets` regenerates the icons and installer artwork in `build/` from the pixel art in `scripts/gen-assets.mjs`.
+`npm run assets` regenerates the icons and installer artwork in `build/` from the pixel art in `scripts/gen-assets.mjs`. `node scripts/render-learn-art.mjs <folder> [name …]` draws the tutorial pictures to PNG files, enlarged, to check them.
 
 ### Project layout
 
@@ -155,6 +162,7 @@ npm run dist       # builds the Windows installer into release/
 | `src/tools` | Canvas tools. |
 | `src/ui` | The interface: shell, panels, dialogs, menus, widgets and pixel icons. |
 | `src/app` | App state, commands, menus, shortcuts, files, clipboard and settings. |
+| `src/learn` | The Tutorials: the lessons, their pixel art (`art/*.json`, in the Resurrect 64 palette) and the starter characters. |
 | `src/io` | File formats (`.mgn`, PSD, Aseprite, PNG-8, GIF and animated PNG, sprite sheets, Godot, Tiled and BMFont) and autosave. |
 | `electron` | The Electron main process and preload bridge. |
 | `build` | Installer resources (icons, wizard artwork, NSIS script). |
@@ -162,4 +170,4 @@ npm run dist       # builds the Windows installer into release/
 
 ### Releasing
 
-Push a version tag (for example `v0.4.0`) that matches `version` in `package.json`. The **Release** workflow builds the installer on Windows and attaches it to a GitHub release for that tag. Running the workflow by hand builds the installer as a downloadable artifact without publishing anything.
+Push a version tag (for example `v0.5.0`) that matches `version` in `package.json`. The **Release** workflow builds the installer on Windows and attaches it to a GitHub release for that tag. Running the workflow by hand builds the installer as a downloadable artifact without publishing anything.

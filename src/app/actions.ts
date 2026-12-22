@@ -56,6 +56,9 @@ import { newSliceDialog, slicesDialog } from '../ui/dialogs/slices';
 import { restorePixelSizeDialog } from '../ui/dialogs/pixelsize';
 import { alignFramesDialog } from '../ui/dialogs/align';
 import { openCommandPalette } from '../ui/cmdpalette';
+import { isLessonDone, openStarter, openTutorials } from '../ui/learn';
+import { LESSONS } from '../learn/lessons';
+import { STARTERS } from '../learn/starters';
 import { toggleTileIso } from '../ui/dialogs/prefs';
 import { goFrame, player, selectedFrames, selectFrames, stepFrame, timelineShown } from './animation';
 import { app } from './app';
@@ -90,7 +93,7 @@ const hasDoc = () => !!app.doc;
 const whyOff = (e: { label: string; path: string }): string | null => {
   const d = app.doc;
   if (!d) return 'open or make a document first.';
-  if (/selection/i.test(`${e.label} ${e.path}`) && !d.selection.active) return 'select an area first.';
+  if (/selection|deselect/i.test(`${e.label} ${e.path}`) && !d.selection.active) return /deselect/i.test(e.label) ? 'nothing is selected.' : 'select an area first.';
   if (/frame|tag|animation|onion/i.test(`${e.label} ${e.path}`) && d.frames.length < 2) return 'this needs an animation: add a frame first (Animation › New Frame).';
   return null;
 };
@@ -750,6 +753,7 @@ export function registerCommands() {
 
     // Help
     { id: 'help.shortcuts', label: 'Keyboard Shortcuts', key: 'F1', icon: 'keyboard', run: () => shortcutsDialog() },
+    { id: 'help.tutorials', label: 'Tutorials', key: 'Shift+F1', icon: 'book', run: () => openTutorials() },
     { id: 'help.commandPalette', label: 'Command Palette…', key: 'Mod+Shift+P', icon: 'zoom', run: () => openCommandPalette(MENUS, whyOff) },
     { id: 'image.restorePixelSize', label: 'Restore Pixel Size…', icon: 'grid', enabled: hasDoc, run: () => restorePixelSizeDialog() },
     { id: 'anim.alignFrames', label: 'Align Frames…', icon: 'move', enabled: hasDoc, run: () => alignFramesDialog() },
@@ -1115,11 +1119,30 @@ export const MENUS: MenuDef[] = [
     ],
   },
   {
+    id: 'learn',
+    label: 'Tutorials',
+    items: () => [
+      item('help.tutorials', { label: 'Open Tutorials' }),
+      // the lessons, a group at a time, ticked once you have been through them
+      ...LESSONS.flatMap((l, i) => [
+        ...(i === 0 || LESSONS[i - 1].group !== l.group ? [sep] : []),
+        { label: l.title, checked: () => isLessonDone(l.id), action: () => openTutorials(l.id) },
+      ]),
+      sep,
+      {
+        label: 'Starter Characters',
+        icon: 'character',
+        submenu: () => STARTERS.map((s) => ({ label: s.label, action: () => openStarter(s.id) })),
+      },
+    ],
+  },
+  {
     id: 'help',
     label: 'Help',
     items: () => [
       item('help.commandPalette'),
       item('help.shortcuts'),
+      item('help.tutorials'),
       sep,
       item('file.recover'),
       sep,

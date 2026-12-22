@@ -27,7 +27,8 @@ import { Dialog, row } from '../dialog';
 import { h } from '../dom';
 import { toast } from '../feedback';
 import { checkbox, Dropdown, iconButton, NumberField, segmented } from '../widgets';
-import { addGroundShadow, addGuides, createFromTemplate } from './document';
+import { addGroundShadow, addGuides, createFromTemplate, groundRow } from './document';
+import { addBaseBody, baseBodyFits } from '../../learn/basebody';
 
 type Target = 'new' | 'add';
 
@@ -74,6 +75,7 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
   let weapon = settings.character.weapon;
   let shadow = settings.character.shadow;
   let guides = settings.character.guides;
+  let baseBody = !!settings.character.baseBody;
   let palette = 'keep';
   let copyBase = !!doc && target === 'add' && frameHasArt(doc, doc.frameIndex);
 
@@ -125,8 +127,10 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
     });
     return b;
   });
-  const syncSize = () => SIZES.forEach((s, i) => sizeBtns[i].classList.toggle('on', w === s && hh === s));
-  syncSize();
+  const syncSize = () => {
+    SIZES.forEach((s, i) => sizeBtns[i].classList.toggle('on', w === s && hh === s));
+    syncBase();
+  };
 
   const viewNote = h('div', { class: 'form-hint chr-view-note' });
   const viewSeg = segmented<CharacterView>(
@@ -147,6 +151,17 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
   const weaponBox = checkbox('Weapon or held item', weapon, (v) => (weapon = v), 'A layer above the body for a sword, gun or tool, so it can be redrawn or swapped on its own');
   const shadowBox = checkbox('Ground shadow', shadow, (v) => (shadow = v), 'A layer under the body that shows the same shadow on every frame');
   const guidesBox = checkbox('Guides', guides, (v) => (guides = v), 'A reference layer with a ground line and a centre line, to keep the character in place from frame to frame. Reference layers never export.');
+  const BASE_TIP = 'A see-through body on a locked reference layer, posed for idle and walk (and standing for the other moves), to draw your character over. It never exports.';
+  const baseBox = checkbox('Base body to draw over', baseBody, (v) => (baseBody = v), BASE_TIP);
+  /** The base body is a side view, and needs room to stand in. */
+  const baseOK = () => view === 'side' && baseBodyFits(w, hh, groundRow(hh));
+  function syncBase() {
+    const ok = baseOK();
+    baseBox.disable(!ok);
+    baseBox.set(baseBody && ok);
+    baseBox.el.dataset.tip = ok ? BASE_TIP : view !== 'side' ? 'For side-view characters: the base body is drawn from the side.' : 'The canvas is too small for the base body to stand in.';
+  }
+  syncSize();
   const palDd = new Dropdown<string>(
     [{ value: 'keep', label: 'Keep my palette' }, ...PRESET_PALETTES.filter((p) => p.id !== 'default').map((p) => ({ value: p.id, label: p.name, sep: PRESET_GROUP_STARTS.has(p.id) }))],
     palette,
@@ -160,7 +175,7 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
     { class: 'chr-new' },
     row('Name', nameIn),
     row('Size', wF.el, h('span', { class: 'opt-label' }, '×'), hF.el, h('span', { class: 'opt-label' }, 'px'), h('div', { class: 'opt-group chr-sizes' }, sizeBtns)),
-    row('Layers', h('div', { class: 'chr-checks' }, weaponBox.el, shadowBox.el, guidesBox.el)),
+    row('Layers', h('div', { class: 'chr-checks' }, weaponBox.el, shadowBox.el, guidesBox.el, baseBox.el)),
     row('Palette', palDd.el),
   );
   const addOnly = h('div', { class: 'chr-add' }, row('', copyBox.el), h('div', { class: 'form-hint' }, 'The moves go after the last frame, each with a tag of its own. Undo takes them all away again.'));
@@ -280,6 +295,7 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
     viewNote.textContent = VIEWS.find((v) => v.id === view)!.note;
     viewSeg.set(view);
     targetSeg.set(target);
+    syncBase();
   };
 
   const show = (n: number) => {
@@ -315,7 +331,7 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
 
   const anims = plan();
   if (!anims.length) return;
-  settings.character = { view, w, h: hh, weapon, shadow, guides };
+  settings.character = { view, w, h: hh, weapon, shadow, guides, baseBody };
   saveSettings();
   if (target === 'add' && doc && app.docs.includes(doc)) {
     app.setDoc(doc);
@@ -343,13 +359,15 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
   const made = createFromTemplate(t, { name: t.label, quiet: true });
   if (shadow) addGroundShadow(made);
   if (guides) addGuides(made);
+  const based = baseBody && baseOK() && addBaseBody(made, anims, groundRow(hh));
   // start on the body, the layer drawn first
   const body = made.layers.find((l) => l.name === 'Body');
   if (body) made.setActive(body.id);
   const tt = planTotals(anims);
   toast(
     `${t.label} is ready: ${tt.animations} animation${tt.animations === 1 ? '' : 's'} over ${tt.frames} frames, each with its own tag. Draw the first pose on Body` +
-      (guides ? '; the Guides layer is only there to help and never exports.' : '.'),
+      (based ? ', over the see-through Base Body' : '') +
+      (guides || based ? `; ${[guides && 'Guides', based && 'Base Body'].filter(Boolean).join(' and ')} ${guides && based ? 'are' : 'is'} only there to help and never ${guides && based ? 'export' : 'exports'}.` : '.'),
     'ok',
     5200,
   );

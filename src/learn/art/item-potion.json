@@ -1,0 +1,27 @@
+{
+  "title": "Potion",
+  "w": 16, "h": 16,
+  "palette": { "o": "#2e222f", "k": "#e6904e", "K": "#cd683d", "d": "#9e4539", "W": "#ffffff", "g": "#c7dcd0", "G": "#9babb2", "L": "#8fd3ff", "B": "#4d9be6", "S": "#4d65b4", "D": "#484a77" },
+  "layers": [
+    { "name": "Potion", "cels": [
+      [
+        "................",
+        "......oooo......",
+        ".....okkKdo.....",
+        ".....oKKddo.....",
+        "....oWgggGGo....",
+        ".....oogGoo.....",
+        "....ooogGooo....",
+        "...ogWggggGGo...",
+        "..ogWggggggGGo..",
+        "..oWLLLLLLLLGo..",
+        "..oWBBBBBBBBSo..",
+        "..oLBBBBBBBSSo..",
+        "..oBBBBBBBLSDo..",
+        "...oBBBBBLSDo...",
+        "....ooSSSDoo....",
+        "......oooo......"
+      ]
+    ] }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "title": "Tile: grass with flowers",
+  "w": 16, "h": 16,
+  "palette": { "D": "#165a4c", "g": "#239063", "G": "#1ebc73", "L": "#91db69", "w": "#ffffff", "W": "#c7dcd0", "y": "#f9c22b", "p": "#f68181", "P": "#cf657f", "c": "#fbff86" },
+  "layers": [
+    { "name": "Grass", "cels": [
+      [
+        "gggggggggDGDgggg",
+        "gggggLgggggggggg",
+        "ggggLGgLgggggggg",
+        "ggggGGLGLgggLggg",
+        "gggLGGGGGLgLGggg",
+        "gggDGGGLGGLGGLgg",
+        "ggggDDDDGGGGGggg",
+        "gggggggggDDDgggg",
+        "gggggggggggggggg",
+        "gggggggggggggLgL",
+        "LgLgLggggggggGLG",
+        "GLGLGggggggggDGD",
+        "gGGGgggggggggggg",
+        "gDDDgggggggggggg",
+        "gggggggggLgLgggg",
+        "gggggggggGLGgggg"
+      ]
+    ] },
+    { "name": "Flowers", "cels": [
+      [
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        "..w.............",
+        ".wyW............",
+        "..WD............",
+        ".......w........",
+        "......wyW.......",
+        ".......WD..p....",
+        "..........pcP...",
+        "...........PD...",
+        "................",
+        "................"
+      ]
+    ] }
+  ]
+}

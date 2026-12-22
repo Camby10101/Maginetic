@@ -1,0 +1,43 @@
+{
+  "title": "Hero: outlined with Pixel › Outline",
+  "w": 32, "h": 32,
+  "palette": { "o": "#2e222f", "X": "#625565", "e": "#966c6c", "l": "#694f62", "V": "#c7dcd0", "W": "#ffffff", "G": "#f79617", "h": "#cd683d", "c": "#0eaf9b", "b": "#4d65b4", "s": "#fca790" },
+  "layers": [
+    { "name": "Hero", "cels": [
+      [
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "...........oooooo...............",
+        ".........oohhhhhhoo.............",
+        "......ooohhhhhhhhhho............",
+        ".....ohhhhhhhhhhhhhho...........",
+        "......ohhhhhhhhhhhhhho..........",
+        "......ohhhhhhhhhssshho..........",
+        "......ohhhhhhhssssWoso..........",
+        ".....ohhhhhhhhssssooso..........",
+        "......ohhhhhhhssssooso..........",
+        ".......ohhhhhhsssssso...........",
+        "........ochcccssssso............",
+        "......oocccccccccccco...........",
+        "....oocccccccccccccco...........",
+        "...occccooccccccccco............",
+        "..occcoo..obbbbbbbbo............",
+        ".occoo....obbbbbbbbo............",
+        "..oo......olllllGssGoo..........",
+        "..........obbbbbbssGVVoo........",
+        ".........obbbbbbbsGGooVVoo......",
+        "..........obbbbbbboo..ooVVo.....",
+        "...........oXXoXXo......ooVo....",
+        "..........oXXo.oXXoo......o.....",
+        ".........oeeeo..oeeeo...........",
+        ".........oeeeeo.oeeeeo..........",
+        ".........oeeeeo.oeeeeo..........",
+        "..........oooo...oooo...........",
+        "................................",
+        "................................"
+      ]
+    ] }
+  ]
+}

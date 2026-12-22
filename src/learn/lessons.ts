@@ -1,0 +1,665 @@
+// The Tutorials: short lessons on pixel art for games, step by step, each step with pictures from
+// src/learn/art. Text can use **bold** and `keys`. Pure data: the Tutorials window (src/ui/learn.ts) draws it.
+
+export interface Figure {
+  /** A picture's file name in src/learn/art, without ".json". */
+  art: string;
+  caption?: string;
+  /** A tick or a cross beside the caption: the way to do it, or the way not to. */
+  mark?: 'good' | 'bad';
+  /** A still of this frame (default the first). */
+  frame?: number;
+  /** Plays the animation: all frames, or the frames of the tag with this name. */
+  play?: true | string;
+  /** Frames side by side, numbered: all of them, or these (0-based). */
+  strip?: true | number[];
+  /** Repeats the picture n × n, as tiles join up in a level. */
+  tile?: number;
+  /** Shows only these layers, or leaves these out. */
+  only?: string[];
+  hide?: string[];
+  /** Draws the slices (hitboxes, pivots) over it. */
+  slices?: boolean;
+  /** Draws it in greys, as View › Value Check does. */
+  grey?: boolean;
+  /** Its colours as swatches instead of the picture. */
+  palette?: boolean;
+  /** A fixed size (1 = actual size); otherwise every figure of a step shares the largest size that fits. */
+  scale?: number;
+}
+
+export interface TryIt {
+  label: string;
+  /** Opens a picture as a document to look at and draw over. */
+  open?: string;
+  /** Opens a starter character (src/learn/starters.ts) with all its moves. */
+  starter?: string;
+  /** Runs a command (by its id), such as a dialog the step talks about. */
+  command?: string;
+}
+
+export interface Step {
+  title: string;
+  text: string[];
+  figures?: Figure[];
+  try?: TryIt[];
+}
+
+export interface Lesson {
+  id: string;
+  group: string;
+  title: string;
+  /** One line for the lesson list. */
+  blurb: string;
+  steps: Step[];
+}
+
+export const LESSONS: Lesson[] = [
+  {
+    id: 'basics',
+    group: 'Getting started',
+    title: 'Pixel art basics',
+    blurb: 'What pixel art is, what size to draw at and which tools to use.',
+    steps: [
+      {
+        title: 'One pixel at a time',
+        text: [
+          'Pixel art is drawn small, one pixel at a time, and shown enlarged with hard square edges. Every pixel is a choice: a single highlight or a missing corner can change how the whole picture reads.',
+          'The heart on the left is its real size. The one on the right is the same picture zoomed in, the way you will see it while you draw.',
+        ],
+        figures: [
+          { art: 'item-heart', scale: 1, caption: 'Actual size' },
+          { art: 'item-heart', caption: 'Zoomed in' },
+        ],
+      },
+      {
+        title: 'Start small',
+        text: [
+          'Game sprites are small: **16 × 16** for items, icons and tiles, **32 × 32** for a character, 48 or 64 for a boss. A small canvas is quicker to draw and easier to keep consistent.',
+          'Pick one size for each kind of thing and stick to it, so everything in the game looks like it belongs together. Game templates set the size, grid and frames up for you.',
+        ],
+        figures: [
+          { art: 'item-sword', caption: '16 × 16 item' },
+          { art: 'hero-stage-5-final', caption: '32 × 32 hero' },
+        ],
+        try: [{ label: 'New from Game Template…', command: 'file.newTemplate' }],
+      },
+      {
+        title: 'Draw with the Pencil',
+        text: [
+          'Use the **Pencil** (`B`, or `Shift+B` to cycle to it) rather than the Brush: it puts down whole pixels with no soft edges. New small documents pick it for you.',
+          'Quick strokes leave **doubled corners**: an extra pixel wherever the line steps, which makes it look thick and lumpy. Turn on **Pixel Perfect** in the options bar and the Pencil removes them as you draw.',
+        ],
+        figures: [
+          { art: 'line-doubles', mark: 'bad', caption: 'Doubled corners' },
+          { art: 'line-perfect', mark: 'good', caption: 'Pixel perfect' },
+        ],
+      },
+      {
+        title: 'Use few colours',
+        text: [
+          'Work from a small palette: a few **ramps** of 3 to 5 colours, one ramp for each material (skin, hair, cloth, metal). Fewer colours make a sprite read clearly and keep a whole game looking like one world.',
+          'These are all the colours in the hero. Swatches has ready-made palettes such as Resurrect 64, which these tutorials use, and you can load any palette from Lospec.',
+        ],
+        figures: [
+          { art: 'hero-stage-5-final', caption: 'The hero' },
+          { art: 'hero-stage-5-final', palette: true, caption: 'Its colours' },
+        ],
+        try: [{ label: 'Get Palette from Lospec…', command: 'pixel.lospec' }],
+      },
+    ],
+  },
+  {
+    id: 'lines',
+    group: 'Getting started',
+    title: 'Clean lines and curves',
+    blurb: 'Even steps, no jaggies and curves that flow.',
+    steps: [
+      {
+        title: 'Look for jaggies',
+        text: [
+          'A pixel line is a row of steps. When one step is much longer or shorter than its neighbours, it breaks the pattern and the eye catches it as a bump. Pixel artists call these bumps **jaggies**.',
+          'Both lines go the same distance. The one on the right repeats the same step all the way along.',
+        ],
+        figures: [
+          { art: 'line-jaggy', mark: 'bad', caption: 'Uneven steps' },
+          { art: 'line-clean', mark: 'good', caption: 'Even 2:1 steps' },
+        ],
+      },
+      {
+        title: 'Lines with even steps',
+        text: [
+          'The cleanest slopes repeat one step: **1:1** (a diagonal), **2:1**, **3:1** and their steep turns, **1:2** and **1:3**. Use them for edges, swords, buildings and anything straight.',
+          'With the Pencil, click once, then hold `Shift` and click again to draw a straight line from the last point. The cursor shows the line’s ratio, and holding `Ctrl` as well snaps it to the nearest clean one.',
+        ],
+        figures: [{ art: 'line-ratios', caption: '1:2, 1:1, 2:1 and 3:1' }],
+      },
+      {
+        title: 'Curves that flow',
+        text: [
+          'In a curve the steps should grow or shrink steadily, such as 1, 1, 2, 3, 4, 6, never jump about such as 1, 2, 1, 3, 2, 6. Draw the curve freely, then look along it and fix the steps that break the pattern.',
+          'Changing one or two pixels is usually enough. Zoom out now and then: jaggies are easier to spot at the size the player sees.',
+        ],
+        figures: [
+          { art: 'curve-bumpy', mark: 'bad', caption: 'Steps jump about' },
+          { art: 'curve-smooth', mark: 'good', caption: 'Steps grow steadily' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'colour',
+    group: 'Getting started',
+    title: 'Colour ramps',
+    blurb: 'Ramps for each material, hue shifting and checking contrast.',
+    steps: [
+      {
+        title: 'A ramp for each material',
+        text: [
+          'A ramp is a row of colours from dark to light that you shade one material with. Three to five colours is plenty for a sprite: a shadow, a base, a light and maybe a deep shadow and a highlight.',
+          'Each row here is a ramp from Resurrect 64.',
+        ],
+        figures: [{ art: 'ramps', caption: 'Reds, greens, blues and purples' }],
+      },
+      {
+        title: 'Shift the hue',
+        text: [
+          'A ramp that only gets darker and lighter looks dull and muddy. Instead, turn the shadows towards cool colours (blue and purple) and the lights towards warm ones (yellow), as each ramp above does. This is called **hue shifting**, and it is what makes pixel art look rich.',
+          '**Pixel › Color Ramp** builds a hue-shifted ramp from any colour.',
+        ],
+        figures: [{ art: 'shade-sphere-good', caption: 'Shadows lean purple, lights lean yellow' }],
+        try: [{ label: 'Color Ramp…', command: 'pixel.colorRamp' }],
+      },
+      {
+        title: 'Check the contrast',
+        text: [
+          'Two colours of different hues but the same brightness blur together in a small sprite. What separates the parts is **value**: how light or dark each colour is.',
+          '**View › Value Check** (`Ctrl+Shift+Y`) shows your art in greys while you keep drawing in colour. If parts merge in grey, make one of them lighter or darker.',
+        ],
+        figures: [
+          { art: 'hero-stage-5-final', caption: 'In colour' },
+          { art: 'hero-stage-5-final', grey: true, caption: 'Values only' },
+        ],
+        try: [
+          { label: 'Open the hero', open: 'hero-stage-5-final' },
+          { label: 'Value Check', command: 'view.valueCheck' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'shading',
+    group: 'Light and form',
+    title: 'Shading',
+    blurb: 'Pick a light source, avoid pillow shading and shade the form.',
+    steps: [
+      {
+        title: 'Pick a light source',
+        text: [
+          'Before shading anything, decide where the light comes from. **Top left** is the usual choice in games, and everything in a scene should share it, or the scene stops looking like one place.',
+          'Start from flat colours: the shape filled with the base colour of each ramp.',
+        ],
+        figures: [{ art: 'shade-sphere-flat', caption: 'Flat: no light yet' }],
+      },
+      {
+        title: 'Avoid pillow shading',
+        text: [
+          '**Pillow shading** puts the dark colour all round the outline and the light colour in the middle, whatever the light. It is the most common beginner mistake: the shape looks puffy and flat at the same time.',
+        ],
+        figures: [
+          { art: 'shade-sphere-pillow', mark: 'bad', caption: 'Pillow shaded' },
+          { art: 'shade-crate-pillow', mark: 'bad', caption: 'Pillow shaded' },
+        ],
+      },
+      {
+        title: 'Shade the form',
+        text: [
+          'Think of the object in 3D. The side facing the light is light, the far side is in shadow, and the shadow is darkest where the form turns away. Light bouncing off the ground can lift the bottom edge a little.',
+          'Finish with a small, bright highlight where the light hits hardest. On flat faces like a crate’s, give each face one value: lit top, mid front, dark side.',
+        ],
+        figures: [
+          { art: 'shade-sphere-good', mark: 'good', caption: 'Lit from the top left' },
+          { art: 'shade-crate-good', mark: 'good', caption: 'One value per face' },
+        ],
+      },
+      {
+        title: 'On a character',
+        text: [
+          'The same rules hold on a character, part by part: the head, the body and each limb are shapes lit from the same side. Shadows under the hair and the arms tie the parts together.',
+        ],
+        figures: [
+          { art: 'hero-bad-pillow', mark: 'bad', caption: 'Pillow shaded' },
+          { art: 'hero-stage-5-final', mark: 'good', caption: 'Lit from the top left' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'outlines',
+    group: 'Light and form',
+    title: 'Outlines',
+    blurb: 'Black, coloured and selective outlines, and when to use each.',
+    steps: [
+      {
+        title: 'Why outline',
+        text: [
+          'An outline separates a sprite from whatever is behind it, so the player can read it at a glance in a busy scene. Most game sprites have one.',
+          'A **black outline** is the boldest: strong and readable on any background, with a cartoon look.',
+        ],
+        figures: [{ art: 'hero-outline-black', caption: 'Black outline' }],
+      },
+      {
+        title: 'Coloured outlines',
+        text: [
+          'A **coloured outline** uses the darkest colour of each part’s ramp instead of black: dark brown round the hair, dark blue round the clothes. It looks softer and more detailed, and still reads well.',
+        ],
+        figures: [
+          { art: 'hero-outline-black', caption: 'Black' },
+          { art: 'hero-outline-color', caption: 'Coloured' },
+        ],
+      },
+      {
+        title: 'Selective outlines',
+        text: [
+          'A **selective outline** (“sel-out”) goes one step further: the outline is lighter on the lit side and darker on the shadow side, as if the light reached the edge too.',
+          'Inside the sprite, use darker colours of the ramp rather than outline colour to separate parts, such as an arm in front of the body.',
+        ],
+        figures: [
+          { art: 'hero-outline-color', caption: 'Coloured' },
+          { art: 'hero-outline-selout', caption: 'Selective' },
+        ],
+      },
+      {
+        title: 'Outline a layer in one go',
+        text: [
+          '**Pixel › Outline** draws a clean 1-pixel outline round everything on a layer, in the foreground colour. Put it on its own layer underneath to keep it separate, then recolour parts by hand.',
+        ],
+        figures: [
+          { art: 'hero-no-outline', caption: 'Before' },
+          { art: 'hero-filter-outline', caption: 'Pixel › Outline' },
+        ],
+        try: [
+          { label: 'Open it without an outline', open: 'hero-no-outline' },
+          { label: 'Outline…', command: 'filter.outline' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'aa',
+    group: 'Light and form',
+    title: 'Anti-aliasing and dithering',
+    blurb: 'Soften steps by hand and fake extra colours with patterns.',
+    steps: [
+      {
+        title: 'Anti-aliasing by hand',
+        text: [
+          'Anti-aliasing puts in-between colours at the steps of a line or curve, so it looks smoother from a distance. In pixel art you place them by hand, one or two per step, only where a step looks harsh.',
+        ],
+        figures: [
+          { art: 'aa-curve-none', caption: 'Without' },
+          { art: 'aa-curve-manual', caption: 'With hand anti-aliasing' },
+        ],
+      },
+      {
+        title: 'Keep the outer edge crisp',
+        text: [
+          'Don’t anti-alias the outside edge of a sprite. The in-between colours are blended with one background colour, so on any other background they show as a fuzzy halo. Keep anti-aliasing inside the sprite, between its own colours.',
+          'Use it sparingly: too much makes pixel art look blurry, and small sprites often look best with none.',
+        ],
+        figures: [{ art: 'aa-curve-manual', caption: 'In-between colours sit inside the shape' }],
+      },
+      {
+        title: 'Dithering',
+        text: [
+          '**Dithering** mixes two colours in a pattern, often a checkerboard, so they read as a colour in between. It turns hard bands into a smooth gradient without adding colours, which suits skies, big backgrounds and retro looks.',
+          'In small sprites it usually just looks noisy. The Pencil’s **Dither** inks in the options bar paint the patterns for you.',
+        ],
+        figures: [
+          { art: 'sky-banded', caption: 'Bands' },
+          { art: 'sky-dithered', caption: 'Dithered' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'character',
+    group: 'Characters',
+    title: 'A character, step by step',
+    blurb: 'From a rough shape to a finished hero, in five passes.',
+    steps: [
+      {
+        title: 'Block in the shape',
+        text: [
+          'Start with the silhouette in one flat colour: the big shapes of the head, body, arms and legs. A good silhouette reads on its own, so check it before adding any detail.',
+          'Game characters are often “chibi”: a big head about as tall as the body, which leaves room for a readable face.',
+        ],
+        figures: [{ art: 'hero-stage-1-silhouette', caption: 'The silhouette' }],
+        try: [{ label: 'New Character…', command: 'file.newCharacter' }],
+      },
+      {
+        title: 'Or start from a base body',
+        text: [
+          'A plain mannequin with the proportions you want saves the first pass, and its idle and walk give every character you draw over it the same timing.',
+          'Draw on a new layer above it, then hide or delete the base when the character stands on its own.',
+        ],
+        figures: [
+          { art: 'base-body-idle', play: true, caption: 'Base body: idle' },
+          { art: 'base-body-walk', play: true, caption: 'Base body: walk' },
+        ],
+        try: [{ label: 'Open the base body', starter: 'base-body' }],
+      },
+      {
+        title: 'Clean lines',
+        text: [
+          'Draw the lines over the silhouette: the outer edge, then the lines between parts, such as the hair against the face and the arm against the body. Use the clean slopes from **Lines and curves**, and no doubled pixels.',
+        ],
+        figures: [
+          { art: 'hero-stage-1-silhouette', caption: 'Before' },
+          { art: 'hero-stage-2-lines', caption: 'Line art' },
+        ],
+      },
+      {
+        title: 'Flat colours',
+        text: [
+          'Fill each part with the base colour of its ramp: skin, hair, clothes, boots. Keep parts that touch clearly different in value, so they stay apart when the sprite is small.',
+          'Add the details that make the character now, while they are easy to change: the eye, a belt, the sword’s guard. Every detail should be readable at actual size; if it isn’t, leave it out.',
+        ],
+        figures: [
+          { art: 'hero-stage-2-lines', caption: 'Before' },
+          { art: 'hero-stage-3-flats', caption: 'Flat colours' },
+        ],
+      },
+      {
+        title: 'Shade it',
+        text: [
+          'With the light at the top left, add each ramp’s shadow colour on the right and underneath of every part: under the hair, under the arms, the back leg.',
+        ],
+        figures: [
+          { art: 'hero-stage-3-flats', caption: 'Before' },
+          { art: 'hero-stage-4-shadows', caption: 'Shaded' },
+        ],
+      },
+      {
+        title: 'Highlights and polish',
+        text: [
+          'Last, add the highlights (a shine on the hair and the blade), soften the outline where the light hits it, and clean up any jaggies or stray pixels. Then look at it at actual size and in the Value Check once more.',
+        ],
+        figures: [
+          { art: 'hero-stage-4-shadows', caption: 'Before' },
+          { art: 'hero-stage-5-final', caption: 'Finished' },
+          { art: 'hero-stage-5-final', scale: 1, caption: 'Actual size' },
+        ],
+        try: [{ label: 'Open the hero', open: 'hero-stage-5-final' }],
+      },
+    ],
+  },
+  {
+    id: 'animation',
+    group: 'Characters',
+    title: 'Idle and walk cycles',
+    blurb: 'How frames and timing make a sprite move.',
+    steps: [
+      {
+        title: 'Frames and timing',
+        text: [
+          'An animation is a few pictures, **frames**, shown one after another. Each frame shows for a set time: about 100 to 200 milliseconds for most game sprites. Fewer, well-chosen frames often look better than many.',
+          'In Maginetic each frame has its own time, set by double-clicking it in the timeline, and **tags** name the animations (idle, walk, attack).',
+        ],
+        figures: [
+          { art: 'hero-idle', play: true, caption: 'Idle, playing' },
+          { art: 'hero-idle', strip: true, caption: 'Its frames' },
+        ],
+      },
+      {
+        title: 'Idle: alive while standing',
+        text: [
+          'Even standing still, a character should breathe. The body moves down a pixel and back, and the hair or scarf follows a frame later, which makes it look loose and alive.',
+          'Move as little as possible. One pixel is a lot at this size.',
+        ],
+        figures: [{ art: 'hero-idle', play: true, caption: 'A four-frame idle' }],
+      },
+      {
+        title: 'Squash and stretch',
+        text: [
+          'Soft things change shape as they move. This slime **squashes** wide and low as its weight settles, then **stretches** tall and thin as it springs back up. Keep the amount of slime about the same: wider means lower, taller means narrower.',
+          'The eyes and the shine ride along with the body. Timing helps too: the slime rests longest (180 ms) and springs up fastest (120 ms).',
+        ],
+        figures: [
+          { art: 'slime-idle', play: true, caption: 'A bouncing slime' },
+          { art: 'slime-idle', strip: true, caption: 'Rest, squash, stretch, settle' },
+        ],
+        try: [{ label: 'Open the slime', open: 'slime-idle' }],
+      },
+      {
+        title: 'Walk: the key poses',
+        text: [
+          'A step has four key poses: **contact** (the front heel touches down), **down** (the weight lands, the body is lowest), **passing** (one leg passes the other) and **up** (pushing off, the body is highest). Do them for one step, then again with the legs swapped.',
+        ],
+        figures: [{ art: 'hero-walk', strip: true, caption: 'Eight frames: two steps' }],
+      },
+      {
+        title: 'Play it',
+        text: [
+          'Play the walk and watch the head bob: down on contact, up on passing. Arms swing against the legs.',
+          '**Onion skin** (`F3`) shows the frames before and after, tinted, behind the one you are drawing, so you can space the poses evenly.',
+        ],
+        figures: [{ art: 'hero-walk', play: true, caption: 'The walk cycle' }],
+        try: [
+          { label: 'Open the walk', open: 'hero-walk' },
+          { label: 'Onion Skin', command: 'anim.onion' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'attack',
+    group: 'Characters',
+    title: 'Attacks and hitboxes',
+    blurb: 'Anticipation, smears, recovery, and boxes the game can check.',
+    steps: [
+      {
+        title: 'Anticipation',
+        text: [
+          'Before a big move, the character winds up the other way: the sword goes back, the body leans. This **anticipation** tells the player what is coming and makes the strike feel powerful.',
+        ],
+        figures: [{ art: 'hero-attack', strip: [0, 1], caption: 'Wind-up' }],
+      },
+      {
+        title: 'The strike and the smear',
+        text: [
+          'The strike itself is fast, often a single frame. A **smear**, an arc of colour along the swing, stands in for the motion between frames, so the eye sees a slash instead of a jump.',
+        ],
+        figures: [{ art: 'hero-attack', strip: [2, 3], caption: 'The strike, with a smear' }],
+      },
+      {
+        title: 'Recovery',
+        text: [
+          'Then the character settles back to standing. A longer recovery makes a weapon feel heavy; a short one makes it feel quick.',
+        ],
+        figures: [
+          { art: 'hero-attack', strip: [4, 5], caption: 'Recovery' },
+          { art: 'hero-attack', play: true, caption: 'The whole attack' },
+        ],
+      },
+      {
+        title: 'Hitboxes and hurtboxes',
+        text: [
+          'A game checks boxes, not pixels. A **hitbox** marks what the attack can hit, and only appears on the strike frames. A **hurtbox** marks where the hero can be hit.',
+          'In Maginetic these are **slices** (**Pixel › Slices**). They are saved with the sprite and written into the sprite sheet’s data for the game to read.',
+        ],
+        figures: [{ art: 'hero-attack', play: true, slices: true, caption: 'Hitbox on the strike, hurtbox on the body' }],
+        try: [
+          { label: 'Open the attack', open: 'hero-attack' },
+          { label: 'Slices…', command: 'slice.manage' },
+        ],
+      },
+      {
+        title: 'Play it once',
+        text: [
+          'An attack plays once, then the game goes back to idle. In **Tag Properties**, set **Repeat** to Once: the preview, the sprite sheet’s data and Godot all follow it.',
+        ],
+        figures: [{ art: 'hero-attack', play: true, caption: 'The attack tag repeats once' }],
+        try: [{ label: 'Tag Properties…', command: 'anim.tagProps' }],
+      },
+    ],
+  },
+  {
+    id: 'items',
+    group: 'The world',
+    title: 'Items and icons',
+    blurb: 'Pickups and icons that read at a glance, and a spinning coin.',
+    steps: [
+      {
+        title: 'Read at a glance',
+        text: [
+          'Items are tiny and seen in a hurry, so make each one unmistakable: a bold silhouette, a dark outline, a clear light source and one bright highlight.',
+          'Give each kind of item its own main colour, so players learn them by colour alone: red for health, blue for magic, gold for treasure.',
+        ],
+        figures: [
+          { art: 'item-sword', caption: 'Sword' },
+          { art: 'item-potion', caption: 'Potion' },
+          { art: 'item-gem', caption: 'Gem' },
+          { art: 'item-heart', caption: 'Heart' },
+        ],
+      },
+      {
+        title: 'A spinning coin',
+        text: [
+          'A spin is a few frames of the coin getting narrower, edge-on and wider again. Keep the highlight in the same place on each frame, so the coin seems to turn under a still light.',
+        ],
+        figures: [
+          { art: 'item-coin', play: true, caption: 'Spinning' },
+          { art: 'item-coin', strip: true, caption: 'Its frames' },
+        ],
+        try: [{ label: 'Open the coin', open: 'item-coin' }],
+      },
+    ],
+  },
+  {
+    id: 'tiles',
+    group: 'The world',
+    title: 'Tiles that repeat',
+    blurb: 'Seamless tiles, fixing seams and breaking up the grid.',
+    steps: [
+      {
+        title: 'Seamless tiles',
+        text: [
+          'Levels are built from **tiles**: small squares, often 16 × 16, that join up with copies of themselves on every side. A handful of good tiles can make a whole world.',
+        ],
+        figures: [
+          { art: 'tile-grass', caption: 'One tile' },
+          { art: 'tile-grass', tile: 3, caption: 'Repeated' },
+        ],
+      },
+      {
+        title: 'Fix the seams',
+        text: [
+          'Where the edges don’t match, a grid of lines shows up. **Pixel › Offset by Half** moves the edges to the middle of the tile, where you can paint the seams out; offset again to put it back.',
+          '**Tile Preview** (`Ctrl+Shift+T`) repeats the tile round itself while you draw.',
+        ],
+        figures: [{ art: 'tile-stone', tile: 3, caption: 'No seams show' }],
+        try: [
+          { label: 'Open a tile', open: 'tile-stone' },
+          { label: 'Tile Preview', command: 'view.tilePreview' },
+          { label: 'Offset by Half', command: 'filter.offset-half' },
+        ],
+      },
+      {
+        title: 'Break the pattern',
+        text: [
+          'One tile repeated too often makes the grid obvious. Draw a few variants of the same tile, with flowers, stones or cracks, and mix them in now and then.',
+          'Avoid single bright details that stand out: they repeat in a pattern the eye picks up straight away.',
+        ],
+        figures: [
+          { art: 'tile-grass', caption: 'Grass' },
+          { art: 'tile-grass-flowers', caption: 'A variant' },
+          { art: 'tile-dirt', caption: 'Dirt' },
+        ],
+      },
+      {
+        title: 'Tiles that move',
+        text: [
+          'Water, lava and torches are **animated tiles**: a few frames that loop. Every frame must still join up with its neighbours, and the last frame must lead back into the first, so the loop never jumps.',
+          'Keep the motion small and out of step: ripples that swell and fade at different times look like water, while ones that all move together look like a pattern.',
+        ],
+        figures: [
+          { art: 'tile-water', play: true, caption: 'One tile' },
+          { art: 'tile-water', play: true, tile: 3, caption: 'Repeated' },
+        ],
+        try: [{ label: 'Open the water', open: 'tile-water' }],
+      },
+    ],
+  },
+  {
+    id: 'backgrounds',
+    group: 'The world',
+    title: 'Backgrounds and parallax',
+    blurb: 'Depth with layers that fade into the distance.',
+    steps: [
+      {
+        title: 'Layers of depth',
+        text: [
+          'A side-scrolling background is a few layers that scroll at different speeds: **parallax**. The far layers move slowest, so the scene seems deep.',
+          'Things far away are lighter, bluer and less detailed, because of the air between; near things are darker, warmer and sharper.',
+        ],
+        figures: [
+          { art: 'scene-forest', only: ['Sky', 'Far hills'], caption: 'The far layers' },
+          { art: 'scene-forest', caption: 'All the layers' },
+        ],
+      },
+      {
+        title: 'Skies',
+        text: [
+          'A sky is a big, quiet gradient. Dithering between the bands keeps it smooth with few colours, and keeps the eye on the game in front of it.',
+        ],
+        figures: [{ art: 'sky-dithered', caption: 'A dithered sky' }],
+        try: [{ label: 'Open the forest', open: 'scene-forest' }],
+      },
+    ],
+  },
+  {
+    id: 'export',
+    group: 'Into your game',
+    title: 'Getting art into a game',
+    blurb: 'Sprite sheets, their data files and game engines.',
+    steps: [
+      {
+        title: 'Sprite sheets',
+        text: [
+          'Games load animations from a **sprite sheet**: every frame in one image, and a data file saying where each frame is, how long it shows and which tag it belongs to.',
+          '**Animation › Export Sprite Sheet** lays the frames out in a row, a grid, a row per tag, or **packed** tight with empty space trimmed and repeated frames stored once.',
+        ],
+        figures: [{ art: 'hero-walk', strip: true, caption: 'A walk as a row of frames' }],
+        try: [
+          { label: 'Open the walk', open: 'hero-walk' },
+          { label: 'Export Sprite Sheet…', command: 'anim.exportSheet' },
+        ],
+      },
+      {
+        title: 'Into the engine',
+        text: [
+          '**Godot**: export the sheet with a SpriteFrames file (.tres) for AnimatedSprite2D. **Phaser**, **LÖVE**, **GameMaker** and others read the JSON data file. **Unity** reads .aseprite files directly with its Aseprite Importer.',
+          'Tile levels go to **Tiled** with Pixel › Export for Tiled, and pixel fonts with Export Bitmap Font.',
+        ],
+      },
+      {
+        title: 'Hitboxes and pivots go too',
+        text: [
+          'Slices travel with the sprite: they are in the sheet’s JSON (meta.slices), keyed to the frames in the file, and in .aseprite files. A pivot at the feet lets the game line a character up with the ground.',
+        ],
+        figures: [{ art: 'hero-attack', frame: 2, slices: true, caption: 'Slices are exported with the frames' }],
+      },
+    ],
+  },
+];
+
+/** Every picture a lesson uses. */
+export function lessonArt(): Set<string> {
+  const out = new Set<string>();
+  for (const l of LESSONS) for (const s of l.steps) {
+    for (const f of s.figures ?? []) out.add(f.art);
+    for (const t of s.try ?? []) if (t.open) out.add(t.open);
+  }
+  return out;
+}

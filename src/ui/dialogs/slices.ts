@@ -293,7 +293,7 @@ export async function slicesDialog(d: Doc): Promise<void> {
       boxRow.append('X', fx.el, 'Y', fy.el, 'W', fw.el, 'H', fh.el);
     }
     const sel = d.selection.active ? d.selection.bounds : null;
-    const useSel = h('button', { class: 'btn small', type: 'button', disabled: !sel, dataset: { tip: sel ? 'Make the box the selection’s box' : 'Select an area on the canvas first' } }, 'Use Selection');
+    const useSel = h('button', { class: 'btn small', type: 'button', disabled: !sel, dataset: { keep: 'use-sel', tip: sel ? 'Make the box the selection’s box' : 'Select an area on the canvas first' } }, 'Use Selection');
     useSel.addEventListener('click', () => {
       if (!sel) return;
       const cur = sliceAt(latest(), frame) ?? shown;
@@ -306,7 +306,7 @@ export async function slicesDialog(d: Doc): Promise<void> {
     const hideScope = (sc: KeyScope): Exclude<KeyScope, 'all'> => (sc === 'all' ? 'only' : sc);
     const hideShow = h(
       'button',
-      { class: 'btn small', type: 'button', dataset: { tip: key ? (scope === 'from' ? 'Hide it from this frame on' : 'Hide it on this frame only') : 'Show its last box here again' } },
+      { class: 'btn small', type: 'button', dataset: { keep: 'hide-show', tip: key ? (scope === 'from' ? 'Hide it from this frame on' : 'Hide it on this frame only') : 'Show its last box here again' } },
       key ? 'Hide Here' : 'Show Here',
     );
     hideShow.disabled = !key && !shown;
@@ -368,12 +368,14 @@ export async function slicesDialog(d: Doc): Promise<void> {
         return k;
       }),
     );
+    nineBox.el.dataset.keep = 'nine';
+    pivotBox.el.dataset.keep = 'pivot';
     const pivotRow = h('div', { class: 'slc-xywh' });
     if (pivot) {
       const setP = (p: Partial<{ x: number; y: number }>) => everyKey((k) => ((k.pivot = { ...(k.pivot ?? pivot), ...p }), k), false);
-      const feet = h('button', { class: 'btn small', type: 'button', dataset: { tip: 'The bottom middle of the box' } }, 'Feet');
+      const feet = h('button', { class: 'btn small', type: 'button', dataset: { keep: 'feet', tip: 'The bottom middle of the box' } }, 'Feet');
       feet.addEventListener('click', () => everyKey((k) => ((k.pivot = { x: Math.floor(k.w / 2), y: k.h }), k)));
-      const mid = h('button', { class: 'btn small', type: 'button', dataset: { tip: 'The middle of the box' } }, 'Middle');
+      const mid = h('button', { class: 'btn small', type: 'button', dataset: { keep: 'middle', tip: 'The middle of the box' } }, 'Middle');
       mid.addEventListener('click', () => everyKey((k) => ((k.pivot = { x: Math.floor(k.w / 2), y: Math.floor(k.h / 2) }), k)));
       pivotRow.append(
         'X', new NumberField(fieldOpts(pivot.x, -99_999, (v) => setP({ x: v }))).el,
@@ -401,10 +403,17 @@ export async function slicesDialog(d: Doc): Promise<void> {
   };
 
   const render = () => {
+    // a control that rebuilds the panel keeps the keyboard: its new copy takes the focus back
+    const keep = (document.activeElement as HTMLElement | null)?.dataset?.keep;
     renderList();
     renderProps();
     prevBtn.disabled = nextBtn.disabled = n() < 2;
     preview();
+    if (keep) {
+      const again = props.querySelector<HTMLButtonElement>(`[data-keep="${keep}"]`);
+      if (again && !again.disabled) again.focus();
+      else dlg.focusFirst(props);
+    }
   };
 
   dlg.add(

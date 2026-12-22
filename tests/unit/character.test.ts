@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { animName, defaultPick, DIRECTIONS, mirroredName, MOVE_SETS, MOVES, planAnimations, planTotals, suggestedMoves, type MovePick } from '../../src/app/character';
+import { animName, baseBodyFrames, defaultPick, DIRECTIONS, mirroredName, MOVE_SETS, MOVES, planAnimations, planTotals, suggestedMoves, type MovePick } from '../../src/app/character';
 
 const move = (id: string) => MOVES.find((m) => m.id === id)!;
 
@@ -87,5 +87,27 @@ describe('mirrored animation names', () => {
   it('makes the name unique', () => {
     expect(mirroredName('walk-right', 'h', ['walk-right', 'Walk-Left'])).toBe('walk-left-2');
     expect(mirroredName('idle', 'h', ['idle-mirrored', 'idle-mirrored-2'])).toBe('idle-mirrored-3');
+  });
+});
+
+describe('drawing over the base body', () => {
+  const anim = (move: string, frames: number) => ({ name: move, frames, ms: 100, repeat: 0, dir: 'forward' as const, move });
+
+  it('uses its idle and walk for those moves, frame for frame', () => {
+    const out = baseBodyFrames([anim('idle', 4), anim('walk', 8)], 4, 8);
+    expect(out).toHaveLength(12);
+    expect(out.slice(0, 4)).toEqual([0, 1, 2, 3].map((frame) => ({ cycle: 'idle', frame })));
+    expect(out.slice(4)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].map((frame) => ({ cycle: 'walk', frame })));
+  });
+
+  it('retimes the walk for a run and stretches a cycle over more frames', () => {
+    expect(baseBodyFrames([anim('run', 6)], 4, 8).map((f) => f.frame)).toEqual([0, 1, 2, 4, 5, 6]);
+    expect(baseBodyFrames([anim('idle', 6)], 4, 8).map((f) => f.frame)).toEqual([0, 0, 1, 2, 2, 3]);
+  });
+
+  it('starts every other move from the first standing pose', () => {
+    const out = baseBodyFrames([anim('attack', 5), anim('jump', 3), anim('my-move', 2)], 4, 8);
+    expect(out).toHaveLength(10);
+    expect(out.every((f) => f.cycle === 'idle' && f.frame === 0)).toBe(true);
   });
 });

@@ -1,0 +1,27 @@
+{
+  "title": "Gem",
+  "w": 16, "h": 16,
+  "palette": { "o": "#323353", "D": "#165a4c", "S": "#239063", "B": "#1ebc73", "L": "#91db69", "H": "#cddf6c", "W": "#ffffff" },
+  "layers": [
+    { "name": "Gem", "cels": [
+      [
+        "................",
+        "................",
+        "....oooooooo....",
+        "...oLLHWHHBBo...",
+        "..oLLHHHHHHBBo..",
+        ".oLLLHHHHHHBBBo.",
+        ".oBBBBSSSSDDDSo.",
+        "..oLBBSSSSDDSo..",
+        "...oLBBSSDDSo...",
+        "....oBBSSDSo....",
+        ".....oBSSSo.....",
+        "......oSDo......",
+        ".......oo.......",
+        "................",
+        "................",
+        "................"
+      ]
+    ] }
+  ]
+}

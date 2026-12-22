@@ -1,0 +1,43 @@
+{
+  "title": "Sphere: pillow shaded (the mistake)",
+  "w": 32, "h": 32,
+  "palette": { "o": "#45293f", "c": "#831c5d", "s": "#ae2334", "b": "#e83b3b", "l": "#f57d4a", "h": "#fbb954" },
+  "layers": [
+    { "name": "Sphere", "cels": [
+      [
+        "................................",
+        "................................",
+        "...........oooooooo.............",
+        ".........ooccccccccoo...........",
+        "........occcssssssccco..........",
+        ".......occsssssssssscco.........",
+        "......occsssbbbbbbssscco........",
+        ".....occssbbbbbbbbbbsscco.......",
+        "....occssbbbbllllbbbbsscco......",
+        "....ocssbbbllllllllbbbssco......",
+        "...occssbbllllllllllbbsscco.....",
+        "...ocssbbblllhhhhlllbbbssco.....",
+        "...ocssbblllhhhhhhlllbbssco.....",
+        "...ocssbblllhhhhhhlllbbssco.....",
+        "...ocssbblllhhhhhhlllbbssco.....",
+        "...ocssbblllhhhhhhlllbbssco.....",
+        "...ocssbbblllhhhhlllbbbssco.....",
+        "...occssbbllllllllllbbsscco.....",
+        "....ocssbbbllllllllbbbssco......",
+        "....occssbbbbllllbbbbsscco......",
+        ".....occssbbbbbbbbbbsscco.......",
+        "......occsssbbbbbbssscco........",
+        ".......occsssssssssscco.........",
+        "........occcssssssccco..........",
+        ".........ooccccccccoo...........",
+        "...........oooooooo.............",
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "................................"
+      ]
+    ] }
+  ]
+}

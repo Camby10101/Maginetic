@@ -375,6 +375,7 @@ export class Dropdown<T> {
 
 export function checkbox(label: string, value: boolean, onChange: (v: boolean) => void, tip?: string) {
   let v = value;
+  let off = false;
   const box = h('span', { class: 'box' });
   const el = h('label', { class: 'check', tabIndex: 0, dataset: tip ? { tip } : {} }, box, label);
   const render = () => {
@@ -382,6 +383,7 @@ export function checkbox(label: string, value: boolean, onChange: (v: boolean) =
     box.replaceChildren(...(v ? [icon('check')] : []));
   };
   const toggle = () => {
+    if (off) return;
     v = !v;
     render();
     onChange(v);
@@ -403,6 +405,13 @@ export function checkbox(label: string, value: boolean, onChange: (v: boolean) =
     set(nv: boolean) {
       v = nv;
       render();
+    },
+    /** Greys the box out (or brings it back): it can't be changed, and Tab passes over it. */
+    disable(d = true) {
+      off = d;
+      el.classList.toggle('disabled', d);
+      el.tabIndex = d ? -1 : 0;
+      el.setAttribute('aria-disabled', String(d));
     },
   };
 }
@@ -501,7 +510,8 @@ export function button(label: string, onClick: () => void, opts: { primary?: boo
 }
 
 export function iconButton(name: string, tip: string, onClick: (e: MouseEvent) => void, key?: string) {
-  const b = h('button', { class: 'icon-btn', type: 'button', tabIndex: -1, dataset: { tip, ...(key ? { tipKey: key } : {}) } }, icon(name));
+  // the tip names it for screen readers too, as it has no words of its own
+  const b = h('button', { class: 'icon-btn', type: 'button', tabIndex: -1, 'aria-label': tip, dataset: { tip, ...(key ? { tipKey: key } : {}) } }, icon(name));
   b.addEventListener('click', onClick);
   return b;
 }

@@ -1,0 +1,43 @@
+{
+  "title": "Hero: shadows",
+  "w": 32, "h": 32,
+  "palette": { "o": "#2e222f", "x": "#3e3546", "X": "#625565", "e": "#966c6c", "l": "#694f62", "v": "#9babb2", "V": "#c7dcd0", "W": "#ffffff", "G": "#f79617", "r": "#9e4539", "h": "#cd683d", "t": "#0b8a8f", "c": "#0eaf9b", "n": "#484a77", "b": "#4d65b4", "p": "#f68181", "s": "#fca790" },
+  "layers": [
+    { "name": "Hero", "cels": [
+      [
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "...........oooooo...............",
+        ".........oohhhhhhoo.............",
+        "......ooohhhhhhhhrro............",
+        ".....ohhhhhhhhhhrhrro...........",
+        "......oohhhhhhrhhhrrro..........",
+        "......ohhhhhrrrrppprro..........",
+        "......ohhhhrrrpsssWoso..........",
+        ".....ohhhhrrrrpsssooso..........",
+        "......oorrrrrrpsssooso..........",
+        ".......oorrrrrpssssso...........",
+        "........oooooooooooo............",
+        "......ooccoccccccccco...........",
+        "....ooccttottttttttto...........",
+        "...occttoooooooooooo............",
+        "..octtoo..obbbnobbno............",
+        ".octoo....obbbnobnno............",
+        "..oo......olllllGssGoo..........",
+        "..........obbbbnoppGVVoo........",
+        ".........obbbbbnnooGooVVoo......",
+        "..........oooooooooo..ooVVo.....",
+        "...........oxxoXXo......oovo....",
+        "..........oxxo.oXXoo......o.....",
+        ".........oello..oeeeo...........",
+        ".........ollllo.oeeeeo..........",
+        ".........ollllo.ollllo..........",
+        "..........oooo...oooo...........",
+        "................................",
+        "................................"
+      ]
+    ] }
+  ]
+}

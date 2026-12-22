@@ -1,0 +1,43 @@
+{
+  "title": "Crate: pillow shaded (the mistake)",
+  "w": 32, "h": 32,
+  "palette": { "o": "#2e222f", "k": "#45293f", "d": "#7a3045", "s": "#9e4539", "m": "#cd683d", "L": "#e6904e", "H": "#fbb954" },
+  "layers": [
+    { "name": "Crate", "cels": [
+      [
+        "................................",
+        "................................",
+        "................................",
+        "..........oooooooooooooooooooo..",
+        ".........osskssssssdddssskssso..",
+        "........osskssssssssssssksssso..",
+        ".......osskdddddddddddddmmmsso..",
+        "......osskmmmmmmmmmmmmdmmmmsso..",
+        ".....osskmsssLLLLLLLLsLLLmmsko..",
+        "....osskmmmLLLLLmmLLsLLLLmmkso..",
+        "...osssmmmLLLLLLLLLLLLLLLmdkso..",
+        "..osssmmmLLLLLHHHHHHHHLLLdmkso..",
+        "..oskmmmLLLLLHHHHHHmHHLLsmmkso..",
+        "..ossmmLLLmmmmHHHHHHHHLsLmmkso..",
+        "..okkddssssmmmmmmmmmmmsLLmdkso..",
+        "..ossmdLLLHHHHmHHmHHHHLLLdmkso..",
+        "..ossmdmmLHHHmHHHmHHHHLLsmmkso..",
+        "..ossmdLLLHHmHHHmmHHHHLsLmdkso..",
+        "..osdmdsssmmHHHmmmHHHLsLLdmkso..",
+        "..osdmdLLLmHHHmLLmHHLLLLssmkko..",
+        "..osdmdLLsHHHmHHHmHmLLLssmmkso..",
+        "..ossmdssLHHmmmmmmLmLLsmmmksso..",
+        "..ossmdsLLLsLLLLLsLmLLmmmksso...",
+        "..ossmdLLLsLmmmLLsLLLmmmksso....",
+        "..ossmdLLsLLLLLLLsLLmmmksso.....",
+        "..okkdddddddddddddddddksso......",
+        "..ossmmmmmmmmmmmmmmmmssso.......",
+        "..osksssdddsssssssskssso........",
+        "..osssssssssssddsssssso.........",
+        "..oooooooooooooooooooo..........",
+        "................................",
+        "................................"
+      ]
+    ] }
+  ]
+}

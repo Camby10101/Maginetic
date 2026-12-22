@@ -1,0 +1,43 @@
+{
+  "title": "Sphere: flat colour",
+  "w": 32, "h": 32,
+  "palette": { "o": "#45293f", "b": "#e83b3b" },
+  "layers": [
+    { "name": "Sphere", "cels": [
+      [
+        "................................",
+        "................................",
+        "...........oooooooo.............",
+        ".........oobbbbbbbboo...........",
+        "........obbbbbbbbbbbbo..........",
+        ".......obbbbbbbbbbbbbbo.........",
+        "......obbbbbbbbbbbbbbbbo........",
+        ".....obbbbbbbbbbbbbbbbbbo.......",
+        "....obbbbbbbbbbbbbbbbbbbbo......",
+        "....obbbbbbbbbbbbbbbbbbbbo......",
+        "...obbbbbbbbbbbbbbbbbbbbbbo.....",
+        "...obbbbbbbbbbbbbbbbbbbbbbo.....",
+        "...obbbbbbbbbbbbbbbbbbbbbbo.....",
+        "...obbbbbbbbbbbbbbbbbbbbbbo.....",
+        "...obbbbbbbbbbbbbbbbbbbbbbo.....",
+        "...obbbbbbbbbbbbbbbbbbbbbbo.....",
+        "...obbbbbbbbbbbbbbbbbbbbbbo.....",
+        "...obbbbbbbbbbbbbbbbbbbbbbo.....",
+        "....obbbbbbbbbbbbbbbbbbbbo......",
+        "....obbbbbbbbbbbbbbbbbbbbo......",
+        ".....obbbbbbbbbbbbbbbbbbo.......",
+        "......obbbbbbbbbbbbbbbbo........",
+        ".......obbbbbbbbbbbbbbo.........",
+        "........obbbbbbbbbbbbo..........",
+        ".........oobbbbbbbboo...........",
+        "...........oooooooo.............",
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "................................"
+      ]
+    ] }
+  ]
+}

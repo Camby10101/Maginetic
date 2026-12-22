@@ -11,6 +11,9 @@ import { baseName, extOf, isElectron, platform } from '../platform';
 import { CanvasView } from '../view/view';
 import { DOC_PRESETS, createFromPreset, createFromTemplate } from './dialogs/document';
 import { templateById } from '../app/templates';
+import { LESSONS } from '../learn/lessons';
+import { STARTERS, starterSize } from '../learn/starters';
+import { openStarter, openTutorials } from './learn';
 import { recoveryDialog } from './dialogs/misc';
 import { PanelGroup } from './dock';
 import { h } from './dom';
@@ -203,6 +206,15 @@ class Welcome {
     });
     const more = h('button', { class: 'link-btn', type: 'button' }, 'All game templates…');
     more.addEventListener('click', () => void runCommand('file.newTemplate'));
+    // the Tutorials, and their characters ready to open with every move tagged
+    const learn = [
+      { label: 'Tutorials', sub: `${LESSONS.length} lessons`, tip: 'Pixel art step by step', tipSub: 'Lines, colour, shading, outlines, animation, tiles and getting art into a game', run: () => openTutorials() },
+      ...STARTERS.map((s) => ({ label: s.label, sub: starterSize(s), tip: `Starter character: ${s.label}`, tipSub: s.note, run: () => openStarter(s.id) })),
+    ].map((x) => {
+      const b = h('button', { class: 'btn small preset', type: 'button', dataset: { tip: x.tip, tipSub: x.tipSub } }, h('span', { class: 'preset-name' }, x.label), h('span', { class: 'dim' }, x.sub));
+      b.addEventListener('click', x.run);
+      return b;
+    });
     this.el = h(
       'div',
       { class: 'welcome' },
@@ -226,9 +238,11 @@ class Welcome {
           h('div', { class: 'preset-grid' }, ...presets),
           h('h3', {}, 'Game art', more),
           h('div', { class: 'preset-grid' }, ...games),
+          h('h3', {}, 'Learn pixel art'),
+          h('div', { class: 'preset-grid' }, ...learn),
           this.recover,
           this.recent,
-          h('div', { class: 'welcome-hint' }, 'Drop images here to open them. ', h('span', { class: 'kbd' }, 'F1'), ' lists every shortcut.'),
+          h('div', { class: 'welcome-hint' }, 'Drop images here to open them. ', h('span', { class: 'kbd' }, 'F1'), ' lists every shortcut, ', h('span', { class: 'kbd' }, 'Shift+F1'), ' opens the Tutorials.'),
         ),
       ),
     );

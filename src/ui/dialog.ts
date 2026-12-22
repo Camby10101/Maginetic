@@ -94,14 +94,16 @@ export class Dialog<T = string> {
   }
 
   /**
-   * Focuses the first field in `within` (default the whole body), otherwise the primary button: a choice in a group of
-   * radio buttons is not a field. A wizard calls it when it changes page. Returns false when there was nothing to focus.
+   * Focuses the first field in `within` (default the whole body), otherwise the primary button (a choice in a group of
+   * radio buttons is not a field), otherwise, when that is greyed out, the first group of choices. A wizard calls it when
+   * it changes page. Returns false when there was nothing to focus.
    */
   focusFirst(within: HTMLElement = this.body): boolean {
-    const fields = within.querySelectorAll<HTMLElement>('input:not([type=hidden]), textarea, [tabindex="0"]:not([role=radio])');
-    const first = [...fields].find((el) => !(el as HTMLInputElement).disabled && el.offsetParent !== null);
+    const usable = (el: HTMLElement) => !(el as HTMLInputElement).disabled && el.offsetParent !== null;
+    const first = [...within.querySelectorAll<HTMLElement>('input:not([type=hidden]), textarea, [tabindex="0"]:not([role=radio])')].find(usable);
     const primary = this.foot.querySelector<HTMLButtonElement>('[data-primary]');
-    const target = first ?? (primary && !primary.disabled ? primary : null);
+    const choice = [...within.querySelectorAll<HTMLElement>('[role=radio][tabindex="0"]')].find(usable);
+    const target = first ?? (primary && !primary.disabled ? primary : null) ?? choice;
     target?.focus();
     return !!target;
   }

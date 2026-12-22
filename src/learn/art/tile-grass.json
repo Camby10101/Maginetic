@@ -1,0 +1,27 @@
+{
+  "title": "Tile: grass",
+  "w": 16, "h": 16,
+  "palette": { "D": "#165a4c", "g": "#239063", "G": "#1ebc73", "L": "#91db69" },
+  "layers": [
+    { "name": "Grass", "cels": [
+      [
+        "gggggggggDGDgggg",
+        "gggggLgggggggggg",
+        "ggggLGgLgggggggg",
+        "ggggGGLGLgggLggg",
+        "gggLGGGGGLgLGggg",
+        "gggDGGGLGGLGGLgg",
+        "ggggDDDDGGGGGggg",
+        "gggggggggDDDgggg",
+        "gggggggggggggggg",
+        "gggggggggggggLgL",
+        "LgLgLggggggggGLG",
+        "GLGLGggggggggDGD",
+        "gGGGgggggggggggg",
+        "gDDDgggggggggggg",
+        "gggggggggLgLgggg",
+        "gggggggggGLGgggg"
+      ]
+    ] }
+  ]
+}

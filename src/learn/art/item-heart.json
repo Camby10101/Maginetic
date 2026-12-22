@@ -1,0 +1,27 @@
+{
+  "title": "Heart",
+  "w": 16, "h": 16,
+  "palette": { "o": "#45293f", "D": "#831c5d", "S": "#c32454", "B": "#e83b3b", "L": "#f57d4a", "H": "#fca790", "W": "#ffffff" },
+  "layers": [
+    { "name": "Heart", "cels": [
+      [
+        "................",
+        "................",
+        "...ooo....ooo...",
+        "..oHHLo..oLLBo..",
+        ".oHWHLBooLBBBSo.",
+        ".oLHLLBBBBBBBSo.",
+        ".oLLLBBBBBBBBSo.",
+        ".oBBBBBBBBBBSSo.",
+        "..oBBBBBBBBSSo..",
+        "...oBBBBBBSSo...",
+        "....oBBBBSSo....",
+        ".....oBSSDo.....",
+        "......oSDo......",
+        ".......oo.......",
+        "................",
+        "................"
+      ]
+    ] }
+  ]
+}

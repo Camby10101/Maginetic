@@ -1116,6 +1116,11 @@ textarea.input {
   border-color: var(--c-accent);
 }
 
+.check.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* dropdown */
 .dropdown {
   display: inline-flex;

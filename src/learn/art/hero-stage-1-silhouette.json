@@ -1,0 +1,43 @@
+{
+  "title": "Hero: silhouette",
+  "w": 32, "h": 32,
+  "palette": { "o": "#2e222f" },
+  "layers": [
+    { "name": "Silhouette", "cels": [
+      [
+        "................................",
+        "................................",
+        "................................",
+        "................................",
+        "...........oooooo...............",
+        ".........oooooooooo.............",
+        "......oooooooooooooo............",
+        ".....oooooooooooooooo...........",
+        "......oooooooooooooooo..........",
+        "......oooooooooooooooo..........",
+        "......oooooooooooooooo..........",
+        ".....ooooooooooooooooo..........",
+        "......oooooooooooooooo..........",
+        ".......oooooooooooooo...........",
+        "........oooooooooooo............",
+        "......ooooooooooooooo...........",
+        "....ooooooooooooooooo...........",
+        "...ooooooooooooooooo............",
+        "..oooooo..oooooooooo............",
+        ".ooooo....oooooooooo............",
+        "..oo......oooooooooooo..........",
+        "..........oooooooooooooo........",
+        ".........ooooooooooooooooo......",
+        "..........oooooooooo..ooooo.....",
+        "...........ooooooo......oooo....",
+        "..........oooo.ooooo......o.....",
+        ".........ooooo..ooooo...........",
+        ".........oooooo.oooooo..........",
+        ".........oooooo.oooooo..........",
+        "..........oooo...oooo...........",
+        "................................",
+        "................................"
+      ]
+    ] }
+  ]
+}

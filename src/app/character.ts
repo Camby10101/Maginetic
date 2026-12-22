@@ -176,6 +176,22 @@ export function planAnimations(view: CharacterView, picks: MovePick[], taken: st
   return out;
 }
 
+/**
+ * Drawing over the base body (side view): which of its frames goes under each new frame, in order. Idle and walk use
+ * its own idle and walk cycles, a run is the walk retimed to the run's frames, and every other move starts from the
+ * first standing pose, to be posed by hand.
+ */
+export function baseBodyFrames(anims: PlannedAnim[], idleFrames: number, walkFrames: number): { cycle: 'idle' | 'walk'; frame: number }[] {
+  const out: { cycle: 'idle' | 'walk'; frame: number }[] = [];
+  for (const a of anims) {
+    const cycle = a.move === 'walk' || a.move === 'run' ? 'walk' : 'idle';
+    const n = Math.max(1, cycle === 'walk' ? walkFrames : idleFrames);
+    const own = cycle === 'walk' || a.move === 'idle';
+    for (let i = 0; i < a.frames; i++) out.push({ cycle, frame: own ? Math.floor((i * n) / a.frames) % n : 0 });
+  }
+  return out;
+}
+
 /** Totals for the summary line. */
 export function planTotals(anims: PlannedAnim[]): { animations: number; frames: number; ms: number } {
   return {

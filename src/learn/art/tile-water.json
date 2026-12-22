@@ -1,0 +1,83 @@
+{
+  "title": "Tile: water (flow)",
+  "w": 16, "h": 16,
+  "palette": { "k": "#4d65b4", "A": "#4d9be6", "B": "#8fd3ff", "w": "#ffffff" },
+  "frames": [{"ms": 200}, {"ms": 200}, {"ms": 200}, {"ms": 200}],
+  "layers": [
+    { "name": "Water", "cels": [
+      [
+        "AAAAAAAAAAAAAAAA",
+        "AABBAAAAAAAAAAAA",
+        "AAAkkkAAAAAAAAAA",
+        "AAAAAAAAAAAABBAA",
+        "AAAAAAAAAAAAAkkA",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAABBBAAAAAA",
+        "AAAAAAAAkkkkAAAA",
+        "AAAAAAAAAAAAAAAA",
+        "AABAAAAAAAAAAAAA",
+        "AAAkAAAAAAAAAAAA",
+        "AAAAAAAAAAABBBBw",
+        "kAAAAAAAAAAAkkkk",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAA"
+      ],
+      [
+        "AAAAAAAAAAAAAAAA",
+        "AABBBAAAAAAAAAAA",
+        "AAAkkkkAAAAAAAAA",
+        "AAAAAAAAAAAABAAA",
+        "AAAAAAAAAAAAAkAA",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAABBBBwAAAA",
+        "AAAAAAAAkkkkkAAA",
+        "AAAAAAAAAAAAAAAA",
+        "ABAAAAAAAAAAAAAA",
+        "AAkAAAAAAAAAAAAA",
+        "AAAAAAAAAAAABBBA",
+        "kAAAAAAAAAAAAkkk",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAA"
+      ],
+      [
+        "AAAAAAAAAAAAAAAA",
+        "AABBBBwAAAAAAAAA",
+        "AAAkkkkkAAAAAAAA",
+        "AAAAAAAAAAABAAAA",
+        "AAAAAAAAAAAAkAAA",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAAABBBAAAAA",
+        "AAAAAAAAAkkkkAAA",
+        "AAAAAAAAAAAAAAAA",
+        "ABBAAAAAAAAAAAAA",
+        "AAkkAAAAAAAAAAAA",
+        "AAAAAAAAAAABBAAA",
+        "AAAAAAAAAAAAkkkA",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAA"
+      ],
+      [
+        "AAAAAAAAAAAAAAAA",
+        "AAABBBAAAAAAAAAA",
+        "AAAAkkkkAAAAAAAA",
+        "AAAAAAAAAAABBAAA",
+        "AAAAAAAAAAAAkkAA",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAABBAAAAAAA",
+        "AAAAAAAAkkkAAAAA",
+        "AAAAAAAAAAAAAAAA",
+        "AABBAAAAAAAAAAAA",
+        "AAAkkAAAAAAAAAAA",
+        "AAAAAAAAAAABBBAA",
+        "AAAAAAAAAAAAkkkk",
+        "AAAAAAAAAAAAAAAA",
+        "AAAAAAAAAAAAAAAA"
+      ]
+    ] }
+  ],
+  "tags": [{"name": "flow", "from": 0, "to": 3, "dir": "forward"}]
+}
