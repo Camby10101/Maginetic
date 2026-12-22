@@ -1,6 +1,6 @@
 // Renders the ASCII pixel icons in icon-data.ts as crisp, theme-aware SVG.
 // Each colour becomes one <path> made of merged horizontal runs.
-import { ICON_ART } from './icon-data';
+import { ICON_ART, ICON_PALETTES } from './icon-data';
 
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -21,6 +21,7 @@ export const ICON_COLORS: Record<string, string> = {
 
 interface Compiled {
   size: number;
+  /** [fill, path] pairs. */
   paths: [string, string][];
 }
 
@@ -30,19 +31,21 @@ function compile(name: string): Compiled {
   const hit = cache.get(name);
   if (hit) return hit;
   const rows = ICON_ART[name] ?? ICON_ART.dot;
+  const colors = ICON_PALETTES[name] ?? ICON_COLORS;
   const size = rows.length;
   const byColor = new Map<string, string>();
   rows.forEach((row, y) => {
     let x = 0;
     while (x < row.length) {
       const ch = row[x];
-      if (!(ch in ICON_COLORS)) {
+      const fill = colors[ch];
+      if (!fill) {
         x++;
         continue;
       }
       let x2 = x + 1;
       while (x2 < row.length && row[x2] === ch) x2++;
-      byColor.set(ch, (byColor.get(ch) ?? '') + `M${x} ${y}h${x2 - x}v1h${x - x2}z`);
+      byColor.set(fill, (byColor.get(fill) ?? '') + `M${x} ${y}h${x2 - x}v1h${x - x2}z`);
       x = x2;
     }
   });
@@ -62,10 +65,10 @@ export function icon(name: string, scale = 1): SVGSVGElement {
   svg.setAttribute('class', 'px-icon');
   svg.setAttribute('aria-hidden', 'true');
   svg.style.setProperty('--n', String(c.size * scale));
-  for (const [ch, d] of c.paths) {
+  for (const [fill, d] of c.paths) {
     const p = document.createElementNS(NS, 'path');
     p.setAttribute('d', d);
-    p.style.fill = ICON_COLORS[ch];
+    p.style.fill = fill;
     svg.appendChild(p);
   }
   return svg;
@@ -73,14 +76,19 @@ export function icon(name: string, scale = 1): SVGSVGElement {
 
 export const hasIcon = (name: string) => name in ICON_ART;
 
-/** Draws an icon into a 2D canvas at an integer scale (used for cursors and the welcome logo). */
-export function drawIcon(ctx: CanvasRenderingContext2D, name: string, x: number, y: number, scale: number, colors: Record<string, string>) {
+/**
+ * Draws an icon into a 2D canvas at an integer scale (used for cursors and the welcome logo).
+ * `colors` overrides the icon's colours; icons with their own palette (the logo) need none.
+ */
+export function drawIcon(ctx: CanvasRenderingContext2D, name: string, x: number, y: number, scale: number, colors: Record<string, string> = {}) {
   const rows = ICON_ART[name];
   if (!rows) return;
+  const own = ICON_PALETTES[name];
   rows.forEach((row, ry) => {
     for (let rx = 0; rx < row.length; rx++) {
       const ch = row[rx];
-      const col = colors[ch] ?? (ch in ICON_COLORS && !ICON_COLORS[ch].startsWith('var') ? ICON_COLORS[ch] : null);
+      const fixed = own ? own[ch] : ch in ICON_COLORS && !ICON_COLORS[ch].startsWith('var') ? ICON_COLORS[ch] : null;
+      const col = colors[ch] ?? fixed;
       if (!col) continue;
       ctx.fillStyle = col;
       ctx.fillRect(x + rx * scale, y + ry * scale, scale, scale);

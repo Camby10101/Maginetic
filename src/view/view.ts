@@ -46,6 +46,9 @@ export class CanvasView {
   private antsPhase = 0;
   private colors = { bg: '#121318', checkerA: '#ffffff', checkerB: '#cccccc', border: '#000', shadow: 'rgba(0,0,0,.5)', accent: '#ffb23f' };
   private perf = { last: 0, frames: [] as number[], comp: 0, draw: 0 };
+  /** The picture counts as changing until this time (see busy). */
+  private busyUntil = 0;
+  private idleTimer = 0;
   /** Extra elements layered over the canvas (text editor). */
   layerHost: HTMLDivElement;
 
@@ -303,10 +306,29 @@ export class CanvasView {
     this.raf = requestAnimationFrame((t) => this.frame(t));
   }
 
+  /**
+   * True while the picture is changing (a stroke, a live adjustment). Downscaled drawing then
+   * uses plain bilinear filtering: high quality rebuilds mipmaps of the whole image every frame.
+   */
+  get busy(): boolean {
+    return this.activePointer !== null || performance.now() < this.busyUntil;
+  }
+
+  /** Redraws at full quality once the picture stops changing. */
+  private redrawWhenIdle() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = window.setTimeout(() => {
+      this.idleTimer = 0;
+      if (this.busy) this.redrawWhenIdle();
+      else this.requestMain();
+    }, 220);
+  }
+
   private frame(t: number) {
     this.raf = 0;
     const d = this.doc;
     if (d?.compositor.isDirty) {
+      this.busyUntil = performance.now() + 200;
       const t0 = performance.now();
       d.compositor.render();
       this.perf.comp = performance.now() - t0;
@@ -373,8 +395,10 @@ export class CanvasView {
     const vx1 = clamp(Math.ceil((W - ox) / z), 0, d.width);
     const vy1 = clamp(Math.ceil((H - oy) / z), 0, d.height);
     if (vx1 > vx0 && vy1 > vy0) {
+      const fast = z < 1 && this.busy;
       ctx.imageSmoothingEnabled = z < 1;
-      ctx.imageSmoothingQuality = 'high';
+      ctx.imageSmoothingQuality = fast ? 'low' : 'high';
+      if (fast) this.redrawWhenIdle();
       ctx.drawImage(
         d.compositor.canvas,
         vx0, vy0, vx1 - vx0, vy1 - vy0,

@@ -65,16 +65,32 @@ const fmtBytes = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} G
 /** Creates a document from a preset with no questions (welcome screen). */
 export function createFromPreset(p: DocPreset, bg: BgChoice = p.pixel ? 'transparent' : 'white') {
   const doc = newDocument({ width: p.w, height: p.h, background: bgColor(bg) });
-  if (p.pixel) pixelArtStart();
+  startTool(!!p.pixel);
   return doc;
 }
 
-/** Small canvases are almost always pixel art: show the grid and swap the soft brush for the pencil. */
-function pixelArtStart() {
-  settings.pixelGrid = true;
-  saveSettings();
-  app.events.emit('settings', undefined);
-  if (app.chosenTool.id === 'brush') app.setTool('pencil');
+/** Set while the pencil was picked for a pixel-art document and the user hasn't changed tools since. */
+let autoPencil = false;
+
+/**
+ * Small canvases are almost always pixel art: swap the soft brush for the pencil. The next
+ * photo-sized document swaps back, unless the user picked a tool in between. The pixel grid
+ * is left alone: it is a preference, and it only shows when zoomed in.
+ */
+function startTool(pixel: boolean) {
+  if (pixel && app.chosenTool.id === 'brush') {
+    app.setTool('pencil');
+    autoPencil = true;
+    const off = app.events.on('tool', () => {
+      if (app.chosenTool.id !== 'pencil') {
+        autoPencil = false;
+        off();
+      }
+    });
+  } else if (!pixel && autoPencil && app.chosenTool.id === 'pencil') {
+    autoPencil = false;
+    app.setTool('brush');
+  }
 }
 
 export async function newDocumentDialog() {
@@ -83,7 +99,7 @@ export async function newDocumentDialog() {
   let hh = last.h;
   let bg = (last.bg as BgChoice) || 'white';
   let ppi = 72;
-  const dlg = new Dialog<boolean>('New Document', { icon: 'new-file', className: 'new-dialog', width: 560 });
+  const dlg = new Dialog<boolean>('New Document', { icon: 'new-file', className: 'new-dialog', width: 590 });
   const name = h('input', { class: 'input wide', type: 'text', value: '', placeholder: 'Untitled', spellcheck: false });
   const wf = new NumberField({ min: 1, max: MAX_SIDE, value: w, width: 76, onChange: (v) => { w = v; info(); } });
   const hf = new NumberField({ min: 1, max: MAX_SIDE, value: hh, width: 76, onChange: (v) => { hh = v; info(); } });
@@ -121,7 +137,8 @@ export async function newDocumentDialog() {
       group = p.group;
       presetList.appendChild(h('div', { class: 'preset-group' }, group));
     }
-    const b = h('div', { class: 'preset-item', dataset: { w: String(p.w), h: String(p.h) } }, h('span', {}, p.label.replace(/ \d+ × \d+$/, '')), h('span', { class: 'dim' }, `${p.w}×${p.h}`));
+    const label = p.label.replace(/ \d+ × \d+$/, '');
+    const b = h('div', { class: 'preset-item', title: label, dataset: { w: String(p.w), h: String(p.h) } }, h('span', {}, label), h('span', { class: 'dim' }, `${p.w}×${p.h}`));
     b.addEventListener('click', () => {
       w = p.w;
       hh = p.h;
@@ -163,7 +180,7 @@ export async function newDocumentDialog() {
   settings.lastNew = { w, h: hh, bg, unit: 'px' };
   saveSettings();
   const doc = newDocument({ name: name.value.trim() || undefined, width: w, height: hh, background: bgColor(bg), ppi });
-  if (Math.max(w, hh) <= 256) pixelArtStart();
+  startTool(Math.max(w, hh) <= 256);
   return doc;
 }
 

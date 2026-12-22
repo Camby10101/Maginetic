@@ -869,7 +869,7 @@ export function canvasMenu(): MenuItem[] {
     item('edit.undo', { label: undoLabel() }),
     item('edit.redo', { label: redoLabel() }),
     sep,
-    item('select.all'),
+    item('select.all', { label: 'Select All' }),
     item('select.reselect'),
     item('edit.paste'),
     sep,

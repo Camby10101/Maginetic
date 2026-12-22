@@ -62,7 +62,7 @@ export class OptionsBar {
     const on = settings.symmetry !== 'off';
     b.classList.toggle('on', on);
     b.dataset.tip = `Symmetry: ${SYMMETRY.find((m) => m.value === settings.symmetry)?.label ?? 'Off'}`;
-    b.dataset.tipSub = 'Mirror strokes across the canvas centre';
+    b.dataset.tipSub = 'Mirror strokes across the canvas center';
   }
 
   private change(t: Tool, key: string, v: unknown) {

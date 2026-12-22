@@ -23,7 +23,21 @@ function systemScale() {
   return (devicePixelRatio || 1) / (platform.getZoom() || 1);
 }
 
+/**
+ * Sets --ipx, the size of one icon pixel in CSS px. At 150% each icon pixel would alternate between
+ * 1 and 2 screen pixels, so icons snap to 2 (a third bigger, crisp). Snapping never shrinks icons:
+ * at 125% they keep their size, since 1 screen pixel each would make them a fifth smaller.
+ * The Crisp pixels UI scale avoids the question by using a whole-number scale.
+ */
+function applyIconPixels() {
+  const dpr = devicePixelRatio || 1;
+  const k = Math.max(1, Math.round(dpr));
+  const ipx = k >= dpr && k / dpr <= 4 / 3 + 1e-6 ? k / dpr : 1;
+  document.documentElement.style.setProperty('--ipx', `${ipx}px`);
+}
+
 export function applyScale() {
+  applyIconPixels();
   if (!isElectron) return;
   const s = settings.uiScale;
   let z = 1;

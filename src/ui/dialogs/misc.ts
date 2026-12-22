@@ -22,7 +22,7 @@ export async function aboutDialog() {
     h(
       'div',
       { class: 'about' },
-      h('div', { class: 'about-logo' }, icon('logo', 4)),
+      h('div', { class: 'about-logo' }, icon('logo-32', 2)),
       h('div', { class: 'about-name' }, 'MAGINETIC'),
       h('div', { class: 'about-tag' }, 'A pixel-friendly photo editor'),
       h('div', { class: 'about-ver' }, `Version ${info.version}${info.electron ? ` · Electron ${info.electron}` : ' · browser build'}`),

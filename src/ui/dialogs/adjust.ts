@@ -344,7 +344,7 @@ class CurvesEditor {
       ctx.fillRect(0, Math.round((i * H) / 4), W, 1);
     }
     ctx.globalAlpha = 1;
-    ctx.strokeStyle = cssVar('--c-text-faint') || '#555';
+    ctx.strokeStyle = cssVar('--c-text-off') || '#555';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, H);

@@ -113,6 +113,7 @@ body.busy * {
 
 .center {
   display: grid;
+  grid-column: 2;
   grid-template-rows: 26px minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
@@ -225,6 +226,8 @@ body.busy * {
 .menu-item.active {
   background: var(--c-accent);
   color: var(--c-on-accent);
+  --ic-main: var(--c-on-accent);
+  --ic-acc: var(--c-on-accent);
 }
 
 .menu-item.active .mi-key {
@@ -232,12 +235,12 @@ body.busy * {
 }
 
 .menu-item.disabled {
-  color: var(--c-text-faint);
+  color: var(--c-text-off);
 }
 
 .menu-item.disabled.active {
   background: var(--c-bg4);
-  color: var(--c-text-faint);
+  color: var(--c-text-off);
 }
 
 .menu-sep {
@@ -402,6 +405,46 @@ body.busy * {
   box-shadow: 0 1px 0 var(--c-bevel);
 }
 
+/* Short windows: the toolbox first tightens, then splits into two columns (see toolbox.ts). */
+.toolbox.compact {
+  gap: 1px;
+  padding: 4px 0 6px;
+}
+
+.toolbox.compact .tool-btn {
+  height: 26px;
+}
+
+.toolbox.compact .tb-sep {
+  margin: 2px 0;
+}
+
+.toolbox.compact .color-chips {
+  margin-top: 3px;
+}
+
+.toolbox.two-col {
+  display: grid;
+  grid-template-columns: 36px 36px;
+  justify-content: center;
+  align-content: start;
+  gap: 2px;
+}
+
+.toolbox.two-col .tb-sep,
+.toolbox.two-col .color-chips {
+  grid-column: 1 / -1;
+  justify-self: center;
+}
+
+.toolbox.two-col .tb-sep {
+  width: 64px;
+}
+
+.shell:has(.toolbox.two-col) {
+  --toolbox-w: 82px;
+}
+
 .color-chips {
   position: relative;
   flex: none;
@@ -537,18 +580,41 @@ body.busy * {
   position: absolute;
   inset: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: auto;
+  padding: 12px;
+  container-type: inline-size;
 }
 
 .welcome-card {
   display: grid;
   grid-template-columns: 300px 320px;
   gap: 0;
+  /* auto margins centre the card but keep all of it reachable when the window is small */
+  margin: auto;
   background: var(--c-bg1);
   border: 1px solid var(--c-line-dark);
   box-shadow: var(--raised), 5px 5px 0 var(--c-shadow-a);
+}
+
+@container (max-width: 630px) {
+  .welcome-card {
+    grid-template-columns: 220px 320px;
+  }
+}
+
+@container (max-width: 548px) {
+  .welcome-card {
+    grid-template-columns: 320px;
+  }
+
+  .welcome-hero {
+    padding: 16px 20px 0;
+  }
+
+  .welcome-hero canvas {
+    width: 64px;
+    height: 64px;
+  }
 }
 
 .welcome-hero {
@@ -666,6 +732,8 @@ body.busy * {
   align-items: stretch;
   flex: none;
   height: 24px;
+  /* icons in title bars follow the title text (white on the retro theme's navy) */
+  --ic-main: var(--c-head-text);
   background: var(--c-head);
   border-bottom: 1px solid var(--c-line-dark);
   box-shadow: inset 0 1px 0 var(--c-bevel);
@@ -799,9 +867,9 @@ body.busy * {
 
 .btn:disabled,
 .btn.disabled {
-  color: var(--c-text-faint);
-  --ic-main: var(--c-text-faint);
-  --ic-acc: var(--c-text-faint);
+  color: var(--c-text-off);
+  --ic-main: var(--c-text-off);
+  --ic-acc: var(--c-text-off);
   transform: none;
 }
 
@@ -925,11 +993,46 @@ textarea.input {
   background: var(--c-accent-hi);
 }
 
+.slider.bipolar .track::after {
+  content: '';
+  position: absolute;
+  left: var(--zero);
+  top: -4px;
+  bottom: -4px;
+  width: 1px;
+  margin-left: -1px;
+  background: var(--c-text-faint);
+}
+
+/* One square focus ring for keyboard focus on every control. */
+.slider:focus-visible,
+.check:focus-visible,
+.dropdown:focus-visible,
+.icon-btn:focus-visible,
+.seg button:focus-visible,
+.tool-btn:focus-visible {
+  /* matches .btn:focus-visible */
+  outline: 1px dotted var(--c-accent);
+  outline-offset: 2px;
+  border-radius: 0;
+}
+
+.slider:focus:not(:focus-visible),
+.check:focus:not(:focus-visible),
+.dropdown:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .slider-field {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.slider-field > .unit {
+  flex: none;
+  width: 18px;
 }
 
 /* checkbox */
@@ -1022,6 +1125,7 @@ textarea.input {
   align-items: center;
   gap: 8px;
   height: 26px;
+  --ic-main: var(--c-head-text);
   flex: none;
   padding: 0 3px 0 10px;
   background: var(--c-head);
@@ -1086,6 +1190,7 @@ textarea.input {
 .form-hint {
   color: var(--c-text-faint);
   font-size: 11px;
+  text-wrap: pretty;
 }
 
 .form-section {
@@ -1479,8 +1584,8 @@ textarea.input {
 }
 
 .lr-eye.off {
-  --ic-main: var(--c-text-faint);
-  --ic-acc: var(--c-text-faint);
+  --ic-main: var(--c-text-off);
+  --ic-acc: var(--c-text-off);
 }
 
 .lr-thumb,
@@ -1607,10 +1712,10 @@ textarea.input {
 }
 
 .history-row.undone {
-  color: var(--c-text-faint);
-  --ic-main: var(--c-text-faint);
-  --ic-acc: var(--c-text-faint);
-  --ic-hi: var(--c-text-faint);
+  color: var(--c-text-off);
+  --ic-main: var(--c-text-off);
+  --ic-acc: var(--c-text-off);
+  --ic-hi: var(--c-text-off);
 }
 
 .history-note {
@@ -2042,7 +2147,7 @@ textarea.input {
 /* ---------- new document, export, preferences ---------- */
 .new-grid {
   display: grid;
-  grid-template-columns: 212px minmax(0, 1fr);
+  grid-template-columns: 236px minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -2070,6 +2175,17 @@ textarea.input {
   padding: 3px 8px;
   font-family: var(--font-pixel);
   font-size: 13px;
+}
+
+.preset-item > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-item > .dim {
+  flex: none;
 }
 
 .preset-item:hover {

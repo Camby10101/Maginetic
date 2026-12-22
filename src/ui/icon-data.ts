@@ -1,6 +1,14 @@
 // Pixel icons, drawn as ASCII art. One character = one pixel.
 // '.' transparent  '#' main  'a' accent  'w' highlight  'd' shade
 // 'k' black  'W' white  'r' 'g' 'b' 'y' 'p' 'o' fixed colors
+// The logo has its own full-colour palette (logo-art.json, shared with scripts/gen-assets.mjs).
+import LOGO from './logo-art.json';
+
+/** Icons drawn in their own fixed colours instead of the theme's. */
+export const ICON_PALETTES: Record<string, Record<string, string>> = {
+  logo: LOGO.palette,
+  'logo-32': LOGO.palette,
+};
 
 export const ICON_ART: Record<string, string[]> = {
   move: [
@@ -1373,24 +1381,8 @@ export const ICON_ART: Record<string, string[]> = {
     '................',
     '................',
   ],
-  logo: [
-    '................',
-    '................',
-    '.kkkkk....kkkkk.',
-    '.kwwwk....kwwwk.',
-    '.kwwwk....kwwwk.',
-    '.kaaak....kaaak.',
-    '.kaaak....kaaak.',
-    '.kaaak....kaaak.',
-    '.kaaak....kaaak.',
-    '.kaaaak..kaaaak.',
-    '.kaaaaakkaaaaak.',
-    '..kaaaaaaaaaak..',
-    '...kaaaaaaaak...',
-    '....kkkkkkkk....',
-    '................',
-    '................',
-  ],
+  logo: LOGO.art16,
+  'logo-32': LOGO.art32,
   gear: [
     '................',
     '.......##.......',

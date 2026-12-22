@@ -6,12 +6,16 @@ import { medianCut, paletteById, quantize, toRGBs, type Dither } from './palette
 import type { RegionInfo } from './ops';
 import { sharpenFilter, svgFilter } from './svgfilters';
 
-export type FilterControl =
+export type FilterControl = (
   | { type: 'slider'; key: string; label: string; min: number; max: number; step?: number; unit?: string; log?: boolean }
   | { type: 'check'; key: string; label: string }
   | { type: 'color'; key: string; label: string }
   | { type: 'select'; key: string; label: string; options: { value: string; label: string }[] }
-  | { type: 'seed'; key: string; label: string };
+  | { type: 'seed'; key: string; label: string }
+) & {
+  /** Hides the control while it has no effect, e.g. a strength that only applies to one mode. */
+  show?: (p: Record<string, any>) => boolean;
+};
 
 export interface FilterEnv extends RegionInfo {
   fg: RGB;
@@ -804,7 +808,7 @@ export const FILTERS: FilterDef[] = [
           { value: 'gray8', label: 'Grayscale 8' },
         ],
       },
-      { type: 'slider', key: 'colors', label: 'Colors (automatic)', min: 2, max: 256 },
+      { type: 'slider', key: 'colors', label: 'Colors', min: 2, max: 256, show: (p) => p.palette === 'auto' },
       {
         type: 'select',
         key: 'dither',
@@ -815,8 +819,8 @@ export const FILTERS: FilterDef[] = [
           { value: 'floyd', label: 'Diffusion (Floyd–Steinberg)' },
         ],
       },
-      { type: 'slider', key: 'strength', label: 'Ordered strength', min: 0, max: 100, unit: '%' },
-      { type: 'slider', key: 'alpha', label: 'Alpha threshold', min: 0, max: 255 },
+      { type: 'slider', key: 'strength', label: 'Strength', min: 0, max: 100, unit: '%', show: (p) => p.dither === 'ordered' },
+      { type: 'slider', key: 'alpha', label: 'Alpha cutoff', min: 0, max: 255 },
     ],
     run: (src, p, env) => {
       const img = getData(src);

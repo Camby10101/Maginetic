@@ -11,6 +11,7 @@ import type { CanvasView } from '../view/view';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 interface TextState {
+  name: string;
   canvas: HTMLCanvasElement;
   x: number;
   y: number;
@@ -18,21 +19,25 @@ interface TextState {
   text: TextStyle | null;
 }
 
-const snapshot = (l: RasterLayer): TextState => ({ canvas: l.canvas, x: l.x, y: l.y, kind: l.kind, text: l.text ? { ...l.text, color: { ...l.text.color } } : null });
+const snapshot = (l: RasterLayer): TextState => ({ name: l.name, canvas: l.canvas, x: l.x, y: l.y, kind: l.kind, text: l.text ? { ...l.text, color: { ...l.text.color } } : null });
 
 function restore(doc: Doc, l: RasterLayer, s: TextState) {
+  l.name = s.name;
   l.setCanvas(s.canvas, s.x, s.y, l.mask);
   l.kind = s.kind;
   l.text = s.text ? { ...s.text, color: { ...s.text.color } } : null;
   doc.structureChanged();
 }
 
+const IDLE_HINT = 'Click to add text, or click a type layer to edit it. Esc or Ctrl+Enter finishes.';
+const TYPING_HINT = 'Typing. Esc or Ctrl+Enter finishes; clicking outside the text also commits it.';
+
 export class TextTool extends Tool {
   readonly id = 'text';
   readonly name = 'Type';
   readonly icon = 'text';
   readonly group = 'text';
-  hint = 'Click to add text, or click a type layer to edit it. Esc or Ctrl+Enter finishes.';
+  hint = IDLE_HINT;
   cursor = 'text';
   opts: Record<string, any> = toolOptions('text', { font: 'Arial', size: 48, bold: false, italic: false, align: 'left' as 'left' | 'center' | 'right', antialias: true, lineHeight: 1.2, letterSpacing: 0 });
   private edit: { doc: Doc; layer: RasterLayer; before: TextState | null; anchor: { x: number; y: number }; index: number } | null = null;
@@ -52,7 +57,7 @@ export class TextTool extends Tool {
       { type: 'toggle', key: 'italic', icon: 'italic', tip: 'Italic' },
       { type: 'seg', key: 'align', options: [
         { value: 'left', icon: 'align-left', tip: 'Align left' },
-        { value: 'center', icon: 'align-center', tip: 'Centre' },
+        { value: 'center', icon: 'align-center', tip: 'Center' },
         { value: 'right', icon: 'align-right', tip: 'Align right' },
       ] },
       { type: 'sep' },
@@ -155,7 +160,8 @@ export class TextTool extends Tool {
       area.focus();
       area.setSelectionRange(area.value.length, area.value.length);
     });
-    this.app.status('Typing. Esc or Ctrl+Enter to finish, click outside to commit.');
+    this.hint = TYPING_HINT;
+    this.app.status(this.hint);
   }
 
   /** Re-renders the layer from the textarea and current options. */
@@ -223,6 +229,7 @@ export class TextTool extends Tool {
   }
 
   private teardown() {
+    this.hint = IDLE_HINT;
     this.area?.remove();
     this.area = null;
     this.offView?.();

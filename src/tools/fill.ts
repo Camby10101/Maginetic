@@ -24,7 +24,7 @@ export class BucketTool extends Tool {
   readonly name = 'Paint Bucket';
   readonly icon = 'bucket';
   readonly group = 'fill';
-  hint = 'Click to fill similar colours with the foreground colour.';
+  hint = 'Click to fill similar colors with the foreground color.';
   altPicks = true;
   paints = false;
   opts = toolOptions('bucket', { tolerance: 32, contiguous: true, antialias: false, sampleAll: false, opacity: 100 });
@@ -172,7 +172,7 @@ export class GradientTool extends BufferTool {
         { value: 'reflected', label: 'Reflected' },
         { value: 'diamond', label: 'Diamond' },
       ], width: 100 },
-      { type: 'select', key: 'colors', label: 'Colours', options: [
+      { type: 'select', key: 'colors', label: 'Colors', options: [
         { value: 'fg-bg', label: 'Foreground → Background' },
         { value: 'fg-clear', label: 'Foreground → Transparent' },
         { value: 'bw', label: 'Black → White' },
@@ -182,9 +182,9 @@ export class GradientTool extends BufferTool {
       { type: 'number', key: 'opacity', label: 'Opacity', min: 1, max: 100, unit: '%' },
       { type: 'select', key: 'dither', label: 'Dither', options: [
         { value: 'none', label: 'Smooth' },
-        { value: 'bayer', label: 'Pixel dither (2 colours)' },
+        { value: 'bayer', label: 'Pixel dither (2 colors)' },
         { value: 'steps', label: 'Banded (8 steps)' },
-      ], width: 170, tip: 'Pixel-art gradients made of pure colours' },
+      ], width: 170, tip: 'Pixel-art gradients made of pure colors' },
     ];
   }
 
@@ -404,7 +404,7 @@ export class ShapeTool extends BufferTool {
   readonly name: string;
   readonly icon: string;
   readonly group = 'shape';
-  hint = 'Drag to draw. Shift constrains, Alt draws from the centre.';
+  hint = 'Drag to draw. Shift constrains, Alt draws from the center.';
   brushCursor = false;
   paints = false;
   altPicks = false;
@@ -426,8 +426,9 @@ export class ShapeTool extends BufferTool {
   options(): OptSpec[] {
     const o: OptSpec[] = [];
     if (this.kind !== 'line') o.push({ type: 'select', key: 'style', label: 'Style', options: [{ value: 'fill', label: 'Fill' }, { value: 'stroke', label: 'Outline' }, { value: 'both', label: 'Fill + outline' }], width: 120 });
+    // the outline width only matters when there is an outline
+    if (this.kind === 'line' || this.opts.style !== 'fill') o.push({ type: 'number', key: 'width', label: this.kind === 'line' ? 'Weight' : 'Outline', min: 1, max: 500, unit: 'px' });
     o.push(
-      { type: 'number', key: 'width', label: this.kind === 'line' ? 'Weight' : 'Outline', min: 1, max: 500, unit: 'px' },
       { type: 'number', key: 'opacity', label: 'Opacity', min: 1, max: 100, unit: '%' },
       { type: 'sep' },
       { type: 'check', key: 'antialias', label: 'Anti-alias', tip: 'Turn off for crisp pixel-art shapes' },

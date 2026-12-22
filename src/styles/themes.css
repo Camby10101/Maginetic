@@ -16,7 +16,8 @@
   --c-bevel-lo: #15161c; /* bottom-right shade */
   --c-text: #dfe1ea;
   --c-text-dim: #9094a8;
-  --c-text-faint: #5d6175;
+  --c-text-faint: #80849a; /* hints and secondary text, about 4.5:1 */
+  --c-text-off: #5d6175; /* disabled items */
   --c-accent: #ffb23f;
   --c-accent-hi: #ffd591;
   --c-accent-lo: #b5690c;
@@ -52,7 +53,8 @@
   --c-bevel-lo: #808080;
   --c-text: #000000;
   --c-text-dim: #3c3c3c;
-  --c-text-faint: #808080;
+  --c-text-faint: #545454; /* hints and secondary text, about 4.5:1 */
+  --c-text-off: #808080; /* disabled items */
   --c-accent: #000080;
   --c-accent-hi: #3a3aa8;
   --c-accent-lo: #00004a;
@@ -88,7 +90,8 @@
   --c-bevel-lo: #ffffff;
   --c-text: #000000;
   --c-text-dim: #2a2a2a;
-  --c-text-faint: #8a8a8a;
+  --c-text-faint: #737373; /* hints and secondary text, about 4.5:1 */
+  --c-text-off: #8a8a8a; /* disabled items */
   --c-accent: #000000;
   --c-accent-hi: #333333;
   --c-accent-lo: #000000;
@@ -124,7 +127,8 @@
   --c-bevel-lo: #120b20;
   --c-text: #f3eaff;
   --c-text-dim: #a893d2;
-  --c-text-faint: #6a5a8e;
+  --c-text-faint: #8c7bb5; /* hints and secondary text, about 4.5:1 */
+  --c-text-off: #6a5a8e; /* disabled items */
   --c-accent: #ff4fd8;
   --c-accent-hi: #ff9eea;
   --c-accent-lo: #a8218a;

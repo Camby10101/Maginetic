@@ -90,12 +90,18 @@ export async function runFilter(def: FilterDef) {
       status.textContent = `Preview failed: ${(err as Error).message}`;
     }
   };
-  const update = def.slow ? debounce(doPreview, 160) : rafThrottle(doPreview);
+  const preview = def.slow ? debounce(doPreview, 160) : rafThrottle(doPreview);
   const title = def.label.replace(/…$/, '');
   const dlg = new Dialog<boolean>(title, { icon: 'filter', className: 'filter-dialog', dim: false, width: 380 });
   const body = h('div', { class: 'filter-body' });
   const build = () => {
     const rows: HTMLElement[] = [];
+    // Controls with a `show` rule appear only while they have an effect.
+    const showRows = () => def.controls!.forEach((c, i) => rows[i].classList.toggle('hidden', c.show ? !c.show(p) : false));
+    const update = () => {
+      showRows();
+      preview();
+    };
     for (const c of def.controls!) {
       switch (c.type) {
         case 'slider':
@@ -151,6 +157,7 @@ export async function runFilter(def: FilterDef) {
         }
       }
     }
+    showRows();
     body.replaceChildren(...rows);
   };
   build();
@@ -164,7 +171,7 @@ export async function runFilter(def: FilterDef) {
     onClick: () => {
       Object.assign(p, def.defaults!());
       build();
-      update();
+      preview();
       return false;
     },
   });

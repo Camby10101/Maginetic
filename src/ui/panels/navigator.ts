@@ -97,9 +97,12 @@ export class NavigatorPanel implements PanelContent {
     ctx.fillStyle = checkerPattern(ctx, 4, cssVar('--c-checker-a') || '#ccc', cssVar('--c-checker-b') || '#fff');
     ctx.fillRect(ox, oy, dw, dh);
     if (doc.compositor.isDirty) doc.compositor.render();
+    // while the picture changes, skip the mipmaps 'high' rebuilds for the whole image; tidy up once idle
+    const fast = s < 1 && view.busy;
     ctx.imageSmoothingEnabled = s < 1;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = fast ? 'low' : 'high';
     ctx.drawImage(doc.compositor.canvas, ox, oy, dw, dh);
+    if (fast) this.drawSoon(400);
     // visible area
     const v = view.visibleDocRect();
     const x0 = clamp(ox + v.x * s, ox, ox + dw);

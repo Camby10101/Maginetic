@@ -45,6 +45,11 @@ export class Slider {
     this.fill = h('div', { class: 'fill' });
     this.thumb = h('div', { class: 'thumb' });
     this.el = h('div', { class: 'slider', tabIndex: 0 }, h('div', { class: 'track' }), this.fill, this.thumb);
+    if (this.zero > 0) {
+      // ranges like -100..100 fill outwards from a notch at zero
+      this.el.classList.add('bipolar');
+      this.el.style.setProperty('--zero', `${this.zero * 100}%`);
+    }
     this.el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -82,9 +87,17 @@ export class Slider {
     this.render();
   }
 
+  /** Where zero sits along the track, for ranges that run from negative to positive (else 0). */
+  private get zero() {
+    const o = this.o;
+    return !o.log && o.min < 0 && o.max > 0 ? toPos(o, 0) : 0;
+  }
+
   private render() {
     const t = clamp(toPos(this.o, this.value), 0, 1);
-    this.fill.style.width = `calc(${t * 100}% )`;
+    const z = this.zero;
+    this.fill.style.left = `${Math.min(z, t) * 100}%`;
+    this.fill.style.width = `${Math.abs(t - z) * 100}%`;
     this.thumb.style.left = `${t * 100}%`;
   }
 }
@@ -100,13 +113,17 @@ export class NumberField {
     this.show();
     this.el.addEventListener('focus', () => this.el.select());
     this.el.addEventListener('keydown', (e) => {
-      e.stopPropagation();
+      // Inside a dialog, Enter and Escape go on to it (OK / Cancel) once the field has its value.
+      const inDialog = (e.key === 'Enter' || e.key === 'Escape') && !!this.el.closest('.dialog');
+      if (!inDialog) e.stopPropagation();
       if (e.key === 'Enter') {
         this.commit();
+        if (inDialog) return;
         this.el.select();
         e.preventDefault();
       } else if (e.key === 'Escape') {
         this.show();
+        if (inDialog) return;
         this.el.blur();
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault();
@@ -206,7 +223,8 @@ export function sliderField(label: string, o: RangeOpts & { inputWidth?: number 
     }
     if (final) o.onChange?.(value);
   }, o);
-  const el = h('div', { class: 'form-row' }, lab, h('div', { class: 'slider-field' }, slider.el, num.el, o.unit ? h('span', { class: 'unit' }, o.unit) : null));
+  // The unit slot is always there, so sliders line up between rows with and without a unit.
+  const el = h('div', { class: 'form-row' }, lab, h('div', { class: 'slider-field' }, slider.el, num.el, h('span', { class: 'unit' }, o.unit ?? '')));
   return {
     el,
     get value() {

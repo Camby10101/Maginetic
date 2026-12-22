@@ -104,11 +104,30 @@ export class Dialog<T = string> {
     return !this.done;
   }
 
+  /** The dialog's controls that Tab can reach, in order. */
+  private focusables(): HTMLElement[] {
+    return [...this.el.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]')].filter(
+      (el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled && el.offsetParent !== null,
+    );
+  }
+
+  /** Keeps Tab and Shift+Tab inside the dialog. */
+  trapTab(e: KeyboardEvent) {
+    const items = this.focusables();
+    e.preventDefault();
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const next = i < 0 ? (e.shiftKey ? items.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+    items[next].focus();
+  }
+
   private onKey(e: KeyboardEvent) {
     // Keys typed inside dialogs never reach the app's shortcuts.
     e.stopPropagation();
     if (stack[stack.length - 1] !== this) return;
-    if (e.key === 'Escape') {
+    if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      this.trapTab(e);
+    } else if (e.key === 'Escape') {
       e.preventDefault();
       this.close(null);
     } else if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement)) {
@@ -123,7 +142,7 @@ export class Dialog<T = string> {
   }
 }
 
-// Global Escape for dialogs whose focus left the dialog element.
+// Escape and Tab for dialogs whose focus left the dialog element.
 window.addEventListener('keydown', (e) => {
   const top = stack[stack.length - 1];
   if (!top) return;
@@ -131,7 +150,7 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       e.preventDefault();
       top.close(null);
-    }
+    } else if (e.key === 'Tab') top.trapTab(e);
     e.stopPropagation();
   }
 }, true);

@@ -257,7 +257,7 @@ export class SpongeTool extends DirectTool {
   readonly name = 'Sponge';
   readonly icon = 'sponge';
   readonly group = 'dodge';
-  hint = 'Paint to boost or drain colour saturation.';
+  hint = 'Paint to boost or drain color saturation.';
   opts = toolOptions('sponge', { size: 60, hardness: 20, strength: 40, mode: 'saturate' });
 
   options(): OptSpec[] {

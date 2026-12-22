@@ -347,13 +347,29 @@ export function transformLayer(doc: Doc, layer: RasterLayer, m: Mat, interp: Int
     );
     return;
   }
-  const ml = multiply(m, translate(layer.x, layer.y));
-  const out = limit(boundsThrough(ml, layer.canvas.width, layer.canvas.height));
+  // Without a mask only the visible content needs to move: transforming the whole canvas would
+  // grow the layer by its empty margins too (a 2x scale of a small sprite on a photo-sized layer).
+  let src = layer.canvas;
+  let sx = layer.x;
+  let sy = layer.y;
+  if (!layer.mask) {
+    const data = readPixels(layer.ctx, { x: 0, y: 0, w: layer.canvas.width, h: layer.canvas.height });
+    const ab = data ? alphaBounds(data, 0, layer.x, layer.y) : null;
+    if (ab && (ab.w < layer.canvas.width || ab.h < layer.canvas.height)) {
+      const c = createCanvas(ab.w, ab.h);
+      c.ctx.drawImage(layer.canvas, layer.x - ab.x, layer.y - ab.y);
+      src = c.canvas;
+      sx = ab.x;
+      sy = ab.y;
+    }
+  }
+  const ml = multiply(m, translate(sx, sy));
+  const out = limit(boundsThrough(ml, src.width, src.height));
   if (!out) {
     doc.replaceLayerCanvas(layer, createCanvas(1, 1).canvas, 0, 0, layer.mask ? createMask(1, 1, true) : null, label, icon);
     return;
   }
-  const canvas = renderThrough(layer.canvas, ml, out, interp);
+  const canvas = renderThrough(src, ml, out, interp);
   const mask = layer.mask ? transformMask(layer.mask, ml, out, interp) : null;
   if (layer.kind === 'text') {
     doc.structural(

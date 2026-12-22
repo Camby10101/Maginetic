@@ -1,6 +1,7 @@
 // Free transform (scale, rotate and move with handles) and the crop tool.
 import type { App } from '../app/app';
 import { toolOptions } from '../app/settings';
+import { alphaBounds, readPixels } from '../core/canvas';
 import type { Doc, FloatLive } from '../core/doc';
 import { apply, multiply, type Mat, type Point, type Rect } from '../core/geom';
 import { isRaster, type RasterLayer } from '../core/layer';
@@ -57,7 +58,7 @@ export class TransformTool extends Tool {
   readonly icon = 'transform';
   readonly group = 'transform';
   readonly transient = true;
-  hint = 'Drag a handle to scale (Shift: free, Alt: from centre). Drag outside to rotate (Shift: 15°). Enter applies, Esc cancels.';
+  hint = 'Drag a handle to scale (Shift: free, Alt: from center). Drag outside to rotate (Shift: 15°). Enter applies, Esc cancels.';
   cursor = 'move';
   opts = toolOptions('transform', { interp: 'bicubic', w: 100, h: 100, angle: 0 });
   /** Tool to go back to when the transform ends. */
@@ -68,6 +69,9 @@ export class TransformTool extends Tool {
   /** Doc position and size of the pixels being transformed. */
   private ox = 0;
   private oy = 0;
+  /** Where the box starts inside the float canvas (the whole layer canvas when there is no selection). */
+  private cox = 0;
+  private coy = 0;
   private w = 1;
   private h = 1;
   private st: XState = { cx: 0, cy: 0, sx: 1, sy: 1, angle: 0 };
@@ -160,17 +164,26 @@ export class TransformTool extends Tool {
       this.live.smooth = true;
       rect = f.rect;
     } else {
-      rect = layer.bounds();
+      // box the layer's visible content, not its whole canvas
+      const data = readPixels(layer.ctx, { x: 0, y: 0, w: layer.canvas.width, h: layer.canvas.height });
+      const ab = data ? alphaBounds(data, 0, layer.x, layer.y) : null;
+      if (!ab) {
+        toast(`"${layer.name}" is empty.`);
+        return false;
+      }
+      rect = ab;
       this.live = {
         kind: 'float',
         layer,
         canvas: layer.canvas,
-        matrix: [1, 0, 0, 1, rect.x, rect.y],
+        matrix: [1, 0, 0, 1, layer.x, layer.y],
         smooth: true,
         hideLayer: true,
         maskCanvas: layer.mask?.canvas,
       };
     }
+    this.cox = this.live.canvas === layer.canvas ? rect.x - layer.x : 0;
+    this.coy = this.live.canvas === layer.canvas ? rect.y - layer.y : 0;
     this.ox = rect.x;
     this.oy = rect.y;
     this.w = rect.w;
@@ -212,7 +225,7 @@ export class TransformTool extends Tool {
     const doc = this.doc_;
     if (!doc || !this.live) return;
     if (userChange) this.modified = true;
-    this.live.matrix = this.matrix();
+    this.live.matrix = multiply(this.matrix(), [1, 0, 0, 1, -this.cox, -this.coy]);
     this.live.smooth = this.opts.interp !== 'nearest';
     doc.markPixels(null);
     this.opts.w = Math.round(this.st.sx * 1000) / 10;
@@ -571,7 +584,8 @@ export class CropTool extends Tool {
     if (inY && Math.abs(p.sx - (s.x + s.w)) <= tol) return { kind: 'edge', hx: 1, hy: 0 };
     if (inX && Math.abs(p.sy - s.y) <= tol) return { kind: 'edge', hx: 0, hy: -1 };
     if (inX && Math.abs(p.sy - (s.y + s.h)) <= tol) return { kind: 'edge', hx: 0, hy: 1 };
-    if (inX && inY) return { kind: 'move', hx: 0, hy: 0 };
+    // until the box has been touched, dragging inside it draws a new box
+    if (inX && inY) return { kind: this.changed ? 'move' : 'new', hx: 0, hy: 0 };
     return { kind: 'new', hx: 0, hy: 0 };
   }
 

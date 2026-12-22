@@ -12,7 +12,7 @@ import { CanvasView } from '../view/view';
 import { DOC_PRESETS, createFromPreset } from './dialogs/document';
 import { recoveryDialog } from './dialogs/misc';
 import { PanelGroup } from './dock';
-import { cssVar, h } from './dom';
+import { h } from './dom';
 import { toast } from './feedback';
 import { drawIcon, icon } from './icons';
 import { closeMenus, contextMenu, openMenu } from './menu';
@@ -161,7 +161,7 @@ class Welcome {
   private recover: HTMLDivElement;
 
   constructor(private app: App) {
-    this.logo = h('canvas', { width: 112, height: 112 });
+    this.logo = h('canvas', { width: 128, height: 128 });
     this.recent = h('div', { class: 'welcome-section' });
     this.recover = h('div', { class: 'welcome-section' });
     const btn = (label: string, iconName: string, run: () => void, primary = false) => {
@@ -198,23 +198,21 @@ class Welcome {
       ),
     );
     app.events.on('docs', () => this.update());
-    app.events.on('settings', () => this.drawLogo());
+    this.drawLogo();
     this.update();
   }
 
+  /** The logo keeps its own colours in every theme, so it is drawn once. */
   private drawLogo() {
     const ctx = this.logo.getContext('2d')!;
-    ctx.clearRect(0, 0, 112, 112);
-    const accent = cssVar('--c-accent') || '#ffb23f';
-    const hi = cssVar('--c-icon-hi') || '#ffffff';
-    drawIcon(ctx, 'logo', 0, 0, 7, { a: accent, w: hi, k: '#0b0b0f' });
+    ctx.clearRect(0, 0, 128, 128);
+    drawIcon(ctx, 'logo-32', 0, 0, 4);
   }
 
   private update() {
     const show = this.app.docs.length === 0;
     this.el.classList.toggle('hidden', !show);
     if (!show) return;
-    this.drawLogo();
     if (isElectron && settings.recent.length) {
       this.recent.replaceChildren(
         h('h3', {}, 'Recent'),
@@ -281,11 +279,32 @@ class StatusBar {
       this.pos.textContent = p ? `X ${Math.floor(p.x)}  Y ${Math.floor(p.y)}` : '';
       this.pos.classList.toggle('hidden', !p);
     });
-    app.events.on('status', (t) => (this.hint.textContent = t));
-    app.events.on('tool', () => (this.hint.textContent = app.tool.hint));
-    this.hint.textContent = app.tool?.hint ?? '';
+    app.events.on('status', (t) => this.message(t));
+    app.events.on('tool', () => this.showHint());
+    app.events.on('doc', () => this.showHint());
+    this.showHint();
     this.pos.classList.add('hidden');
     this.update();
+  }
+
+  private revertTimer = 0;
+
+  /** The active tool's hint; nothing while no document is open. */
+  private showHint() {
+    window.clearTimeout(this.revertTimer);
+    this.hint.textContent = this.app.doc ? (this.app.tool?.hint ?? '') : '';
+  }
+
+  /** A passing message (a marquee size, a picked color): it gives way to the hint once things go quiet. */
+  private message(text: string) {
+    if (!text) return this.showHint();
+    window.clearTimeout(this.revertTimer);
+    this.hint.textContent = text;
+    const later = () => {
+      if (this.app.view?.busy) this.revertTimer = window.setTimeout(later, 500);
+      else this.showHint();
+    };
+    this.revertTimer = window.setTimeout(later, 2500);
   }
 
   private update() {

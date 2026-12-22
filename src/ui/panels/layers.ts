@@ -89,7 +89,7 @@ export class LayersPanel implements PanelContent {
       adjBtn,
       h('span', { class: 'grow' }),
       iconButton('merge', 'Merge down', () => void runCommand('layer.mergeDown'), 'Mod+E'),
-      iconButton('duplicate', 'Duplicate layer', () => void runCommand('layer.duplicate'), 'Mod+J'),
+      iconButton('duplicate', 'Duplicate layer', () => void runCommand('layer.duplicate')),
       iconButton('plus', 'New layer', () => void runCommand('layer.new'), 'Mod+Shift+N'),
       iconButton('trash', 'Delete layer', () => void runCommand('layer.delete')),
     );
@@ -257,10 +257,7 @@ export class LayersPanel implements PanelContent {
     const thumb = h('div', { class: `lr-thumb${active && !doc.editMask ? ' target' : ''}` });
     if (isRaster(l)) thumb.appendChild(this.thumb(doc, l));
     else thumb.append(icon('adjust'));
-    thumb.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.activate(doc, l, false);
-    });
+    // clicks on the thumbnail and mask are handled in onRowDown: the row captures the pointer
     thumb.addEventListener('dblclick', (e) => {
       e.stopPropagation();
       if (!isRaster(l)) void editAdjustmentLayer(l);
@@ -271,14 +268,6 @@ export class LayersPanel implements PanelContent {
         class: `lr-mask${active && doc.editMask ? ' target' : ''}${l.mask.enabled ? '' : ' off'}`,
         dataset: { tip: 'Layer mask', tipSub: 'Click to paint on the mask · Shift+click to turn it off/on' },
       }, this.maskThumb(doc, l));
-      maskEl.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (e.shiftKey) {
-          toggleMask(doc, l);
-          return;
-        }
-        this.activate(doc, l, true);
-      });
     }
     const name = h('div', { class: 'lr-name' }, l.name);
     name.addEventListener('dblclick', (e) => {
@@ -360,7 +349,11 @@ export class LayersPanel implements PanelContent {
     const fromDisplay = n - 1 - index;
     const marker = h('div', { class: 'layer-drop' });
     const rowsNow = () => [...this.list.querySelectorAll<HTMLElement>('.layer-row')];
-    if (!(e.target as HTMLElement).closest('.lr-thumb, .lr-mask')) this.activate(doc, l, doc.editMask && !!l.mask);
+    const downOn = e.target as HTMLElement;
+    const onMask = !!downOn.closest('.lr-mask');
+    const onThumb = !onMask && !!downOn.closest('.lr-thumb');
+    const shift = e.shiftKey;
+    if (!onMask && !onThumb) this.activate(doc, l, doc.editMask && !!l.mask);
     drag(
       e,
       (ev) => {
@@ -391,7 +384,14 @@ export class LayersPanel implements PanelContent {
       () => {
         marker.remove();
         row.classList.remove('dragging');
-        if (!dragging || target < 0) return;
+        if (!dragging) {
+          // a plain click: the thumbnail targets the layer, the mask targets the mask
+          if (onMask && shift) toggleMask(doc, l);
+          else if (onMask) this.activate(doc, l, true);
+          else if (onThumb) this.activate(doc, l, false);
+          return;
+        }
+        if (target < 0) return;
         const finalDisplay = target > fromDisplay ? target - 1 : target;
         const to = n - 1 - finalDisplay;
         if (to !== index) doc.moveLayer(l, to);

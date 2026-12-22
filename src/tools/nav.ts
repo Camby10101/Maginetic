@@ -61,7 +61,8 @@ export class ZoomTool extends Tool {
     const dx = p.sx - this.start.sx;
     if (!this.dragged && Math.abs(dx) < 4) return;
     this.dragged = true;
-    this.view.zoomAt(this.start.zoom * Math.exp(dx * 0.012), this.start.sx, this.start.sy);
+    // doubles every 120 px of drag
+    this.view.zoomAt(this.start.zoom * Math.pow(2, dx / 120), this.start.sx, this.start.sy);
   }
 
   up(p: ToolPointer) {
@@ -111,7 +112,7 @@ export class EyedropperTool extends Tool {
   readonly name = 'Eyedropper';
   readonly icon = 'eyedropper';
   readonly group = 'eyedropper';
-  hint = 'Click to pick the foreground colour. Alt-click picks the background colour.';
+  hint = 'Click to pick the foreground color. Alt-click picks the background color.';
   opts = toolOptions('eyedropper', { size: '1', sampleAll: true });
   private prev: RGB | null = null;
   private cur: RGB | null = null;

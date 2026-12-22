@@ -136,6 +136,9 @@ export class MarqueeTool extends SelectTool {
   private moved = false;
   private alt = false;
   private shift = false;
+  /** Modifiers held since the press pick the mode (add / subtract); they constrain only once pressed again. */
+  private altFromPress = false;
+  private shiftFromPress = false;
   private mode: SelMode = 'replace';
 
   constructor(app: App, private shape: 'rect' | 'ellipse') {
@@ -143,7 +146,7 @@ export class MarqueeTool extends SelectTool {
     this.id = shape === 'rect' ? 'marquee-rect' : 'marquee-ellipse';
     this.name = shape === 'rect' ? 'Rectangular Marquee' : 'Elliptical Marquee';
     this.icon = this.id;
-    this.hint = 'Drag to select. Shift adds, Alt subtracts. While dragging: Shift constrains, Alt draws from the centre.';
+    this.hint = 'Drag to select. Shift adds, Alt subtracts. While dragging: Shift constrains, Alt draws from the center.';
     this.opts = toolOptions(this.id, { mode: 'replace' as SelMode, feather: 0, antialias: true, style: 'normal', fixedW: 64, fixedH: 64 });
   }
 
@@ -168,6 +171,10 @@ export class MarqueeTool extends SelectTool {
     this.start = { x: Math.round(p.x), y: Math.round(p.y) };
     this.cur = this.start;
     this.moved = false;
+    this.altFromPress = p.alt;
+    this.shiftFromPress = p.shift;
+    this.alt = false;
+    this.shift = false;
     if (this.opts.style === 'size') {
       this.cur = { x: this.start.x + (this.opts.fixedW as number), y: this.start.y + (this.opts.fixedH as number) };
       this.moved = true;
@@ -177,8 +184,10 @@ export class MarqueeTool extends SelectTool {
   move(p: ToolPointer) {
     if (this.mover) return this.moverMove(p);
     if (!this.start) return;
-    this.alt = p.alt;
-    this.shift = p.shift;
+    if (!p.alt) this.altFromPress = false;
+    if (!p.shift) this.shiftFromPress = false;
+    this.alt = p.alt && !this.altFromPress;
+    this.shift = p.shift && !this.shiftFromPress;
     if (this.opts.style === 'size') {
       this.start = { x: Math.round(p.x), y: Math.round(p.y) };
       this.cur = { x: this.start.x + (this.opts.fixedW as number), y: this.start.y + (this.opts.fixedH as number) };
@@ -442,10 +451,10 @@ export class WandTool extends SelectTool {
   readonly name = 'Magic Wand';
   readonly icon = 'wand';
   readonly group = 'wand';
-  hint = 'Click to select similar colours. Shift adds, Alt subtracts.';
+  hint = 'Click to select similar colors. Shift adds, Alt subtracts.';
   constructor(app: App) {
     super(app);
-    this.opts = toolOptions('wand', { mode: 'replace' as SelMode, feather: 0, antialias: true, tolerance: 32, contiguous: true, sampleAll: false });
+    this.opts = toolOptions('wand', { mode: 'replace' as SelMode, feather: 0, antialias: false, tolerance: 32, contiguous: true, sampleAll: false });
     this.cursor = pixelCursor('wand', 3, 13);
   }
 

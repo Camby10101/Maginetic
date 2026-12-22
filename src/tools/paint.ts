@@ -282,7 +282,7 @@ export class BrushTool extends BufferTool {
   readonly name: string = 'Brush';
   readonly icon: string = 'brush';
   readonly group: string = 'brush';
-  hint = 'Drag to paint. Shift-click draws a straight line. Alt picks a colour. [ ] change size.';
+  hint = 'Drag to paint. Shift-click draws a straight line. Alt picks a color. [ ] change size.';
   altPicks = true;
   opts = toolOptions('brush', { size: 24, hardness: 80, opacity: 100, flow: 100, spacing: 12, smoothing: 15, pressureSize: true, pressureOpacity: false });
   private engine: StrokeEngine | null = null;
@@ -590,7 +590,7 @@ export class EraserTool extends BrushTool {
   readonly name = 'Eraser';
   readonly icon = 'eraser';
   readonly group = 'eraser';
-  hint = 'Drag to erase to transparency. On a mask it paints the background colour.';
+  hint = 'Drag to erase to transparency. On a mask it paints the background color.';
   altPicks = false;
   opts = toolOptions('eraser', { size: 40, hardness: 70, opacity: 100, flow: 100, spacing: 12, smoothing: 10, pressureSize: true, pressureOpacity: false, mode: 'brush' });
   private pencil: PencilTool;

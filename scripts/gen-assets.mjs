@@ -1,8 +1,10 @@
-// Generates the packaging artwork in build/ from pixel art defined below:
-//   icon.ico / icon.png          application icon (the magnet)
-//   mgn.ico                      icon for .mgn project files
-//   installerSidebar.bmp         164x314 wizard sidebar (welcome and finish pages)
-//   installerHeader.bmp          150x57 wizard header
+// Generates the packaging artwork from the logo's pixel art:
+//   build/icon.ico, icon.png     application icon (the compass-rose pencil)
+//   build/mgn.ico                icon for .mgn project files
+//   build/installerSidebar.bmp   164x314 wizard sidebar (welcome and finish pages)
+//   build/installerHeader.bmp    150x57 wizard header
+//   public/favicon.png           page icon for the browser build
+// The logo is drawn in src/ui/logo-art.json (16, 24 and 32 px), which the app's own icons share.
 // Pure Node, no dependencies: run `npm run assets` after changing the art.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,67 +15,14 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(root, 'build');
 fs.mkdirSync(out, { recursive: true });
 
-// ---------- palette (studio theme) ----------
-const PAL = {
-  k: [11, 11, 15, 255], // outline
-  w: [255, 255, 255, 255], // magnet tips
-  g: [201, 204, 216, 255], // tip shade, page fold
-  a: [255, 178, 63, 255], // accent
-  h: [255, 213, 145, 255], // accent highlight
-  l: [181, 105, 12, 255], // accent shade
-  W: [255, 255, 255, 255], // page
-};
+const hex = (s) => [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16), 255];
 
-// ---------- pixel art ----------
-// The in-app logo (src/ui/icon-data.ts), 16x16.
-const LOGO16 = [
-  '................',
-  '................',
-  '.kkkkk....kkkkk.',
-  '.kwwwk....kwwwk.',
-  '.kwwwk....kwwwk.',
-  '.kaaak....kaaak.',
-  '.kaaak....kaaak.',
-  '.kaaak....kaaak.',
-  '.kaaak....kaaak.',
-  '.kaaaak..kaaaak.',
-  '.kaaaaakkaaaaak.',
-  '..kaaaaaaaaaak..',
-  '...kaaaaaaaak...',
-  '....kkkkkkkk....',
-  '................',
-  '................',
-];
+// ---------- palette and art ----------
+const LOGO = JSON.parse(fs.readFileSync(path.join(root, 'src', 'ui', 'logo-art.json'), 'utf8'));
+// The logo's own colours, plus W for the page of the file icon.
+const PAL = { ...Object.fromEntries(Object.entries(LOGO.palette).map(([k, v]) => [k, hex(v)])), W: [255, 255, 255, 255] };
 
-// A hand-drawn 24x24 version so the taskbar icon stays crisp at 100% scale.
-const LOGO24 = [
-  '........................',
-  '........................',
-  '........................',
-  '.kkkkkkk........kkkkkkk.',
-  '.kwwwwwk........kwwwwwk.',
-  '.kwwwwwk........kwwwwwk.',
-  '.kwwwwwk........kwwwwwk.',
-  '.kaaaaak........kaaaaak.',
-  '.kaaaaak........kaaaaak.',
-  '.kaaaaak........kaaaaak.',
-  '.kaaaaak........kaaaaak.',
-  '.kaaaaak........kaaaaak.',
-  '.kaaaaak........kaaaaak.',
-  '.kaaaaaak......kaaaaaak.',
-  '.kaaaaaaak....kaaaaaaak.',
-  '.kaaaaaaaakkkkaaaaaaaak.',
-  '..kaaaaaaaaaaaaaaaaaak..',
-  '..kaaaaaaaaaaaaaaaaaak..',
-  '...kaaaaaaaaaaaaaaaak...',
-  '....kkaaaaaaaaaaaakk....',
-  '......kkkkkkkkkkkk......',
-  '........................',
-  '........................',
-  '........................',
-];
-
-// .mgn file icon, 16x16: a page with a folded corner and a small magnet.
+// .mgn file icon, 16x16: a page with a folded corner and a small rainbow compass star.
 const FILE16 = [
   '..kkkkkkkk......',
   '..kWWWWWWkk.....',
@@ -81,36 +30,19 @@ const FILE16 = [
   '..kWWWWWWkggk...',
   '..kWWWWWWkkkkk..',
   '..kWWWWWWWWWWk..',
-  '..kWkkkWWkkkWk..',
-  '..kWkwkWWkwkWk..',
-  '..kWkakWWkakWk..',
-  '..kWkakWWkakWk..',
-  '..kWkaakkaakWk..',
-  '..kWWkaaaakWWk..',
-  '..kWWWkkkkWWWk..',
   '..kWWWWWWWWWWk..',
+  '..kWWWWWkWWWWk..',
+  '..kWWWWkrkWWWk..',
+  '..kWWWkcrakWWk..',
+  '..kWWkGGwYYkWk..',
+  '..kWWWkebCkWWk..',
+  '..kWWWWkbkWWWk..',
+  '..kWWWWWkWWWWk..',
   '..kWWWWWWWWWWk..',
   '..kkkkkkkkkkkk..',
 ];
 
-/** Adds light from the top left: fill pixels next to the outline get a highlight or a shade. */
-function shade(art) {
-  const at = (x, y) => art[y]?.[x] ?? '.';
-  return art.map((row, y) =>
-    [...row]
-      .map((c, x) => {
-        if (c === 'a') {
-          if (at(x + 1, y) === 'k' || at(x, y + 1) === 'k') return 'l';
-          if (at(x - 1, y) === 'k') return 'h';
-        }
-        if (c === 'w' && at(x + 1, y) === 'k') return 'g';
-        return c;
-      })
-      .join(''),
-  );
-}
-
-/** 32x32 file icon: page outline drawn in code, the shaded 16px magnet stamped on it. */
+/** 32x32 file icon: page outline drawn in code, the 16px logo stamped on it. */
 function file32() {
   const n = 32;
   const g = Array.from({ length: n }, () => Array(n).fill('.'));
@@ -126,9 +58,8 @@ function file32() {
     for (let x = x1 - F + 1; x < x1 - F + i; x++) g[y0 + i][x] = 'g';
   }
   for (let x = x1 - F; x <= x1; x++) g[y0 + F][x] = 'k';
-  const logo = shade(LOGO16);
   const ox = 8, oy = 12;
-  logo.forEach((row, y) => [...row].forEach((c, x) => { if (c !== '.') g[oy + y][ox + x] = c; }));
+  LOGO.art16.forEach((row, y) => [...row].forEach((c, x) => { if (c !== '.') g[oy + y][ox + x] = c; }));
   return g.map((r) => r.join(''));
 }
 
@@ -162,7 +93,6 @@ function iconImage(art, size) {
   stamp(img, art, off, off, scale);
   return img;
 }
-const hex = (s) => [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16), parseInt(s.slice(5, 7), 16), 255];
 
 // ---------- 5x7 pixel font ----------
 const FONT = {
@@ -308,33 +238,15 @@ function bmp(img) {
 }
 
 // ---------- artwork ----------
-const logo16 = shade(LOGO16);
-const logo24 = shade(LOGO24);
+const { art16, art24, art32 } = LOGO;
 const fileArt32 = file32();
 
-function appIcon() {
-  return ico([
-    iconImage(LOGO16, 16), // plain at 16px: shading turns to noise that small
-    iconImage(logo24, 24),
-    iconImage(logo16, 32),
-    iconImage(logo24, 48),
-    iconImage(logo16, 64),
-    iconImage(logo24, 96),
-    iconImage(logo16, 128),
-    iconImage(logo16, 256),
-  ]);
-}
+// Each size uses the closest hand-drawn art at a whole-number scale, so every pixel stays square.
+const APP_SIZES = [[art16, 16], [art24, 24], [art32, 32], [art24, 48], [art32, 64], [art32, 96], [art32, 128], [art32, 256]];
+const FILE_SIZES = [[FILE16, 16], [fileArt32, 32], [FILE16, 48], [fileArt32, 64], [fileArt32, 128], [fileArt32, 256]];
 
-function fileIcon() {
-  return ico([
-    iconImage(FILE16, 16),
-    iconImage(fileArt32, 32),
-    iconImage(FILE16, 48), // the tiny magnet has no room for shading
-    iconImage(fileArt32, 64),
-    iconImage(fileArt32, 128),
-    iconImage(fileArt32, 256),
-  ]);
-}
+const appIcon = () => ico(APP_SIZES.map(([art, size]) => iconImage(art, size)));
+const fileIcon = () => ico(FILE_SIZES.map(([art, size]) => iconImage(art, size)));
 
 /** Ordered (Bayer) dither between two colours, top to bottom: a pixel-art gradient. */
 function ditherFill(img, top, bottom) {
@@ -348,8 +260,8 @@ function ditherFill(img, top, bottom) {
 function sidebar() {
   const img = canvas(164, 314);
   ditherFill(img, hex('#24262f'), hex('#121318'));
-  const scale = 6;
-  stamp(img, logo16, Math.floor((164 - 16 * scale) / 2), 34, scale);
+  const scale = 3;
+  stamp(img, art32, Math.floor((164 - 32 * scale) / 2), 34, scale);
   textCentered(img, 'MAGINETIC', 150, 2, hex('#ffffff'));
   textCentered(img, 'PHOTO EDITING', 178, 1, hex('#9094a8'));
   textCentered(img, '& PIXEL ART', 189, 1, hex('#9094a8'));
@@ -368,10 +280,10 @@ function sidebar() {
 
 function header() {
   const img = canvas(150, 57, [255, 255, 255, 255]);
-  const scale = 3;
-  const ox = 150 - 16 * scale - 2;
-  const oy = Math.floor((57 - 16 * scale) / 2);
-  stamp(img, logo16, ox, oy, scale);
+  const scale = 2;
+  const ox = 150 - 24 * scale - 2;
+  const oy = Math.floor((57 - 24 * scale) / 2);
+  stamp(img, art24, ox, oy, scale);
   const label = 'MAGINETIC';
   text(img, label, ox - textWidth(label, 1) - 4, 25, 1, hex('#1c1d24'));
   return img;
@@ -381,7 +293,7 @@ const side = sidebar();
 const head = header();
 const files = {
   'icon.ico': appIcon(),
-  'icon.png': png(iconImage(logo16, 256)),
+  'icon.png': png(iconImage(art32, 256)),
   'mgn.ico': fileIcon(),
   'installerSidebar.bmp': bmp(side),
   'installerHeader.bmp': bmp(head),
@@ -390,6 +302,10 @@ for (const [name, data] of Object.entries(files)) {
   fs.writeFileSync(path.join(out, name), data);
   console.log(`build/${name}  ${data.length.toLocaleString()} bytes`);
 }
+const favicon = png(iconImage(art32, 32));
+fs.mkdirSync(path.join(root, 'public'), { recursive: true });
+fs.writeFileSync(path.join(root, 'public', 'favicon.png'), favicon);
+console.log(`public/favicon.png  ${favicon.length.toLocaleString()} bytes`);
 
 // `node scripts/gen-assets.mjs --preview <dir>` also writes PNG previews for checking the art.
 const pi = process.argv.indexOf('--preview');
@@ -398,13 +314,15 @@ if (pi > 0 && process.argv[pi + 1]) {
   fs.mkdirSync(dir, { recursive: true });
   const sheet = canvas(16 + 24 + 32 + 48 + 64 + 96 + 128 + 256 + 9 * 8, 256 * 2 + 24, [120, 124, 140, 255]);
   let x = 8;
-  for (const [art, size] of [[LOGO16, 16], [logo24, 24], [logo16, 32], [logo24, 48], [logo16, 64], [logo24, 96], [logo16, 128], [logo16, 256]]) {
-    const im = iconImage(art, size);
-    const file = iconImage(size === 16 ? FILE16 : size === 48 ? FILE16 : fileArt32, size);
-    for (const [src, oy] of [[im, 8], [file, 256 + 16]]) {
-      for (let y = 0; y < size; y++) for (let i = 0; i < size; i++) {
-        const s = (y * size + i) * 4;
-        if (src.data[s + 3]) setPx(sheet, x + i, oy + y, src.data.subarray(s, s + 4));
+  // Top row: the app icon at each size. Bottom row: the file icon, where it has that size.
+  for (const [art, size] of APP_SIZES) {
+    const fileArt = FILE_SIZES.find(([, s]) => s === size)?.[0];
+    const shown = [[iconImage(art, size), 8]];
+    if (fileArt) shown.push([iconImage(fileArt, size), 256 + 16]);
+    for (const [src, oy] of shown) {
+      for (let y = 0; y < size; y++) for (let j = 0; j < size; j++) {
+        const s = (y * size + j) * 4;
+        if (src.data[s + 3]) setPx(sheet, x + j, oy + y, src.data.subarray(s, s + 4));
       }
     }
     x += size + 8;

@@ -45,6 +45,18 @@ export class Toolbox {
     app.events.on('colors', () => this.renderColors());
     this.render();
     this.renderColors();
+    new ResizeObserver(() => this.fit()).observe(this.el);
+  }
+
+  /** Keeps every tool visible in short windows: tighter buttons first, then two columns. */
+  private fit() {
+    const el = this.el;
+    if (!el.clientHeight) return;
+    const over = () => el.scrollHeight > el.clientHeight + 1;
+    el.classList.remove('compact', 'two-col');
+    if (!over()) return;
+    el.classList.add('compact');
+    if (over()) el.classList.replace('compact', 'two-col');
   }
 
   private wire(b: HTMLButtonElement, g: ToolGroup) {
