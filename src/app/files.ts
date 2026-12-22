@@ -186,7 +186,8 @@ async function autosaveNow() {
   try {
     const info = await platform.appInfo();
     for (const doc of app.docs) {
-      const marker = doc.history.index * 100000 + doc.history.entries.length;
+      // history.index and entries.length stop moving once the history limit trims old steps
+      const marker = doc.revision;
       if (!doc.dirty) {
         void recovery.remove(doc.id);
         continue;

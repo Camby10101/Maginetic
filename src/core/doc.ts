@@ -143,6 +143,8 @@ export class Doc {
   private savedMarker: HistoryEntry | 'base' | null = 'base';
   /** Set when the document was created from scratch and never saved. */
   isNew = true;
+  /** Goes up on every history change (push, merge, undo, redo, jump), for autosave. */
+  revision = 0;
 
   constructor(name: string, width: number, height: number) {
     this.name = name;
@@ -151,6 +153,7 @@ export class Doc {
     this.selection = new Selection(width, height);
     this.history = new History('New');
     this.history.onChange = () => {
+      this.revision++;
       this.events.emit('history', undefined);
       this.events.emit('dirty', undefined);
     };
