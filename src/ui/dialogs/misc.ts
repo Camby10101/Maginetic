@@ -53,6 +53,8 @@ const EXTRA_KEYS: { label: string; key: string }[] = [
   { label: 'Show / hide panels', key: 'Tab' },
   { label: 'Next tool in a group', key: 'Shift+letter' },
   { label: 'Nudge (Move tool)', key: 'Arrows' },
+  { label: 'Flip the tile to stamp (Tile Stamp)', key: 'Space+X / Space+Y' },
+  { label: 'Pick the tile under the pointer (Tile Stamp)', key: 'Alt+click' },
   { label: 'Apply / cancel transform or crop', key: 'Enter / Esc' },
 ];
 
