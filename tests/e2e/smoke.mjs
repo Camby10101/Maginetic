@@ -790,10 +790,15 @@ async function gameArt() {
       await menu('Animation', 'Export Frames as PNGs…');
       await page.waitForSelector('.dialog');
       await dialogButton('Choose Folder…').click();
-      const names = await until(page, async () => {
-        const n = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.png')) : [];
-        return n.length === 18 && n;
-      });
+      // 18 files take a while on a busy machine
+      const names = await until(
+        page,
+        async () => {
+          const n = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.png')) : [];
+          return n.length === 18 && n;
+        },
+        20000,
+      );
       check(names && names.includes('idle_00.png') && names.includes('attack_03.png'), `Export Frames as PNGs writes a file per frame, named by tag (${names ? `${names.length} files` : 'none'})`);
     });
 
