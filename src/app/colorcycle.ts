@@ -5,7 +5,7 @@ import { cycleOffset, cyclePixels, rampPixelCounts, type CycleDirection } from '
 import { tagsAfterInsert, type Doc, type Frame } from '../core/doc';
 import { uid } from '../core/events';
 import { intersect, type Rect } from '../core/geom';
-import { cloneCel, emptyCel, isRaster, type Cel, type RasterLayer } from '../core/layer';
+import { applyCel, celOf, cloneCel, emptyCel, isRaster, type Cel, type RasterLayer } from '../core/layer';
 import { slicesAfterInsert } from '../core/slices';
 
 export type CycleSelection = { canvas: HTMLCanvasElement; bounds: Rect } | null;
@@ -109,7 +109,10 @@ export function bakeColorCycle(doc: Doc, layer: RasterLayer, o: CycleOptions) {
       const from = layer.cels.get(base.id)!;
       doc.eachFrame((i) => {
         const k = i - f0;
-        if (k >= 1 && k < o.frames) cycleInto(layer, from, o.ramp, cycleOffset(k, n, o.steps, o.dir), o.selection);
+        if (k < 1 || k >= o.frames) return;
+        // each of these frames gets pixels of its own, so a linked cel leaves its link first
+        if (layer.celLink) applyCel(layer, cloneCel(celOf(layer)), false);
+        cycleInto(layer, from, o.ramp, cycleOffset(k, n, o.steps, o.dir), o.selection);
       });
     },
     'color',

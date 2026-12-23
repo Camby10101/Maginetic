@@ -1,4 +1,5 @@
 import { createCanvas } from './canvas';
+import { celHasContent } from './cellinks';
 import type { RGB } from './color';
 import { Compositor } from './compositor';
 import { Emitter, uid } from './events';
@@ -152,6 +153,7 @@ interface LayerSnapshot {
   animated?: boolean;
   cels?: [string, Cel][];
   celOpacity?: number;
+  celLink?: string | null;
 }
 
 export interface DocState {
@@ -340,6 +342,11 @@ export class Doc {
   private bumpFrame() {
     if (this.switchingFrame) return;
     this.stamps.set(this.loaded, (this.stamps.get(this.loaded) ?? 0) + 1);
+    // an edit to a linked cel shows on every frame of its link
+    for (const l of this.layers) {
+      if (!isRaster(l) || !l.animated || !l.celLink) continue;
+      for (const [id, c] of l.cels) if (c.link === l.celLink && id !== this.loaded) this.stamps.set(id, (this.stamps.get(id) ?? 0) + 1);
+    }
   }
 
   /**
@@ -380,9 +387,16 @@ export class Doc {
     return this.frames.reduce((s, f) => s + f.duration, 0);
   }
 
-  /** Saves the animated layers' pixels into their cels for the frame they hold. */
+  /** Saves the animated layers' pixels into their cels for the frame they hold, and the cels linked with it. */
   stash() {
-    for (const l of this.layers) if (isRaster(l) && l.animated) l.cels.set(this.loaded, celOf(l));
+    for (const l of this.layers) {
+      if (!isRaster(l) || !l.animated) continue;
+      const c = celOf(l);
+      l.cels.set(this.loaded, c);
+      // Linked cels are one cel. The layer may have been given another canvas since it was loaded (grown by painting
+      // past its edge, transformed, filtered on every frame), so the frames linked with this one take it too.
+      if (c.link) for (const [id, p] of l.cels) if (p.link === c.link && p !== c) l.cels.set(id, c);
+    }
   }
 
   /** Loads frame `id` into the animated layers (stash first). A layer with no cel there gets an empty one. */
@@ -475,15 +489,58 @@ export class Doc {
 
   /**
    * Runs fn on every layer's pixels on every frame, for whole-document changes (inside
-   * structural): adjustment and shared layers once, animated layers once per frame.
+   * structural): adjustment and shared layers once, animated layers once per frame (a linked cel once).
    */
   forEachCel(fn: (l: Layer) => void) {
     const layers = [...this.layers];
     const anim = (l: Layer) => isRaster(l) && l.animated;
     for (const l of layers) if (!anim(l)) fn(l);
+    const once = this.linkOnce();
     this.eachFrame(() => {
-      for (const l of layers) if (anim(l)) fn(l);
+      for (const l of layers) if (anim(l) && once(l)) fn(l);
     });
+  }
+
+  /**
+   * A test for changes made with each frame loaded in turn (eachFrame): true for a layer the first time its current cel
+   * is met, false when it is a linked cel met before on another frame. A linked cel is one cel, so it changes once (and
+   * the frames linked with it get the change when the document stashes).
+   */
+  linkOnce(): (l: Layer) => boolean {
+    const seen = new Set<string>();
+    return (l) => {
+      if (!isRaster(l) || !l.animated || !l.celLink) return true;
+      const k = `${l.id} ${l.celLink}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    };
+  }
+
+  /**
+   * Makes a link that joins fewer than two frames (deleting frames can leave one) a cel of its own again, so a cel
+   * shows as linked only while it is. Not undoable by itself: structural runs it after every change.
+   */
+  private pruneLinks() {
+    this.stash();
+    const ids = new Set(this.frames.map((f) => f.id));
+    for (const l of this.layers) {
+      if (!isRaster(l)) continue;
+      if (!l.animated) {
+        l.celLink = null;
+        continue;
+      }
+      const count = new Map<string, number>();
+      for (const [id, c] of l.cels) if (c.link && ids.has(id)) count.set(c.link, (count.get(c.link) ?? 0) + 1);
+      for (const [id, c] of l.cels) {
+        if (!c.link || (count.get(c.link) ?? 0) > 1) continue;
+        // cels are never changed in place: history states share them
+        const own: Cel = { ...c };
+        delete own.link;
+        l.cels.set(id, own);
+        if (id === this.loaded) l.celLink = null;
+      }
+    }
   }
 
   /**
@@ -512,6 +569,8 @@ export class Doc {
    */
   makeAnimated(l: RasterLayer, animated: boolean) {
     if (l.animated === animated) return;
+    // one cel shared by every frame has nothing to link with, and the copies made for every frame start on their own
+    l.celLink = null;
     if (!animated) {
       l.animated = false;
       l.cels.clear();
@@ -542,7 +601,10 @@ export class Doc {
   celOpacityAt(l: RasterLayer, i: number): number {
     const f = this.frames[i];
     if (!l.animated || !f || f.id === this.loaded) return l.celOpacity;
-    return l.cels.get(f.id)?.opacity ?? 1;
+    const c = l.cels.get(f.id);
+    // a cel linked with the current one is the current one
+    if (c?.link && c.link === l.celLink) return l.celOpacity;
+    return c?.opacity ?? 1;
   }
 
   /**
@@ -556,12 +618,17 @@ export class Doc {
     this.structural(
       label,
       () => {
+        const links = new Set<string>();
         for (const i of l.animated ? list : [this.frameIndex]) {
           const f = this.frames[i];
-          // cels are never changed in place: history states share them
-          if (!l.animated || f.id === this.loaded) l.celOpacity = v;
-          else l.cels.set(f.id, { ...(l.cels.get(f.id) ?? emptyCel()), opacity: v });
+          const c = l.cels.get(f.id);
+          // cels are never changed in place: history states share them. A linked cel has one opacity, on every frame
+          // of its link (the current cel's partners take it when the document stashes).
+          if (!l.animated || f.id === this.loaded || (c?.link && c.link === l.celLink)) l.celOpacity = v;
+          else if (c?.link) links.add(c.link);
+          else l.cels.set(f.id, { ...(c ?? emptyCel()), opacity: v });
         }
+        for (const [id, c] of l.cels) if (c.link && links.has(c.link)) l.cels.set(id, { ...c, opacity: v });
         l.touch();
       },
       'film',
@@ -575,7 +642,7 @@ export class Doc {
     this.stash();
     let bytes = 0;
     if (copy) {
-      for (const l of this.layers) if (isRaster(l) && l.animated) bytes += l.canvas.width * l.canvas.height * 4;
+      for (const l of this.layers) if (isRaster(l) && l.animated && !l.continuous) bytes += l.canvas.width * l.canvas.height * 4;
     }
     this.structural(
       copy ? 'New Frame' : 'New Empty Frame',
@@ -585,7 +652,7 @@ export class Doc {
         for (const l of this.layers) {
           if (!isRaster(l) || !l.animated) continue;
           const c = l.cels.get(src.id);
-          l.cels.set(f.id, copy && c ? cloneCel(c) : emptyCel());
+          l.cels.set(f.id, copy && c ? this.celCopy(l, src.id) : emptyCel());
         }
         this.tags = tagsAfterInsert(this.tags, this.frameIndex);
         this.slices = slicesAfterInsert(this.slices, this.frameIndex);
@@ -596,6 +663,22 @@ export class Doc {
       copy ? 'frame-add' : 'frame-empty',
       bytes,
     );
+  }
+
+  /**
+   * The cel a new frame made from frame `from` gets on layer l: the same cel, linked to it, on a continuous layer (see
+   * RasterLayer.continuous), as Aseprite's New Frame does; otherwise a copy. Stash first. For use inside structural.
+   */
+  celCopy(l: RasterLayer, from: string): Cel {
+    const c = l.cels.get(from);
+    if (!c) return emptyCel();
+    // tilemap layers keep cels of their own (see tilesync.ts), and an empty cel has nothing to share yet
+    if (!l.continuous || !l.animated || l.tilemap || !celHasContent(c)) return cloneCel(c);
+    if (c.link) return c;
+    const k: Cel = { ...c, link: uid('K') };
+    l.cels.set(from, k);
+    if (from === this.loaded) l.celLink = k.link!;
+    return k;
   }
 
   /** Deletes frame i (the current one by default). The last frame cannot go. */
@@ -1110,6 +1193,7 @@ export class Doc {
           s.animated = layer.animated;
           s.cels = [...layer.cels].map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]);
           s.celOpacity = layer.celOpacity;
+          s.celLink = layer.celLink;
         } else {
           s.adj = JSON.parse(JSON.stringify(layer.adj));
         }
@@ -1144,6 +1228,7 @@ export class Doc {
         l.animated = ls.animated ?? true;
         l.cels = new Map((ls.cels ?? []).map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]));
         l.celOpacity = ls.celOpacity ?? 1;
+        l.celLink = ls.celLink ?? null;
       } else if (ls.adj) {
         l.adj = JSON.parse(JSON.stringify(ls.adj));
         l.touch();
@@ -1168,6 +1253,7 @@ export class Doc {
   structural(label: string, fn: () => void, icon?: string, bytes?: number) {
     const before = this.captureState();
     fn();
+    this.pruneLinks();
     const after = this.captureState();
     if (after.width !== before.width || after.height !== before.height) this.events.emit('resize', undefined);
     this.stampAll++;

@@ -160,6 +160,11 @@ export interface Cel {
   text: TextStyle | null;
   /** The cel's own opacity (0–1), on top of the layer's, as in Aseprite's Cel Properties. Missing: 1. */
   opacity?: number;
+  /**
+   * Cels of one layer with the same link are linked, as in Aseprite: they are one cel shown on several frames, sharing
+   * its pixels, place, mask, type and opacity, so painting on one paints them all. Missing: the cel is its own.
+   */
+  link?: string;
 }
 
 export class RasterLayer extends LayerBase {
@@ -179,6 +184,10 @@ export class RasterLayer extends LayerBase {
   cels = new Map<string, Cel>();
   /** The current cel's opacity (0–1), multiplied with the layer's. A shared layer has one cel, so one value. */
   celOpacity = 1;
+  /** The current cel's link (see Cel.link), or null when it is its own: the cels with this link are the same cel. */
+  celLink: string | null = null;
+  /** New Frame links this layer's new cel to the one it copies instead of copying it (Aseprite's Continuous layers). */
+  continuous = false;
   /** A tilemap layer's tileset and tile numbers, kept in step with the pixels (see tilesync.ts). */
   tilemap: Tilemap | null = null;
 
@@ -257,11 +266,14 @@ export interface LayerProps {
   blend: BlendMode;
   alphaLocked?: boolean;
   reference?: boolean;
+  /** New frames link this layer's cel (see RasterLayer.continuous). */
+  continuous?: boolean;
 }
 
 export function getProps(l: Layer): LayerProps {
   const p: LayerProps = { name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend, reference: l.reference };
   if (isRaster(l)) p.alphaLocked = l.alphaLocked;
+  if (isRaster(l)) p.continuous = l.continuous;
   return p;
 }
 
@@ -273,6 +285,7 @@ export function setProps(l: Layer, p: Partial<LayerProps>) {
   if (p.blend !== undefined) l.blend = p.blend;
   if (p.alphaLocked !== undefined && isRaster(l)) l.alphaLocked = p.alphaLocked;
   if (p.reference !== undefined) l.reference = p.reference;
+  if (p.continuous !== undefined && isRaster(l)) l.continuous = p.continuous;
 }
 
 export function duplicateLayer(l: Layer): Layer {
@@ -292,7 +305,18 @@ export function duplicateLayer(l: Layer): Layer {
   // are the truth for it), so the copy just made stands in for it
   d.celOpacity = l.celOpacity;
   d.animated = l.animated;
-  for (const [id, c] of l.cels) d.cels.set(id, c.canvas === l.canvas ? celOf(d) : cloneCel(c));
+  // linked cels stay linked in the copy, under links of its own, each link sharing one copy of its pixels (the
+  // current cel's partners may be stale too, so they take the copy of the current cel)
+  const links = new Map<string, Cel>();
+  if (l.celLink) {
+    d.celLink = uid('K');
+    links.set(l.celLink, celOf(d));
+  }
+  for (const [id, c] of l.cels) {
+    let k = c.link ? links.get(c.link) : undefined;
+    if (!k && c.link) links.set(c.link, (k = { ...cloneCel(c), link: uid('K') }));
+    d.cels.set(id, k ?? (c.canvas === l.canvas ? celOf(d) : cloneCel(c)));
+  }
   // tilemaps never change in place, so the copy can share its tiles
   d.tilemap = l.tilemap;
   return d;
@@ -300,7 +324,9 @@ export function duplicateLayer(l: Layer): Layer {
 
 /** The layer's current pixels as a cel. */
 export function celOf(l: RasterLayer): Cel {
-  return { canvas: l.canvas, x: l.x, y: l.y, mask: l.mask, kind: l.kind, text: l.text, opacity: l.celOpacity };
+  const c: Cel = { canvas: l.canvas, x: l.x, y: l.y, mask: l.mask, kind: l.kind, text: l.text, opacity: l.celOpacity };
+  if (l.celLink) c.link = l.celLink;
+  return c;
 }
 
 /** Loads a cel into the layer's own fields. `touch` bumps the version (thumbnails refresh). */
@@ -313,6 +339,7 @@ export function applyCel(l: RasterLayer, c: Cel, touch = true) {
   l.kind = c.kind;
   l.text = c.text;
   l.celOpacity = c.opacity ?? 1;
+  l.celLink = c.link ?? null;
   if (touch) l.touch();
 }
 
@@ -328,7 +355,7 @@ export function emptyCel(): Cel {
   return { canvas: createCanvas(1, 1).canvas, x: 0, y: 0, mask: null, kind: 'raster', text: null };
 }
 
-/** A deep copy of a cel: new canvases, so painting one frame leaves the other alone. */
+/** A deep copy of a cel: new canvases, so painting one frame leaves the other alone. The copy is linked to nothing. */
 export function cloneCel(c: Cel): Cel {
   const k = createCanvas(c.canvas.width, c.canvas.height);
   k.ctx.drawImage(c.canvas, 0, 0);
