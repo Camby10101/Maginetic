@@ -983,7 +983,8 @@ export const FILTERS: FilterDef[] = [
         y: env.y,
       });
       if (!p.allowNew && !env.ramps.length) env.report?.('The palette has no ramps (rows of the Swatches panel) to shade along. Tick Allow new colors to shade anyway.');
-      else if (!p.allowNew && res.unramped) env.report?.(`${res.unramped} ${res.unramped === 1 ? 'color is' : 'colors are'} in no ramp and stay as they are.`);
+      else if (!p.allowNew && res.unramped)
+        env.report?.(res.unramped === 1 ? '1 color is in no ramp and stays as it is.' : `${res.unramped} colors are in no ramp and stay as they are.`);
       img.data.set(res.img.data);
       return fromData(img);
     },

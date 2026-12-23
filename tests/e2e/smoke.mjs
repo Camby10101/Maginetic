@@ -24,9 +24,12 @@
 //      the clipboard, Solo, New Document from Selection and a sprite sheet without empty frames.
 //   10. Tilemaps: a new tilemap layer, tiles made and shared (mirrored too) as you draw, Manual mode, the Tile
 //      Stamp tool and the Tileset panel, frames, .mgn and Aseprite round trips, the Tiled export and conversions.
+//   11. Shading: Shade from Light on a ball in Resurrect 64 (ramp colors only, outline kept, one undo step), on a
+//      selection, onto a new layer, refused on a mask, on all frames and on a tilemap layer; Smooth Jaggies on the
+//      anti-aliasing lesson's moon.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing`, `... cels`, `... files` or `... tilemaps` runs one scenario.
+// `... drawing`, `... cels`, `... files`, `... tilemaps` or `... shading` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -3123,6 +3126,306 @@ async function tilemaps() {
   }
 }
 
+// ---------- 11. shading ----------
+async function shading() {
+  console.log('\nshading');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  /** Picks a choice from the dialog's dropdown that shows `current`. */
+  const choose = async (current, name) => {
+    await page.locator('.dialog .dropdown', { hasText: current }).click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  /** Test paint: rows of characters (each a color of `key`, others left alone) put on the active layer at (ox, oy). */
+  const paint = (rows, key, ox, oy) =>
+    page.evaluate(([rows, key, ox, oy]) => {
+      const d = window.__maginetic.doc;
+      const l = d.activeRaster;
+      const tx = d.beginPixels(l, 'layer', { x: 0, y: 0, w: d.width, h: d.height }, 'Test paint');
+      rows.forEach((row, y) =>
+        [...row].forEach((ch, x) => {
+          if (!key[ch]) return;
+          l.ctx.fillStyle = key[ch];
+          l.ctx.fillRect(ox + x - l.x, oy + y - l.y, 1, 1);
+        }),
+      );
+      tx.commit();
+    }, [rows, key, ox, oy]);
+  /** A layer's opaque pixels (the active one's by default) as "x,y" → hex color. */
+  const colorsOf = (name) =>
+    page.evaluate((name) => {
+      const d = window.__maginetic.doc;
+      const l = name ? d.layers.find((x) => x.name === name) : d.activeRaster;
+      const { width: w, height: h } = l.canvas;
+      const px = l.ctx.getImageData(0, 0, w, h).data;
+      const out = {};
+      for (let i = 0; i < w * h; i++) if (px[i * 4 + 3]) out[`${l.x + (i % w)},${l.y + Math.floor(i / w)}`] = '#' + [0, 1, 2].map((k) => px[i * 4 + k].toString(16).padStart(2, '0')).join('');
+      return out;
+    }, name);
+  /** The pixels that differ between two maps from colorsOf. */
+  const diff = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => a[k] !== b[k]);
+  const opened = () => until(page, async () => (await page.locator('.dialog').count()) === 1);
+  const closed = () => page.waitForSelector('.dialog', { state: 'detached' });
+  /** Runs Pixel › Shade from Light… with its settings put back to the defaults, `set` changing some, then OK. */
+  const shadeOk = async (set = async () => {}) => {
+    const before = await steps();
+    await menu('Pixel', 'Shade from Light…');
+    await opened();
+    await dialogButton('Reset').click();
+    await set();
+    await dialogButton('OK').click();
+    await closed();
+    return until(page, async () => (await steps()) === before + 1, 10000);
+  };
+
+  // a red ball (Resurrect 64's #e83b3b, one step from the dark end of its ramp) with a dark outline, centered at (20, 20)
+  const R = 10;
+  const ball = [];
+  for (let y = -R - 2; y <= R + 2; y++) {
+    let row = '';
+    for (let x = -R - 2; x <= R + 2; x++) {
+      const inside = (a, b) => a * a + b * b <= R * R;
+      row += inside(x, y) ? 'r' : inside(x - 1, y) || inside(x + 1, y) || inside(x, y - 1) || inside(x, y + 1) ? 'o' : '.';
+    }
+    ball.push(row);
+  }
+  const KEY = { r: '#e83b3b', o: '#2e222f' };
+  const REDS = ['#ae2334', '#e83b3b', '#fb6b1d', '#f79617', '#f9c22b'];
+  const C = 20;
+  const ballAt = (x, y) => ball[y - C + R + 2]?.[x - C + R + 2];
+  let flat = {};
+  let shaded = {};
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset', { hasText: 'Sprite' }).nth(1).click();
+    await until(page, () => docInfo(page));
+
+    await part('Resurrect 64 in the Swatches panel', async () => {
+      await page.locator('.panel-tab', { hasText: 'Swatches' }).click();
+      await page.locator('.swatches-panel .sw-head .dropdown').click();
+      await page.getByRole('menuitem', { name: 'Resurrect 64', exact: true }).click();
+      const rows = await until(page, async () => (await page.locator('.swatches-panel .sw-ramp').count()) >= 10 && page.locator('.swatches-panel .sw-ramp').count());
+      check(rows >= 10, `the Swatches panel shows Resurrect 64 in ramps (${rows} rows)`);
+    });
+
+    await part('Shade from Light on a ball', async () => {
+      await paint(ball, KEY, C - R - 2, C - R - 2);
+      flat = await colorsOf();
+      const before = await steps();
+      await menu('Pixel', 'Shade from Light…');
+      await opened();
+      const hint = await page.locator('.dialog .form-hint').first().textContent();
+      check(/first pass/.test(hint ?? '') && /ramp/.test(hint ?? ''), `Pixel › Shade from Light… opens its dialog, saying it is a first pass to refine by hand (${hint})`);
+      const light = page.locator('.dialog .form-row', { hasText: 'Light from' });
+      check((await light.locator('input').first().inputValue()) === '135' && /0° from the right/.test((await light.getAttribute('data-tip')) ?? ''), 'its light comes from 135°, with the Outline filter\'s tooltip');
+      const live = await until(page, () => page.evaluate(() => window.__maginetic.doc.live?.kind === 'replace'));
+      check(live && !diff(flat, await colorsOf()).length, 'it previews on the canvas without changing the layer');
+      await dialogButton('OK').click();
+      await closed();
+      await until(page, async () => (await steps()) === before + 1, 10000);
+      shaded = await colorsOf();
+      const changed = diff(flat, shaded);
+      const keys = Object.keys(flat);
+      const fill = keys.filter((k) => flat[k] === KEY.r);
+      const outline = keys.filter((k) => flat[k] === KEY.o);
+      check(changed.length > 60 && same(Object.keys(shaded).sort(), keys.sort()), `OK shades the ball in one undo step, adding and removing no pixels (${changed.length} of ${fill.length} changed, ${(await steps()) - before} step)`);
+      check(fill.every((k) => REDS.includes(shaded[k])) && outline.every((k) => shaded[k] === KEY.o), 'the ball takes only colors of its ramp, and its outline stays as it is');
+      const lit = shaded[`${C - 6},${C - 6}`];
+      const dark = shaded[`${C + 6},${C + 6}`];
+      check(REDS.indexOf(lit) > 1 && dark === REDS[0] && shaded[`${C},${C}`] === KEY.r, `lit at the top left (${lit}), shaded at the bottom right (${dark}), the base color in the middle`);
+      await page.keyboard.press('Control+z');
+      check(!diff(flat, await colorsOf()).length, 'Ctrl+Z takes it all back');
+      await page.keyboard.press('Control+Shift+z');
+      check(!diff(shaded, await colorsOf()).length, 'Ctrl+Shift+Z puts it back');
+      await page.keyboard.press('Control+z');
+    });
+
+    await part('a selection', async () => {
+      // the right half of the ball
+      await page.keyboard.press('m');
+      await strokeDoc(page, C + 0.2, 2.2, 40.8, 40.8);
+      const b = await page.evaluate(() => window.__maginetic.doc.selection.bounds);
+      const ok = await shadeOk();
+      const now = await colorsOf();
+      const changed = diff(flat, now);
+      const outside = changed.filter((k) => {
+        const [x, y] = k.split(',').map(Number);
+        return x < b.x || y < b.y || x >= b.x + b.w || y >= b.y + b.h;
+      });
+      // the shading inside matches the whole ball's: the selection's surroundings shape it
+      const same2 = changed.filter((k) => now[k] === shaded[k]);
+      check(ok && changed.length > 20 && !outside.length && same2.length === changed.length, `with a selection only the selected half changes, shaded as in the whole ball (${changed.length} px, ${outside.length} outside, selection x ${b.x}–${b.x + b.w})`);
+      await page.keyboard.press('Control+z');
+      await page.keyboard.press('Control+d');
+    });
+
+    await part('onto a new layer above', async () => {
+      const layers0 = (await docInfo(page)).layers;
+      const ok = await shadeOk(async () => {
+        await choose('Round', 'Flat (lit edges)');
+        await choose('In place', 'New layer above');
+        await page.waitForTimeout(300);
+      });
+      const info = await docInfo(page);
+      const active = await page.evaluate(() => window.__maginetic.doc.active.name);
+      const mine = await colorsOf(layers0[layers0.length - 1]);
+      const added = await colorsOf();
+      const keys = Object.keys(added);
+      check(ok && info.layers.length === layers0.length + 1 && /^Shading/.test(active) && !diff(flat, mine).length, `Output: New layer above adds "${active}" above, active, and leaves the ball's layer as it was (${info.layers.join(', ')})`);
+      check(keys.length > 10 && keys.every((k) => flat[k] === KEY.r && REDS.includes(added[k]) && added[k] !== KEY.r), `the new layer holds only the pixels that change, in ramp colors (${keys.length} px, Flat lighting the edges)`);
+      await page.keyboard.press('Control+z');
+      check((await docInfo(page)).layers.length === layers0.length, 'one undo takes the new layer away');
+    });
+
+    await part('colors in no ramp', async () => {
+      await paint(['ggg', 'ggg', 'ggg'], { g: '#33aa33' }, 44, 44);
+      await menu('Pixel', 'Shade from Light…');
+      await opened();
+      const note = await until(page, async () => {
+        const t = await page.locator('.dialog .form-hint', { hasText: 'no ramp' }).count();
+        return t ? page.locator('.dialog .form-hint', { hasText: 'no ramp' }).textContent() : null;
+      });
+      check(/1 color is in no ramp/.test(note ?? ''), `the dialog counts colors it leaves alone because they are in no ramp (${note})`);
+      await dialogButton('Cancel').click();
+      await closed();
+      check(!diff({ ...flat, '44,44': '#33aa33' }, await colorsOf()).filter((k) => !k.startsWith('4')).length, 'Cancel leaves the layer as it was');
+      await page.keyboard.press('Control+z');
+    });
+
+    await part('a mask is refused', async () => {
+      await menu('Layer', 'Layer Mask', 'Reveal All');
+      await until(page, () => page.evaluate(() => !!window.__maginetic.doc.editMask));
+      await menu('Pixel', 'Shade from Light…');
+      const toast = await until(page, async () => (await page.locator('.toast', { hasText: 'not its mask' }).count()) > 0);
+      check(toast && !(await page.locator('.dialog').count()), 'on a layer mask Shade from Light says it works on colors and opens no dialog');
+      await menu('Pixel', 'Smooth Jaggies…');
+      const toast2 = await until(page, async () => (await page.locator('.toast', { hasText: 'Smooth Jaggies works on the colors' }).count()) > 0);
+      check(toast2 && !(await page.locator('.dialog').count()), 'and so does Smooth Jaggies');
+      await page.keyboard.press('Control+z');
+      check(!(await page.evaluate(() => window.__maginetic.doc.active.mask)), 'undo takes the mask away');
+    });
+
+    await part('all frames', async () => {
+      await page.keyboard.press('Alt+n');
+      await until(page, async () => (await docInfo(page)).frames === 2);
+      const before = await steps();
+      await menu('Pixel', 'Shade from Light…');
+      await opened();
+      await dialogButton('Reset').click();
+      await page.locator('.dialog label.check', { hasText: 'All 2 frames' }).click();
+      await dialogButton('OK').click();
+      await closed();
+      await until(page, async () => (await steps()) === before + 1, 10000);
+      const read = (i) =>
+        page.evaluate((i) => {
+          const d = window.__maginetic.doc;
+          const at = d.frameIndex;
+          d.gotoFrame(i);
+          const l = d.activeRaster;
+          const px = l.ctx.getImageData(26 - l.x, 26 - l.y, 1, 1).data;
+          d.gotoFrame(at);
+          return '#' + [0, 1, 2].map((k) => px[k].toString(16).padStart(2, '0')).join('');
+        }, i);
+      const f = [await read(0), await read(1)];
+      check(f.every((c) => c === REDS[0]) && (await steps()) === before + 1, `ticking "All 2 frames" shades the ball on both frames in one step (${f.join(', ')})`);
+      await page.keyboard.press('Control+z');
+      const g = [await read(0), await read(1)];
+      check(g.every((c) => c === KEY.r), `one undo takes both back (${g.join(', ')})`);
+      // the box is remembered for the session: untick it again
+      await menu('Pixel', 'Shade from Light…');
+      await opened();
+      await page.locator('.dialog label.check', { hasText: 'All 2 frames' }).click();
+      await dialogButton('Cancel').click();
+      await closed();
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await docInfo(page)).frames === 1);
+    });
+
+    await part('a tilemap layer', async () => {
+      await page.keyboard.press('Control+Shift+p');
+      await page.locator('.cmdp-input').fill('Convert to Tilemap');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.cmdp-layer', { state: 'detached' });
+      /** The tilemap's mode, tile count and a sum over its tiles' pixels (which changes when they do). */
+      const tiles = () =>
+        page.evaluate(() => {
+          const l = window.__maginetic.doc.activeRaster;
+          if (!l.tilemap) return null;
+          let sum = 0;
+          for (const t of l.tilemap.tiles) for (let i = 0; i < t.length; i++) sum = (sum * 31 + t[i] * (i + 1)) % 1000000007;
+          return { mode: l.tilemap.mode, count: l.tilemap.tiles.length, sum };
+        });
+      const t0 = await until(page, tiles);
+      const ok = await shadeOk();
+      const t1 = await tiles();
+      const now = await colorsOf();
+      check(ok && t0 && t1 && !diff(shaded, now).length && t1.sum !== t0.sum, `on a tilemap layer it shades the ball as on any layer, its tiles changing with it (${t0?.count} → ${t1?.count} tiles)`);
+      await page.keyboard.press('Control+z');
+      const t2 = await tiles();
+      check(!diff(flat, await colorsOf()).length && t2?.count === t0.count && t2?.sum === t0.sum, 'one undo takes the pixels and tiles back');
+      await menu('Layer', 'Tile Mode', 'Manual');
+      await menu('Pixel', 'Shade from Light…');
+      await opened();
+      const warn = await page.locator('.dialog .form-hint.caution').textContent().catch(() => '');
+      check(/Manual mode/.test(warn ?? '') && /every use of a tile/.test(warn ?? ''), `in Manual mode the dialog warns that changes reach every use of a tile (${warn})`);
+      await dialogButton('Cancel').click();
+      await closed();
+      await page.keyboard.press('Control+z');
+      await page.keyboard.press('Control+z');
+      check(!(await tiles()), 'undo makes it an ordinary layer again');
+    });
+
+    await part('Smooth Jaggies', async () => {
+      // the anti-aliasing lesson's moon, before anti-aliasing, on a new layer
+      const moon = [
+        '..........oo', '........ooyo', '.......oyyo.', '......oyyyo.', '.....oyyyo..', '.....oyyyo..', '....oyyyyo..',
+        '....oyyyyo..', '....oyyyyo..', '...oyyyyyo..', '...oyyyyyyo.', '...oyyyyyyo.', '...oyyyyyyyo', '...oyyyyyyyo',
+        '...oyyyyyyyyo', '....oyyyyyyyyo', '....oyyyyyyyyyoo..........oo', '....oyyyyyyyyyyyoo......ooyo',
+        '.....oyyyyyyyyyyyyooooooyyo', '.....oyyyyyyyyyyyyyyyyyyyyo', '......oyyyyyyyyyyyyyyyyyyo', '.......oyyyyyyyyyyyyyyyyo',
+        '........ooyyyyyyyyyyyyoo', '..........oooyyyyyyooo', '.............oooooo',
+      ];
+      await page.keyboard.press('Control+Shift+n');
+      await until(page, async () => (await docInfo(page)).layers.length === 2);
+      await paint(moon, { o: '#45293f', y: '#f9c22b' }, 30, 30);
+      const before = await colorsOf();
+      const n = await steps();
+      await menu('Pixel', 'Smooth Jaggies…');
+      await opened();
+      const hint = await page.locator('.dialog .form-hint').first().textContent();
+      await dialogButton('OK').click();
+      await closed();
+      await until(page, async () => (await steps()) === n + 1, 10000);
+      const now = await colorsOf();
+      const changed = diff(before, now);
+      // as in the lesson by hand: the elbow of a long step halfway (#cd683d), the pixel along it lighter (#f79617)
+      const at = (x, y) => now[`${30 + x},${30 + y - 4}`];
+      check(/elbow/.test(hint ?? '') && changed.length === 34 && at(5, 10) === '#cd683d' && at(5, 11) === '#f79617' && at(6, 8) === '#f79617', `Pixel › Smooth Jaggies… anti-aliases the moon as by hand (${changed.length} px; ${at(5, 10)}, ${at(5, 11)}, ${at(6, 8)})`);
+      check(changed.every((k) => before[k] === '#f9c22b'), 'only the moon\'s fill changes: its outline and the see-through pixels stay');
+      await page.keyboard.press('Control+z');
+      check(!diff(before, await colorsOf()).length, 'one undo takes it back');
+    });
+  } catch (err) {
+    check(false, `shading stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -3133,6 +3436,7 @@ if (!only || only === 'drawing') await drawing();
 if (!only || only === 'cels') await celsText();
 if (!only || only === 'files') await filesWorkflow();
 if (!only || only === 'tilemaps') await tilemaps();
+if (!only || only === 'shading') await shading();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');
