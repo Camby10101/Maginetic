@@ -22,6 +22,8 @@ import {
   type TextStyle,
 } from '../core/layer';
 import { countColors, medianCut, quantize, type Dither } from '../core/palette';
+import { indexPixels, planIndexed, type IndexedPlan, type Pixels } from '../core/indexed';
+import { indexedExport } from '../core/indexsync';
 import { validSlices, type Slice } from '../core/slices';
 import { isAseprite } from './aseprite';
 import { decodeQOI, encodeQOI, isQOI } from './qoi';
@@ -147,6 +149,10 @@ interface MgnDoc {
   palette?: string[];
   /** Hitboxes, pivots and other named boxes, with their keys by frame. */
   slices?: Omit<Slice, 'id'>[];
+  /** 'indexed' for Indexed Color (every pixel one of `palette`'s colours), 'grayscale' for Grayscale; left out for RGB Color. */
+  colorMode?: 'indexed' | 'grayscale';
+  /** The transparent index of the indexed file the document came from, kept for saving it back. */
+  transparentIndex?: number;
 }
 
 /** FNV-1a, to spot frames whose pixels are identical. */
@@ -235,6 +241,9 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
     tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, color: t.color, dir: t.dir, ...(t.repeat ? { repeat: t.repeat } : {}) })),
   };
   if (doc.palette?.length) meta.palette = doc.palette;
+  if (doc.colorMode === 'grayscale') meta.colorMode = 'grayscale';
+  else if (doc.colorMode === 'indexed' && doc.palette?.length) meta.colorMode = 'indexed';
+  if (doc.transparentIndex !== null) meta.transparentIndex = doc.transparentIndex;
   if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
   files['document.json'] = strToU8(JSON.stringify(meta, null, 1));
   // small preview for file browsers and the recovery list
@@ -269,6 +278,11 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     const pal = meta.palette.filter((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)).slice(0, 256);
     doc.palette = pal.length ? pal : null;
   }
+  // Indexed Color needs its palette: a file without one opens in RGB Color
+  if (meta.colorMode === 'indexed' && doc.palette) doc.colorMode = 'indexed';
+  else if (meta.colorMode === 'grayscale') doc.colorMode = 'grayscale';
+  const ti = Number(meta.transparentIndex);
+  if (Number.isInteger(ti) && ti >= 0 && ti <= 256) doc.transparentIndex = ti;
   const frames: Frame[] = (Array.isArray(meta.frames) && meta.frames.length ? meta.frames : [{ duration: 100 }]).map((f) => ({
     id: uid('F'),
     duration: Math.max(10, Math.min(65_000, Math.round(Number(f?.duration) || 100))),
@@ -658,6 +672,62 @@ export function encodeIndexedPNG(img: ImageData): Uint8Array | null {
   return out;
 }
 
+/**
+ * Encodes an image as a palette PNG with a palette exactly (Indexed Color): every entry in its place, used or not,
+ * colours not in it mapped to the nearest, and clear pixels at the plan's transparent place (see planIndexed).
+ */
+export function encodePalettePNG(img: Pixels, plan: IndexedPlan): Uint8Array {
+  const { width: w, height: h } = img;
+  const idx = indexPixels(img, plan);
+  const n = Math.max(1, plan.colors.length);
+  const depth = n <= 2 ? 1 : n <= 4 ? 2 : n <= 16 ? 4 : 8;
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, w);
+  dv.setUint32(4, h);
+  ihdr[8] = depth;
+  ihdr[9] = 3; // palette
+  const plte = new Uint8Array(n * 3);
+  plan.colors.forEach((c, i) => plte.set([c.r, c.g, c.b], i * 3));
+  // alpha for the entries up to the transparent one; the rest are solid
+  const t = plan.transparent;
+  const trns = t >= 0 ? new Uint8Array(t + 1).fill(255) : null;
+  if (trns) trns[t] = 0;
+  const stride = Math.ceil((w * depth) / 8);
+  const raw = new Uint8Array((stride + 1) * h);
+  for (let y = 0; y < h; y++) {
+    const row = y * (stride + 1);
+    for (let x = 0; x < w; x++) {
+      const bit = x * depth;
+      raw[row + 1 + (bit >> 3)] |= idx[y * w + x] << (8 - depth - (bit & 7));
+    }
+  }
+  const parts = [
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('PLTE', plte),
+    ...(trns ? [pngChunk('tRNS', trns)] : []),
+    pngChunk('IDAT', zlibSync(raw, { level: 9 })),
+    pngChunk('IEND', new Uint8Array(0)),
+  ];
+  const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+/** A picture as a palette PNG with an Indexed Color document's palette (see encodePalettePNG); null for RGB documents, or when the palette has no room for transparency. */
+export function encodeDocPalettePNG(doc: Doc, c: HTMLCanvasElement): Uint8Array | null {
+  const ex = indexedExport(doc);
+  if (!ex) return null;
+  const img = c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height);
+  const plan = planIndexed(ex.colors, [img], { hint: ex.hint });
+  return plan ? encodePalettePNG(img, plan) : null;
+}
+
 export interface ExportOptions {
   format: 'png' | 'png8' | 'jpeg' | 'webp' | 'qoi';
   quality: number;
@@ -688,6 +758,9 @@ export async function encodeExport(doc: Doc, o: ExportOptions): Promise<{ bytes:
   const c = exportCanvas(doc, o);
   if (o.format === 'png') return { bytes: await encodePNG(c) };
   if (o.format === 'png8') {
+    // Indexed Color writes its own palette exactly, every color in its place
+    const exact = encodeDocPalettePNG(doc, c);
+    if (exact) return { bytes: exact };
     const img = c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height);
     const max = Math.min(256, Math.max(2, Math.round(o.colors)));
     let out = countColors(img, max + 1) <= max ? encodeIndexedPNG(img) : null;

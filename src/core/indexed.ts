@@ -1,12 +1,13 @@
-// Indexed Color, as in Aseprite's Indexed mode: every pixel of a document is one of its palette's colours, solid or
-// clear. Pixels stay RGBA, so tools and filters work as they always have; what they make is put back on the palette
-// as it lands (indexsync.ts), and exports write the palette's places. These are the parts that need no canvas:
-// mapping pixels to a palette, recolouring them, the palette edits that keep a picture as it was, and the plan for
-// writing pixels as palette places (PNG-8, GIF and Aseprite files).
+// The colour modes, as in Aseprite's Sprite › Color Mode. Indexed Color: every pixel of a document is one of its
+// palette's colours, solid or clear. Grayscale: every pixel is grey (its luma), with any alpha. Pixels stay RGBA, so
+// tools and filters work as they always have; what they make is put back in the mode's colours as it lands
+// (indexsync.ts), and exports write the palette's places. These are the parts that need no canvas: mapping pixels to
+// a palette (dithered or not) or to grey, recolouring them, the palette edits that keep a picture as it was, and the
+// plan for writing pixels as palette places (PNG-8, GIF and Aseprite files).
 import { packRGB, parseHex, toHex, type RGB } from './color';
-import { Matcher } from './palette';
+import { BAYER8, Matcher, quantize, type Dither } from './palette';
 
-export type ColorMode = 'rgb' | 'indexed';
+export type ColorMode = 'rgb' | 'grayscale' | 'indexed';
 
 /** The most colours Indexed Color allows, transparency aside: what GIF, PNG-8 and Aseprite files can index. */
 export const MAX_INDEXED = 256;
@@ -124,6 +125,142 @@ export function snapToPalette(img: Pixels, pal: PaletteIndex): boolean {
   return changed;
 }
 
+/**
+ * Maps pixels to a palette, in place, as converting to Indexed Color does: like snapToPalette, but with `dither`
+ * ('ordered' or 'floyd') colours the palette lacks are made of a pattern of palette colours. Pixels already in the
+ * palette keep their colour. (ox, oy): where the pixels lie in the document, so ordered patterns line up across
+ * layers and frames. True when anything changed.
+ */
+export function mapToPalette(img: Pixels, pal: PaletteIndex, o: { dither?: Dither; ox?: number; oy?: number } = {}): boolean {
+  if (!o.dither || o.dither === 'none' || !pal.size) return snapToPalette(img, pal);
+  if (o.dither === 'ordered') return orderedToPalette(img, pal, o.ox ?? 0, o.oy ?? 0);
+  const d = img.data;
+  const before = new Uint8ClampedArray(d);
+  // error diffusion (Floyd–Steinberg), as palette.ts does it for exports
+  quantize(img as unknown as ImageData, pal.colors, { dither: 'floyd', alphaThreshold: ALPHA_CUT });
+  let changed = false;
+  for (let i = 0; i < d.length; i += 4) {
+    // (dithering only blends what the palette lacks)
+    if (before[i + 3] >= ALPHA_CUT && pal.has((before[i] << 16) | (before[i + 1] << 8) | before[i + 2])) {
+      d[i] = before[i];
+      d[i + 1] = before[i + 1];
+      d[i + 2] = before[i + 2];
+    }
+    if (d[i + 3] === 0) {
+      d[i] = d[i + 1] = d[i + 2] = 0;
+      if (before[i + 3] !== 0) changed = true;
+    } else if (d[i] !== before[i] || d[i + 1] !== before[i + 1] || d[i + 2] !== before[i + 2] || d[i + 3] !== before[i + 3]) {
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** How ordered dithering makes a colour: its nearest palette colour, and another taking `share` of the pixels. */
+interface Mix {
+  near: number;
+  other: number;
+  share: number;
+}
+
+/**
+ * The two palette colours whose blend comes closest to c, and the second one's share of the pixels (0 to 1): the
+ * nearest colour, and the one on the far side of c from it that leaves the least difference. Just the nearest colour
+ * when no blend comes closer than it alone.
+ */
+function mixFor(c: number, pal: PaletteIndex): Mix {
+  const near = pal.nearest(c);
+  const mix = { near, other: near, share: 0 };
+  if (near === c) return mix;
+  const r = (c >> 16) - (near >> 16);
+  const g = ((c >> 8) & 255) - ((near >> 8) & 255);
+  const b = (c & 255) - (near & 255);
+  let best = r * r + g * g + b * b;
+  for (const p of pal.colors) {
+    const vr = p.r - (near >> 16);
+    const vg = p.g - ((near >> 8) & 255);
+    const vb = p.b - (near & 255);
+    const len = vr * vr + vg * vg + vb * vb;
+    if (!len) continue;
+    const t = Math.min(1, (r * vr + g * vg + b * vb) / len);
+    if (t <= 0) continue;
+    const er = r - t * vr;
+    const eg = g - t * vg;
+    const eb = b - t * vb;
+    const left = er * er + eg * eg + eb * eb;
+    if (left < best) {
+      best = left;
+      mix.other = (p.r << 16) | (p.g << 8) | p.b;
+      mix.share = t;
+    }
+  }
+  return mix;
+}
+
+/**
+ * Ordered (Bayer 8 × 8) dithering onto a palette, as in Aseprite: each colour the palette lacks becomes a fixed pattern
+ * of two palette colours, the second taking the share of pixels that matches how far the colour lies towards it. This
+ * blends even colours far apart, as small pixel-art palettes have them.
+ */
+function orderedToPalette(img: Pixels, pal: PaletteIndex, ox: number, oy: number): boolean {
+  const { width: w, height: h, data: d } = img;
+  const mixes = new Map<number, Mix>();
+  let changed = false;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const a = d[i + 3];
+      if (a === 0) continue;
+      if (a < ALPHA_CUT) {
+        d[i] = d[i + 1] = d[i + 2] = d[i + 3] = 0;
+        changed = true;
+        continue;
+      }
+      const c = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2];
+      let mix = mixes.get(c);
+      if (!mix) {
+        if (mixes.size > 65536) mixes.clear();
+        mixes.set(c, (mix = mixFor(c, pal)));
+      }
+      // the second colour where its share passes the matrix's threshold here
+      const out = mix.share > (BAYER8[(((y + oy) & 7) << 3) | ((x + ox) & 7)] + 0.5) / 64 ? mix.other : mix.near;
+      if (out !== c || a !== 255) {
+        d[i] = out >> 16;
+        d[i + 1] = (out >> 8) & 255;
+        d[i + 2] = out & 255;
+        d[i + 3] = 255;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/** A colour's grey in Grayscale mode: its luma (Rec. 709), as Aseprite works it out. */
+export const grayOf = (r: number, g: number, b: number) => ((r * 2126 + g * 7152 + b * 722) / 10000) | 0;
+
+/** A packed colour (0xRRGGBB) as its grey. */
+export function grayColor(c: number): number {
+  const v = grayOf((c >> 16) & 255, (c >> 8) & 255, c & 255);
+  return (v << 16) | (v << 8) | v;
+}
+
+/** Turns pixels into their greys, in place, keeping alpha (Grayscale). True when anything changed. */
+export function toGrayscale(img: Pixels): boolean {
+  const d = img.data;
+  let changed = false;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue;
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    if (r === g && g === b) continue;
+    d[i] = d[i + 1] = d[i + 2] = grayOf(r, g, b);
+    changed = true;
+  }
+  return changed;
+}
+
 /** True when every pixel is clear, or solid in one of the colours (0xRRGGBB). */
 export function onPalette(img: Pixels, colors: ReadonlySet<number>): boolean {
   const d = img.data;
@@ -235,6 +372,44 @@ export function moveSwatch(palette: readonly string[], from: number, to: number)
   order.forEach((old, i) => (places[old] = i));
   return { palette: order.map((i) => palette[i]), places };
 }
+
+/**
+ * The places pixels use: for each colour present (0xRRGGBB, as documentColors counts them), its first place. A later
+ * place with the same colour counts as unused, as the pixels belong to the first.
+ */
+export function usedPlaces(palette: readonly string[], colors: Iterable<number>): Set<number> {
+  const first = new Map<number, number>();
+  paletteColors(palette).forEach((c, i) => {
+    const k = packRGB(c);
+    if (!first.has(k)) first.set(k, i);
+  });
+  const used = new Set<number>();
+  for (const c of colors) {
+    const i = first.get(c);
+    if (i !== undefined) used.add(i);
+  }
+  return used;
+}
+
+/** Keeps only the places in `keep`, in their order (Remove Unused Colors). Pixels of the places kept are unchanged. */
+export function keepPlaces(palette: readonly string[], keep: ReadonlySet<number>): PaletteEdit {
+  const out: string[] = [];
+  const places = palette.map((c, i) => {
+    if (!keep.has(i)) return -1;
+    out.push(c);
+    return out.length - 1;
+  });
+  return { palette: out, places };
+}
+
+/** Where a place went in a palette edit (null when it was taken out or there was none). */
+export const placeAfter = (place: number | null, edit: PaletteEdit): number | null => {
+  if (place === null || place < 0) return null;
+  // a place past the end (a clear entry added after the palette) follows the palette's end
+  if (place >= edit.places.length) return edit.palette.length;
+  const p = edit.places[place];
+  return p >= 0 ? p : null;
+};
 
 /** Takes the colour at place i out of the palette; the places after it move down one. */
 export function removeSwatch(palette: readonly string[], i: number): PaletteEdit {

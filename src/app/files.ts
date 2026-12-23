@@ -58,7 +58,8 @@ export async function openFile(f: OpenedFile): Promise<Doc | null> {
       const r = importAseprite(f.data, f.name);
       doc = r.doc;
       const notes = [...r.warnings];
-      if (doc.palette) notes.push(`To paint with its ${doc.palette.length}-color palette, choose Use This File's Palette in the Swatches menu.`);
+      if (doc.colorMode === 'indexed' && doc.palette) notes.push(`It is in Indexed Color, with its ${doc.palette.length}-color palette in the Swatches panel.`);
+      else if (doc.palette) notes.push(`To paint with its ${doc.palette.length}-color palette, choose Use This File's Palette in the Swatches menu.`);
       if (notes.length) toast(notes.join(' '), 'info', 7000);
     } else if (kind === 'qoi') {
       const q = decodeQOIToCanvas(f.data);

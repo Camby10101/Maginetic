@@ -4,19 +4,26 @@ import {
   colorsToAdd,
   duplicateGroups,
   editMap,
+  grayColor,
+  grayOf,
   indexPixels,
+  keepPlaces,
+  mapToPalette,
   mergeDuplicates,
   moveSwatch,
   onPalette,
   openedPalette,
   PaletteIndex,
   partlyClear,
+  placeAfter,
   planColors,
   planIndexed,
   recolor,
   removalMap,
   removeSwatch,
   snapToPalette,
+  toGrayscale,
+  usedPlaces,
   type Pixels,
 } from '../../src/core/indexed';
 import { image, pixel, setPixel } from './helpers';
@@ -208,5 +215,116 @@ describe('writing palette places', () => {
     expect(openedPalette(['#FF0000', '#0000ff', '#00000000'], 2)).toEqual(['#ff0000', '#0000ff']);
     expect(openedPalette(['#00000000', '#ff0000'], 0)).toEqual(['#000000', '#ff0000']);
     expect(openedPalette(['#ff0000', '#00ff00'], 1)).toEqual(['#ff0000', '#00ff00']);
+  });
+});
+
+describe('mapping to a palette with dithering', () => {
+  const BW = ['#000000', '#ffffff'];
+  const grey = (v: number, w = 8, h = 8) => image(w, h, [v, v, v, 255]);
+  const count = (img: ImageData) => {
+    const n = new Map<string, number>();
+    for (const c of colorsOf(img)) n.set(c, (n.get(c) ?? 0) + 1);
+    return n;
+  };
+
+  it('without dithering, snaps every pixel to the nearest colour', () => {
+    const img = grey(100);
+    expect(mapToPalette(px(img), PaletteIndex.of(BW))).toBe(true);
+    expect([...count(img)]).toEqual([['#000000', 64]]);
+  });
+
+  it('ordered dithering mixes the two colours around a colour in the share it lies between them', () => {
+    for (const v of [64, 128, 192]) {
+      const img = grey(v);
+      mapToPalette(px(img), PaletteIndex.of(BW), { dither: 'ordered' });
+      const n = count(img);
+      expect([...n.keys()].sort()).toEqual(['#000000', '#ffffff']);
+      // about v / 255 of the pixels are white
+      expect(Math.abs(n.get('#ffffff')! / 64 - v / 255)).toBeLessThan(0.05);
+    }
+  });
+
+  it('ordered patterns line up with where the pixels lie', () => {
+    const a = grey(128, 8, 1);
+    const b = grey(128, 8, 1);
+    mapToPalette(px(a), PaletteIndex.of(BW), { dither: 'ordered', ox: 0, oy: 1 });
+    mapToPalette(px(b), PaletteIndex.of(BW), { dither: 'ordered', ox: 8, oy: 9 });
+    expect(colorsOf(a)).toEqual(colorsOf(b));
+  });
+
+  it('error diffusion mixes the colours too', () => {
+    const img = grey(128);
+    mapToPalette(px(img), PaletteIndex.of(BW), { dither: 'floyd' });
+    const n = count(img);
+    expect([...n.keys()].sort()).toEqual(['#000000', '#ffffff']);
+    expect(Math.abs(n.get('#ffffff')! - 32)).toBeLessThan(6);
+  });
+
+  it('keeps palette colours, makes pixels solid or clear, and leaves only palette colours', () => {
+    for (const dither of ['ordered', 'floyd'] as const) {
+      const img = grey(128, 4, 2);
+      setPixel(img, 0, 0, [255, 0, 0, 255]);
+      setPixel(img, 1, 0, [0, 0, 0, 255]);
+      setPixel(img, 2, 0, [90, 90, 90, 60]);
+      setPixel(img, 3, 0, [90, 90, 90, 200]);
+      mapToPalette(px(img), PaletteIndex.of([...BW, '#ff0000']), { dither });
+      expect(pixel(img, 0, 0)).toEqual([255, 0, 0, 255]);
+      expect(pixel(img, 1, 0)).toEqual([0, 0, 0, 255]);
+      expect(pixel(img, 2, 0)).toEqual([0, 0, 0, 0]);
+      expect(pixel(img, 3, 0)[3]).toBe(255);
+      expect(onPalette(px(img), new Set([0, 0xffffff, 0xff0000]))).toBe(true);
+    }
+  });
+
+  it('changes nothing in a picture already on the palette', () => {
+    const img = image(3, 1, [255, 255, 255, 255]);
+    setPixel(img, 1, 0, [0, 0, 0, 0]);
+    for (const dither of ['none', 'ordered', 'floyd'] as const) expect(mapToPalette(px(img), PaletteIndex.of(BW), { dither })).toBe(false);
+  });
+});
+
+describe('Grayscale', () => {
+  it('turns colours into their luma, keeping alpha', () => {
+    expect(grayOf(255, 0, 0)).toBe(54);
+    expect(grayOf(0, 255, 0)).toBe(182);
+    expect(grayOf(255, 255, 255)).toBe(255);
+    expect(grayColor(0x0000ff)).toBe(0x121212);
+    const img = image(3, 1);
+    setPixel(img, 0, 0, [255, 0, 0, 255]);
+    setPixel(img, 1, 0, [0, 255, 0, 80]);
+    setPixel(img, 2, 0, [70, 70, 70, 255]);
+    expect(toGrayscale(px(img))).toBe(true);
+    expect(pixel(img, 0, 0)).toEqual([54, 54, 54, 255]);
+    expect(pixel(img, 1, 0)).toEqual([182, 182, 182, 80]);
+    expect(pixel(img, 2, 0)).toEqual([70, 70, 70, 255]);
+    expect(toGrayscale(px(img))).toBe(false);
+  });
+});
+
+describe('used and unused colours', () => {
+  it('counts a colour once, at its first place', () => {
+    const pal = ['#000000', '#ff0000', '#00ff00', '#ff0000', '#0000ff'];
+    expect([...usedPlaces(pal, [0xff0000, 0x0000ff, 0x123456])].sort()).toEqual([1, 4]);
+  });
+
+  it('removes the unused places, keeping the used ones and the picture', () => {
+    const pal = ['#000000', '#ff0000', '#00ff00', '#ff0000', '#0000ff'];
+    const img = image(2, 1);
+    setPixel(img, 0, 0, [255, 0, 0, 255]);
+    setPixel(img, 1, 0, [0, 0, 255, 255]);
+    const before = indexPixels(px(img), planIndexed(pal, [px(img)])!);
+    const edit = keepPlaces(pal, usedPlaces(pal, [0xff0000, 0x0000ff]));
+    expect(edit.palette).toEqual(['#ff0000', '#0000ff']);
+    expect(edit.places).toEqual([-1, 0, -1, -1, 1]);
+    const plan = planIndexed(edit.palette, [px(img)])!;
+    expect(shown(indexPixels(px(img), plan), planColors(plan), plan.transparent)).toEqual(shown(before, pal, -1));
+  });
+
+  it('follows a place through an edit', () => {
+    const edit = keepPlaces(['#000000', '#ff0000', '#00ff00'], new Set([0, 2]));
+    expect(placeAfter(2, edit)).toBe(1);
+    expect(placeAfter(1, edit)).toBeNull();
+    expect(placeAfter(3, edit)).toBe(2);
+    expect(placeAfter(null, edit)).toBeNull();
   });
 });

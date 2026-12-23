@@ -16,6 +16,8 @@ import {
   type AseWriteLayer,
 } from './aseprite';
 import { openAseTilemap, writeAseTilemap, type AseTilesets } from './tilemaps';
+import { openedPalette, planColors, planIndexed, type Pixels } from '../core/indexed';
+import { indexedExport } from '../core/indexsync';
 
 const BLENDS = new Set<string>([
   'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light',
@@ -164,6 +166,14 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
   if (!doc.layers.length) doc.layers.push(new RasterLayer('Layer 1', ase.width, ase.height));
   const palette = [...new Set(ase.palette.filter((c) => /^#[0-9a-f]{6}/i.test(c)).map((c) => c.slice(0, 7).toLowerCase()))];
   doc.palette = palette.length ? palette.slice(0, 256) : null;
+  // Grayscale and Indexed Color sprites keep their mode; an indexed one keeps its palette exactly, place for place
+  if (ase.depth === 16) doc.colorMode = 'grayscale';
+  const exact = ase.depth === 8 ? openedPalette(ase.palette, ase.transparentIndex) : [];
+  if (exact.length) {
+    doc.palette = exact;
+    doc.colorMode = 'indexed';
+    doc.transparentIndex = ase.transparentIndex;
+  }
   doc.layerCounter = doc.layers.length;
   doc.activeId = doc.layers[doc.layers.length - 1].id;
   doc.history.clear('Open');
@@ -256,6 +266,8 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
   if (!layers.length) layers.push({ name: 'Layer 1', visible: true, opacity: 255, blend: 0 });
   const palette = o.palette.filter((c) => HEX6.test(c));
   if (palette.length > 256) warnings.add('Only the first 256 colors were saved as the palette.');
+  // Grayscale and Indexed Color documents keep their mode in the file
+  const indexed = indexedAse(doc, cels, tilesets, warnings);
   const bytes = writeAseprite({
     width: doc.width,
     height: doc.height,
@@ -264,9 +276,31 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
     cels,
     tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color, repeat: t.repeat ?? 0 })),
     slices: doc.slices.map(({ name, color, keys }) => ({ name, color, keys })),
-    palette: palette.slice(0, 256),
+    palette: indexed?.palette ?? palette.slice(0, 256),
     grid: o.grid,
     tilesets,
+    indexed: indexed ? { transparent: indexed.transparent } : undefined,
+    grayscale: !indexed && doc.colorMode === 'grayscale',
   });
   return { bytes, warnings: [...warnings] };
+}
+
+/**
+ * How an Indexed Color document goes into an Aseprite file: indexed too, with its palette exactly and a transparent
+ * index (see planIndexed). null for other modes, or (with a warning) when all 256 colors are in use.
+ */
+function indexedAse(doc: Doc, cels: AseWriteCel[], tilesets: AseTilesets, warnings: Set<string>): { palette: string[]; transparent: number } | null {
+  const ex = indexedExport(doc);
+  if (!ex) return null;
+  const images: Pixels[] = [];
+  for (const c of cels) {
+    if (c.linkTo === undefined && !c.tiles && c.width && c.height) images.push({ width: c.width, height: c.height, data: new Uint8ClampedArray(c.rgba.buffer, c.rgba.byteOffset, c.width * c.height * 4) });
+  }
+  for (const t of tilesets) for (const x of t.tiles) images.push({ width: t.tileW, height: t.tileH, data: new Uint8ClampedArray(x.buffer, x.byteOffset, t.tileW * t.tileH * 4) });
+  const plan = planIndexed(ex.colors, images, { hint: ex.hint, clear: true });
+  if (!plan) {
+    warnings.add('All 256 colors of the palette are in use, leaving none for transparency, so the file was saved in RGB Color.');
+    return null;
+  }
+  return { palette: planColors(plan), transparent: plan.transparent };
 }

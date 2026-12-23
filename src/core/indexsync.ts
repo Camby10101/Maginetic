@@ -1,8 +1,8 @@
-// Keeps an Indexed Color document's pixels on its palette. After every history step, what the step painted in place
-// (strokes, fills, retouching) and the canvases it brought in (filters, transforms, merges, pasted layers, type) are
-// put on the palette: the nearest palette colour, solid or clear. The step keeps the settled pixels, so undo and redo
-// do too, and tools, filters and transforms need not know about palettes at all. While an edit is in progress, the
-// canvas shows it settled the same way (previewOnPalette, from the compositor).
+// Keeps a Grayscale or Indexed Color document's pixels in its colours. After every history step, what the step painted
+// in place (strokes, fills, retouching) and the canvases it brought in (filters, transforms, merges, pasted layers,
+// type) are put in the mode's colours: their greys, or the nearest palette colour, solid or clear. The step keeps the
+// settled pixels, so undo and redo do too, and tools, filters and transforms need not know about colour modes at all.
+// While an edit is in progress, the canvas shows it settled the same way (previewOnPalette, from the compositor).
 //
 // Masks are left alone (they hold grey levels, not colours), and so are reference layers (pictures to trace, left
 // out of exports).
@@ -10,49 +10,70 @@ import type { Ctx } from './canvas';
 import type { Doc } from './doc';
 import type { Rect } from './geom';
 import { CompoundEntry, PixelEntry, type HistoryEntry } from './history';
-import { PaletteIndex, paletteSet, snapToPalette } from './indexed';
+import { PaletteIndex, paletteSet, snapToPalette, toGrayscale, type Pixels } from './indexed';
 import { isRaster, type RasterLayer } from './layer';
 
-/** A palette as the settling sees it: its colours, and the nearest of them for any colour. */
-interface PaletteState {
+/** A colour mode as the settling sees it: how pixels are put in its colours, and Indexed Color's palette. */
+interface ModeState {
+  settle(img: Pixels): boolean;
+  /** The palette's colours (0xRRGGBB); null for Grayscale. */
+  colors: Set<number> | null;
+}
+
+/** An Indexed Color document's palette: its colours, and the nearest of them for any colour. */
+export interface PaletteState extends ModeState {
   colors: Set<number>;
   index: PaletteIndex;
 }
 
+const GRAY: ModeState = { settle: toGrayscale, colors: null };
+
 const states = new WeakMap<Doc, { palette: string[]; state: PaletteState }>();
 
-/** The palette an Indexed Color document keeps to, or null for an RGB one. (Palettes are replaced, never changed in place.) */
+/** The palette an Indexed Color document keeps to, or null for another mode. (Palettes are replaced, never changed in place.) */
 export function paletteState(doc: Doc): PaletteState | null {
   const palette = doc.palette;
   if (doc.colorMode !== 'indexed' || !palette?.length) return null;
   const had = states.get(doc);
   if (had?.palette === palette) return had.state;
-  const state = { colors: paletteSet(palette), index: PaletteIndex.of(palette) };
+  const index = PaletteIndex.of(palette);
+  const state: PaletteState = { colors: paletteSet(palette), index, settle: (img) => snapToPalette(img, index) };
   states.set(doc, { palette, state });
   return state;
 }
 
-/** The palette each canvas was last found (or made) to keep to. */
-const checked = new WeakMap<HTMLCanvasElement, PaletteState>();
-const covering = new WeakMap<PaletteState, WeakMap<PaletteState, boolean>>();
+/** How a document's pixels are kept: its palette (Indexed Color), grey (Grayscale), or not at all (RGB Color). */
+function modeState(doc: Doc): ModeState | null {
+  return doc.colorMode === 'grayscale' ? GRAY : paletteState(doc);
+}
 
-/** Whether pixels on palette `was` are on palette `now` too: all its colours are there. */
-function covers(was: PaletteState, now: PaletteState): boolean {
+/**
+ * What an export needs to write an Indexed Color document's palette exactly (see planIndexed): its colours place for
+ * place, and the transparent index of the file it came from. undefined for another mode.
+ */
+export function indexedExport(doc: Doc): { colors: string[]; hint: number | null } | undefined {
+  if (doc.colorMode !== 'indexed' || !doc.palette?.length) return undefined;
+  return { colors: doc.palette, hint: doc.transparentIndex };
+}
+
+/** The mode each canvas was last found (or made) to keep to. */
+const checked = new WeakMap<HTMLCanvasElement, ModeState>();
+const covering = new WeakMap<ModeState, WeakMap<ModeState, boolean>>();
+
+/** Whether pixels kept to mode `was` keep to mode `now` too: the same mode, or a palette with all of its colours. */
+function covers(was: ModeState, now: ModeState): boolean {
   if (was === now) return true;
+  const a = was.colors;
+  const b = now.colors;
+  if (!a || !b) return false;
   let m = covering.get(was);
   if (!m) covering.set(was, (m = new WeakMap()));
   let v = m.get(now);
   if (v === undefined) {
-    v = [...was.colors].every((c) => now.colors.has(c));
+    v = [...a].every((c) => b.has(c));
     m.set(now, v);
   }
   return v;
-}
-
-/** Notes that a canvas keeps to the document's palette (it was just made from palette colours). */
-export function markOnPalette(doc: Doc, canvas: HTMLCanvasElement) {
-  const pal = paletteState(doc);
-  if (pal) checked.set(canvas, pal);
 }
 
 /** The pixel edits a step made in place. */
@@ -62,20 +83,20 @@ function pixelEdits(e: HistoryEntry, out: PixelEntry[] = []): PixelEntry[] {
   return out;
 }
 
-/** Puts a canvas's pixels in rect (canvas coords) on the palette. True when anything changed. */
-function settleRect(canvas: HTMLCanvasElement, r: Rect, pal: PaletteState): boolean {
+/** Puts a canvas's pixels in rect (canvas coords) in the mode's colours. True when anything changed. */
+function settleRect(canvas: HTMLCanvasElement, r: Rect, mode: ModeState): boolean {
   if (r.w < 1 || r.h < 1) return false;
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   const img = ctx.getImageData(r.x, r.y, r.w, r.h);
-  if (!snapToPalette(img, pal.index)) return false;
+  if (!mode.settle(img)) return false;
   ctx.putImageData(img, r.x, r.y);
   return true;
 }
 
-/** History hook: puts what step e painted or brought in on the palette (see History.settle). */
+/** History hook: puts what step e painted or brought in in the document's colours (see History.settle). */
 export function settlePalette(doc: Doc, e: HistoryEntry) {
-  const pal = paletteState(doc);
-  if (!pal) return;
+  const mode = modeState(doc);
+  if (!mode) return;
   const layers = doc.layers.filter((l): l is RasterLayer => isRaster(l) && !l.reference);
   if (!layers.length) return;
   // strokes, fills and retouching: the area they painted (the step then keeps the settled pixels)
@@ -91,13 +112,13 @@ export function settlePalette(doc: Doc, e: HistoryEntry) {
     const o = p.target.origin();
     const r = { x: p.rect.x - o.x, y: p.rect.y - o.y, w: p.rect.w, h: p.rect.h };
     if (r.x < 0 || r.y < 0 || r.x + r.w > l.canvas.width || r.y + r.h > l.canvas.height) continue;
-    if (settleRect(l.canvas, r, pal)) {
+    if (settleRect(l.canvas, r, mode)) {
       p.retake();
       doc.markPixels(p.rect);
     }
-    // a canvas that kept to the palette still does
+    // a canvas that kept to the mode still does
     const was = checked.get(l.canvas);
-    if (was && was !== pal && covers(was, pal)) checked.set(l.canvas, pal);
+    if (was && was !== mode && covers(was, mode)) checked.set(l.canvas, mode);
   }
   // canvases the step brought in, on any frame
   for (const l of layers) {
@@ -106,13 +127,13 @@ export function settlePalette(doc: Doc, e: HistoryEntry) {
     if (l.animated) for (const [id, c] of l.cels) if (id !== here && c.canvas !== l.canvas) list.push({ canvas: c.canvas, current: false });
     for (const { canvas, current } of list) {
       const was = checked.get(canvas);
-      if (was && covers(was, pal)) {
-        if (was !== pal) checked.set(canvas, pal);
+      if (was && covers(was, mode)) {
+        if (was !== mode) checked.set(canvas, mode);
         continue;
       }
       // (a canvas no step has seen yet belongs to this step's state alone, so it can be settled where it is)
-      const changed = settleRect(canvas, { x: 0, y: 0, w: canvas.width, h: canvas.height }, pal);
-      checked.set(canvas, pal);
+      const changed = settleRect(canvas, { x: 0, y: 0, w: canvas.width, h: canvas.height }, mode);
+      checked.set(canvas, mode);
       if (!changed) continue;
       if (current) {
         l.touch();
@@ -125,12 +146,12 @@ export function settlePalette(doc: Doc, e: HistoryEntry) {
 }
 
 /**
- * Shows an edit in progress (a stroke, a filter's preview, a transform) on the palette, as it will land. ctx holds the
- * layer's pixels with the edit drawn in, r.w × r.h of them from its top-left corner.
+ * Shows an edit in progress (a stroke, a filter's preview, a transform) in the document's colours, as it will land.
+ * ctx holds the layer's pixels with the edit drawn in, r.w × r.h of them from its top-left corner.
  */
 export function previewOnPalette(ctx: Ctx, r: Rect, layer: RasterLayer, doc: Doc) {
-  const pal = paletteState(doc);
-  if (!pal || layer.reference || r.w < 1 || r.h < 1) return;
+  const mode = modeState(doc);
+  if (!mode || layer.reference || r.w < 1 || r.h < 1) return;
   const img = ctx.getImageData(0, 0, r.w, r.h);
-  if (snapToPalette(img, pal.index)) ctx.putImageData(img, 0, 0);
+  if (mode.settle(img)) ctx.putImageData(img, 0, 0);
 }

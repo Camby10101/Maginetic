@@ -1,7 +1,8 @@
 // Aseprite files (.aseprite / .ase): a reader for all three colour modes that hands every cel back as
-// straight RGBA, and a writer for RGBA files with zlib-compressed cels. No DOM, so it runs anywhere.
+// straight RGBA, and a writer for RGBA, Grayscale and Indexed files with zlib-compressed cels. No DOM, so it runs anywhere.
 // Layout: https://github.com/aseprite/aseprite/blob/main/docs/ase-file-specs.md (little-endian throughout).
 import { strFromU8, strToU8, unzlibSync, zlibSync } from 'fflate';
+import { grayOf, indexPixels } from '../core/indexed';
 
 export type AseDirection = 'forward' | 'reverse' | 'pingpong' | 'pingpong-reverse';
 
@@ -921,6 +922,13 @@ export interface AseWriteInput {
   grid?: { w: number; h: number };
   /** Tilesets for tilemap layers: tiles 1, 2… as RGBA (the empty tile 0 is added). */
   tilesets?: { name: string; tileW: number; tileH: number; tiles: Uint8Array[] }[];
+  /**
+   * Writes an Indexed Color file (a byte a pixel) instead of RGBA: cels and tiles as places in `palette`, colours not
+   * in it mapped to the nearest, and clear pixels at place `transparent` (see planIndexed).
+   */
+  indexed?: { transparent: number };
+  /** Writes a Grayscale file (a grey value and an alpha a pixel, the grey being each pixel's luma) instead of RGBA. */
+  grayscale?: boolean;
 }
 
 /** A little-endian byte buffer that grows as it's written. */
@@ -1011,7 +1019,22 @@ function check(ok: boolean, message: string) {
   if (!ok) throw new Error(message);
 }
 
-/** Writes a 32-bit RGBA Aseprite file with zlib-compressed cels. */
+/** RGBA pixels as Aseprite's Grayscale ones: a grey (the luma) and an alpha each. */
+function grayPixels(rgba: Uint8Array, n: number): Uint8Array {
+  const out = new Uint8Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const a = rgba[i * 4 + 3];
+    if (!a) continue;
+    out[i * 2] = grayOf(rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]);
+    out[i * 2 + 1] = a;
+  }
+  return out;
+}
+
+/**
+ * Writes a 32-bit RGBA Aseprite file with zlib-compressed cels (or a 16-bit Grayscale or an 8-bit Indexed Color one,
+ * see AseWriteInput.grayscale and .indexed).
+ */
 export function writeAseprite(input: AseWriteInput): Uint8Array {
   const { width, height, frames, layers, cels, tags } = input;
   check(isWord(width) && isWord(height) && width > 0 && height > 0, 'An Aseprite file must be 1 to 65535 pixels wide and high.');
@@ -1041,6 +1064,12 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
   const palette = (input.palette ?? []).slice(0, 0xffff).map(parseColor);
   const byFrame = frames.map((): AseWriteCel[] => []);
   for (const c of cels) byFrame[c.frame].push(c);
+  // Indexed Color: pixels go out as palette places
+  const indexed = input.indexed;
+  if (indexed) check(palette.length > 0 && palette.length <= 256 && isIndex(indexed.transparent, palette.length), 'An indexed Aseprite file needs a palette of 1 to 256 colors with its transparent index in it.');
+  const plan = indexed && { colors: palette.map(([r, g, b]) => ({ r, g, b })), transparent: indexed.transparent, added: false };
+  const pixelsOut = (rgba: Uint8Array, w: number, h: number) =>
+    plan ? indexPixels({ width: w, height: h, data: new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, w * h * 4) }, plan) : input.grayscale ? grayPixels(rgba, w * h) : rgba;
 
   const out = new Writer();
   out.u32(0); // file size, filled in at the end
@@ -1048,11 +1077,11 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
   out.u16(frames.length);
   out.u16(width);
   out.u16(height);
-  out.u16(32); // RGBA
+  out.u16(indexed ? 8 : input.grayscale ? 16 : 32); // Indexed Color, Grayscale or RGBA
   out.u32(LAYER_OPACITY_VALID);
   out.u16(durations[0]); // speed: deprecated, the first frame's duration for old readers
   out.zeros(8);
-  out.u8(0); // transparent index (indexed files only)
+  out.u8(indexed?.transparent ?? 0); // transparent index (indexed files only)
   out.zeros(3);
   out.u16(palette.length);
   out.u8(1); // pixel width and height: square pixels
@@ -1125,7 +1154,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
           const n = t.tileW * t.tileH * 4;
           const img = new Uint8Array(n * (t.tiles.length + 1));
           t.tiles.forEach((tile, k) => img.set(tile.subarray(0, n), (k + 1) * n));
-          const z = zlibSync(img);
+          const z = zlibSync(pixelsOut(img, t.tileW, t.tileH * (t.tiles.length + 1)));
           out.u32(z.length);
           out.bytes(z);
         });
@@ -1249,7 +1278,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
         } else {
           out.u16(c.width);
           out.u16(c.height);
-          out.bytes(zlibSync(c.rgba.subarray(0, c.width * c.height * 4)));
+          out.bytes(zlibSync(pixelsOut(c.rgba.subarray(0, c.width * c.height * 4), c.width, c.height)));
         }
       });
     }
