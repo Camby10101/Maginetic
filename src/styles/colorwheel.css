@@ -1,0 +1,123 @@
+/* ---------- colour wheel (ui/colorwheel.ts): shown by the colour picker in place of its square ---------- */
+.cp-wheelbox,
+.cp-val {
+  display: none;
+}
+
+.color-picker.as-wheel .cp-sv,
+.color-picker.as-wheel .cp-hue,
+.color-picker.as-normal .cp-val {
+  display: none;
+}
+
+.color-picker.as-wheel .cp-wheelbox {
+  display: flex;
+}
+
+.color-picker.as-wheel:not(.as-normal) .cp-val {
+  display: block;
+}
+
+.cp-wheelbox {
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: 1 1 0;
+  min-width: 60px;
+}
+
+.cp-wheel {
+  display: block;
+  flex: none;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.cp-wheel.on-dot {
+  cursor: pointer;
+}
+
+.cp-wheel:focus,
+.cp-val:focus {
+  outline: none;
+}
+
+.cp-wheel:focus-visible,
+.cp-val:focus-visible {
+  outline: 1px dotted var(--c-accent);
+  outline-offset: 1px;
+}
+
+.cp-val {
+  flex: none;
+  width: 14px;
+  border: 1px solid var(--c-line-dark);
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.color-dialog .cp-val {
+  width: 18px;
+}
+
+/* a dialog keeps the strip's room on the normal-map wheel (which has no brightness), so it doesn't change size */
+.color-dialog .color-picker.as-normal .cp-val {
+  display: block;
+  visibility: hidden;
+}
+
+/* the harmony's swatches and Add Harmony to Swatches, or which way the normal faces */
+.cp-under {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 8px;
+  max-width: 100%;
+  color: var(--c-text-dim);
+  font-size: 11px;
+  line-height: 12px;
+  white-space: nowrap;
+}
+
+.cp-under:has(.cp-hsw) {
+  gap: 2px;
+}
+
+.cp-hsw {
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border: 1px solid var(--c-line-dark);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.cp-hsw:hover {
+  position: relative;
+  z-index: 1;
+  outline: 1px solid var(--c-text);
+}
+
+.cp-hsw.on {
+  outline: 1px solid var(--c-accent);
+  outline-offset: 1px;
+}
+
+.color-dialog .cp-hsw {
+  width: 16px;
+  height: 16px;
+}
+
+.cp-under .icon-btn {
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+}
+
+/* the hex code, with the picker's menu (square or wheel, harmonies) beside it */
+.cp-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}

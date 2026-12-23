@@ -1,9 +1,13 @@
-// HSV colour picker: saturation/value square, hue strip, hex and channel fields.
+// HSV colour picker: saturation/value square, hue strip, hex and channel fields. The settings can swap the square for
+// a colour wheel (ui/colorwheel.ts), from the menu beside the hex code.
+import { addHarmonyToSwatches, colorPickerItems, onWheelPrefs, wheelPrefs } from '../app/colorwheel';
 import { hsvToRgb, parseHex, rgbToHsv, toHex, type HSV, type RGB } from '../core/color';
 import { clamp } from '../core/geom';
+import { WheelView } from './colorwheel';
 import { Dialog } from './dialog';
 import { drag, h } from './dom';
-import { NumberField } from './widgets';
+import { openMenu } from './menu';
+import { iconButton, NumberField } from './widgets';
 
 export class ColorPicker {
   el: HTMLDivElement;
@@ -14,11 +18,18 @@ export class ColorPicker {
   private hex: HTMLInputElement;
   private fields: Record<string, NumberField> = {};
   private newSwatch: HTMLDivElement | null = null;
+  private wheel: WheelView;
+  /** Stops following the settings' choice of square or wheel (a dialog's picker, once the dialog has closed). */
+  dispose: () => void;
 
+  /**
+   * `harmony` picks a harmony colour of the wheel for the foreground, or with `bg` (Alt or right-click) the background;
+   * without it, a harmony colour becomes the picker's own colour.
+   */
   constructor(
     initial: RGB,
     private onChange: (c: RGB, final: boolean) => void,
-    o: { size?: number; height?: number; fluid?: boolean; compact?: boolean; compare?: boolean } = {},
+    o: { size?: number; height?: number; fluid?: boolean; compact?: boolean; compare?: boolean; harmony?: (c: RGB, bg: boolean) => void } = {},
   ) {
     const size = o.size ?? 180;
     const height = o.height ?? Math.round(size * 0.8);
@@ -71,8 +82,31 @@ export class ColorPicker {
       old.addEventListener('click', () => this.setRGB(initial, true));
       compare = h('div', { class: 'cp-compare' }, this.newSwatch, old);
     }
-    const side = h('div', { class: 'cp-side' }, compare, h('label', { class: 'cp-field cp-hexrow' }, h('span', {}, '#'), this.hex), o.compact ? null : channels);
-    this.el = h('div', { class: `color-picker${o.compact ? ' compact' : ''}` }, this.sv, this.hue, side);
+    const view = iconButton('color', 'Square or wheel', (e) => {
+      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      openMenu(colorPickerItems(() => this.wheel.harmony()), r.left, r.bottom + 2, { minWidth: 220 });
+    });
+    view.classList.add('cp-view');
+    view.dataset.tipSub = 'RGB, RYB and normal map wheels, and harmonies';
+    const hexRow = h('div', { class: 'cp-top' }, h('label', { class: 'cp-field cp-hexrow' }, h('span', {}, '#'), this.hex), view);
+    const side = h('div', { class: 'cp-side' }, compare, hexRow, o.compact ? null : channels);
+    this.wheel = new WheelView(
+      {
+        rgb: () => this.rgb,
+        hsv: () => this.hsv,
+        setHSV: (c, final) => {
+          this.hsv = { ...c };
+          this.fromHSV(final);
+        },
+        setRGB: (c, final) => this.setRGB(c, final),
+        harmony: o.harmony,
+        addHarmony: (colors) => addHarmonyToSwatches(colors),
+      },
+      { width: o.fluid ? undefined : size, height },
+    );
+    this.el = h('div', { class: `color-picker${o.compact ? ' compact' : ''}` }, this.sv, this.hue, this.wheel.box, this.wheel.strip, side);
+    this.dispose = onWheelPrefs(() => this.showView());
+    this.showView();
 
     this.sv.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -151,7 +185,29 @@ export class ColorPicker {
     if (this.newSwatch) this.newSwatch.style.background = toHex(this.rgb);
   }
 
+  /** Shows the square or the wheel, whichever the settings ask for. */
+  private showView() {
+    const p = wheelPrefs();
+    this.el.classList.toggle('as-wheel', p.view === 'wheel');
+    this.el.classList.toggle('as-normal', p.view === 'wheel' && p.model === 'normal');
+    this.draw();
+  }
+
+  /** The colours of the harmony shown on the wheel (none when the square or the normal map wheel is shown). */
+  harmony(): RGB[] {
+    return this.wheel.harmony();
+  }
+
+  /** Puts the keyboard in the hex field, so a dialog opens ready to type a code. */
+  focusHex() {
+    this.hex.focus();
+  }
+
   draw() {
+    if (this.el.classList.contains('as-wheel')) {
+      this.wheel.draw();
+      return;
+    }
     const dpr = window.devicePixelRatio || 1;
     for (const c of [this.sv, this.hue]) {
       const w = Math.round(c.clientWidth * dpr);
@@ -216,7 +272,11 @@ export async function pickColor(initial: RGB, title = 'Color Picker', live?: (c:
   dlg.add(picker.el);
   dlg.button('Cancel', null);
   dlg.button('OK', 'ok', { primary: true });
-  const r = await dlg.open();
+  // the wheel can take the keyboard too, so say which comes first: the hex code, as before there was a wheel
+  const opened = dlg.open();
+  picker.focusHex();
+  const r = await opened;
+  picker.dispose();
   if (r !== 'ok') {
     live?.(initial);
     return null;
