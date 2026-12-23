@@ -123,7 +123,7 @@ export function framesPhrase(indices: readonly number[]): string {
 /** Why a layer's cels can't be linked, or null when they can. */
 export function linkWhy(doc: Doc, l: Layer | null | undefined): string | null {
   if (!l) return 'Select a layer first.';
-  if (!isRaster(l)) return 'Adjustment layers have no cels to link.';
+  if (!isRaster(l)) return 'Only pixel and type layers have cels to link.';
   if (doc.frames.length < 2) return 'Linking cels needs two or more frames: add a frame first (Animation › New Frame).';
   if (!l.animated) return `"${l.name}" is the same on all frames, so its one cel already shows on every frame.`;
   if (l.tilemap) return `"${l.name}" is a tilemap layer, and tilemap cels can't be linked. Convert it to a normal layer to link its cels.`;
@@ -208,7 +208,7 @@ export function unlinkCels(doc: Doc, l: RasterLayer, frames: readonly number[]):
 /** Why a layer can't be made continuous, or null when it can. */
 export function continuousWhy(l: Layer | null | undefined): string | null {
   if (!l) return 'Select a layer first.';
-  if (!isRaster(l)) return 'Adjustment layers have no cels to link.';
+  if (!isRaster(l)) return 'Only pixel and type layers have cels to link.';
   if (l.tilemap) return `"${l.name}" is a tilemap layer, and tilemap cels can't be linked.`;
   if (!l.animated) return `"${l.name}" is the same on all frames, so new frames already show its one cel.`;
   return null;

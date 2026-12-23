@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  continuousWhy,
   formatFrameList,
   framesPhrase,
   hasLinkedCels,
@@ -216,6 +217,12 @@ describe('linked cels', () => {
     l.animated = false;
     expect(linkWhy(doc, l)).toMatch(/same on all frames/);
     expect(() => linkCels(doc, l, [0, 1])).toThrow(/same on all frames/);
+    // tilemap cels keep a tileset each in step with their pixels, so they are refused, and so is linking new frames
+    l.animated = true;
+    l.tilemap = {} as RasterLayer['tilemap'];
+    expect(linkWhy(doc, l)).toMatch(/tilemap cels can't be linked/);
+    expect(continuousWhy(l)).toMatch(/tilemap cels can't be linked/);
+    expect(() => linkCels(doc, l, [0, 1])).toThrow(/tilemap/);
   });
 });
 
