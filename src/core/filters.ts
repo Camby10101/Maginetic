@@ -4,6 +4,7 @@ import { createCanvas } from './canvas';
 import { parseHex, type RGB } from './color';
 import { medianCut, paletteById, PRESET_GROUP_STARTS, PRESET_PALETTES, quantize, toRGBs, type Dither } from './palette';
 import type { RegionInfo } from './ops';
+import { shadeFromLight, type ShadeForm } from './autoshade';
 import { normalMap } from './normalmap';
 import { drawOutline } from './outline';
 import { rotateNearest, rotSprite } from './pixelscale';
@@ -29,6 +30,10 @@ export interface FilterEnv extends RegionInfo {
   swatches: string[];
   /** The ramps of the palette in the Swatches panel, darkest colour first (look colours up with RampLookup). */
   ramps: Ramp[];
+  /** Every visible layer flattened, for the same area as the source and padded the same way (dialogs only). */
+  visible?: () => HTMLCanvasElement;
+  /** Shows a note in the dialog, such as colors the filter had to leave alone. */
+  report?: (note: string) => void;
 }
 
 export interface FilterDef {
@@ -45,6 +50,12 @@ export interface FilterDef {
   slow?: boolean;
   /** Puts down only palette colours: a feathered selection is cut at 50%, so no in-between colours appear. */
   crisp?: boolean;
+  /** Refused on layer masks with this message: the filter works with colors a mask doesn't have. */
+  noMask?: string;
+  /** A line of help at the top of the dialog. */
+  hint?: string;
+  /** The 'output' parameter can be 'layer': only the pixels the filter changes go on a new layer above, named so. */
+  output?: { layerName: string };
   run: (src: HTMLCanvasElement, p: Record<string, any>, env: FilterEnv) => HTMLCanvasElement;
 }
 
@@ -865,6 +876,114 @@ export const FILTERS: FilterDef[] = [
         ramps: coloring === 'flat' ? null : new RampLookup(env.ramps),
         light: Number(p.light ?? 135),
       });
+      return fromData(img);
+    },
+  },
+  {
+    id: 'shade-light',
+    label: 'Shade from Light…',
+    group: 'Pixel Art',
+    slow: true,
+    // shades along the ramps with palette colors only, so a soft selection edge must not blend them
+    crisp: true,
+    noMask: 'Shade from Light works on the colors of a layer: select the layer, not its mask.',
+    hint: 'A first pass of light and shadow along each color\'s ramp (the rows of the Swatches panel), to refine by hand.',
+    output: { layerName: 'Shading' },
+    defaults: () => ({
+      light: 135,
+      elevation: 45,
+      form: 'round',
+      tones: 'auto',
+      strength: 100,
+      bevel: 50,
+      unity: 50,
+      highlight: 50,
+      spot: 50,
+      contact: true,
+      rim: false,
+      selout: false,
+      dither: false,
+      allowNew: false,
+      shape: false,
+      output: 'place',
+    }),
+    controls: [
+      { type: 'slider', key: 'light', label: 'Light from', min: 0, max: 360, unit: '°', tip: 'Where the light comes from: 0° from the right, 90° from above, 135° from the top left, 180° from the left' },
+      { type: 'slider', key: 'elevation', label: 'Light height', min: 5, max: 85, unit: '°', tip: 'How high the light stands over the picture: a low light leaves more of each form in shadow, a high one lights more of it' },
+      {
+        type: 'select',
+        key: 'form',
+        label: 'Form',
+        options: [
+          { value: 'round', label: 'Round' },
+          { value: 'chisel', label: 'Chisel (straight bevels)' },
+          { value: 'flat', label: 'Flat (lit edges)' },
+        ],
+        tip: 'The shape guessed for each part: Round curves like a ball or a tube, Chisel slopes in straight bevels, Flat lights and shades only its edges',
+      },
+      {
+        type: 'select',
+        key: 'tones',
+        label: 'Tones',
+        options: [
+          { value: 'auto', label: 'Automatic (by size)' },
+          { value: '2', label: '2' },
+          { value: '3', label: '3' },
+          { value: '4', label: '4' },
+          { value: '5', label: '5' },
+        ],
+        tip: 'Tones per color, the base color included. Automatic gives 2 on art up to 16 px, 3 to 40 px, 4 to 64 px and 5 above. Shadows get the extra step.',
+      },
+      { type: 'slider', key: 'strength', label: 'Strength', min: 0, max: 200, unit: '%', tip: 'How far light and shadow spread across each form' },
+      { type: 'slider', key: 'bevel', label: 'Bevel', min: 10, max: 100, unit: '%', show: (p) => p.form !== 'flat', tip: 'How far in from its edges each part curves or slopes, as a share of its depth: 100% makes a dome' },
+      { type: 'slider', key: 'unity', label: 'Form unity', min: 0, max: 100, unit: '%', show: (p) => p.form !== 'flat', tip: 'How much the parts follow the form of the whole silhouette rather than only their own' },
+      { type: 'slider', key: 'highlight', label: 'Highlight', min: 0, max: 100, unit: '%', tip: 'How readily what faces the light most gets a highlight, a step lighter than the lightest tone. 0% for none.' },
+      { type: 'slider', key: 'spot', label: 'Highlight size', min: 0, max: 100, unit: '%', show: (p) => p.highlight > 0, tip: 'How big highlights grow on bigger parts: 0% keeps each to one pixel' },
+      { type: 'check', key: 'contact', label: 'Contact shadows', tip: 'Darkens a part by a step where another part stands next to it towards the light, as hair shades a face' },
+      { type: 'check', key: 'rim', label: 'Rim light', tip: 'Lightens the edge of the silhouette that faces away from the light by a step, as light bounced back from behind' },
+      { type: 'check', key: 'selout', label: 'Sel-out (light the outline)', tip: 'Recolors the outline where the light falls on it a step darker than the color inside it, instead of the outline color' },
+      { type: 'check', key: 'dither', label: 'Dither between tones', tip: 'Mixes neighboring tones in a 1-pixel checkerboard where they meet' },
+      { type: 'check', key: 'allowNew', label: 'Allow new colors', tip: 'Shades colors in no ramp with new, hue-shifted colors. Without it they stay as they are, and only the colors of the art and its ramps appear.' },
+      { type: 'check', key: 'shape', label: 'Shape from all visible layers', tip: 'Finds forms, parts and the outline in everything visible (line art on a layer of its own, say), but shades only this layer' },
+      {
+        type: 'select',
+        key: 'output',
+        label: 'Output',
+        options: [
+          { value: 'place', label: 'In place' },
+          { value: 'layer', label: 'New layer above' },
+        ],
+        tip: 'New layer above puts only the shaded pixels on a layer of their own and leaves this layer as it is',
+      },
+    ],
+    // forms are measured from the shape round the selection too
+    pad: () => 32,
+    run: (src, p, env) => {
+      const img = getData(src);
+      const ramps = new RampLookup(env.ramps);
+      const res = shadeFromLight(img, {
+        light: Number(p.light),
+        elevation: Number(p.elevation),
+        form: p.form as ShadeForm,
+        tones: p.tones === 'auto' ? 0 : Number(p.tones),
+        strength: p.strength / 100,
+        bevel: p.bevel / 100,
+        unity: p.unity / 100,
+        highlight: p.highlight / 100,
+        spot: p.spot / 100,
+        contact: !!p.contact,
+        rim: !!p.rim,
+        selout: !!p.selout,
+        dither: !!p.dither,
+        allowNew: !!p.allowNew,
+        ramps,
+        shape: p.shape && env.visible ? getData(env.visible()) : null,
+        x: env.x,
+        y: env.y,
+      });
+      if (!p.allowNew && !env.ramps.length) env.report?.('The palette has no ramps (rows of the Swatches panel) to shade along. Tick Allow new colors to shade anyway.');
+      else if (!p.allowNew && res.unramped) env.report?.(`${res.unramped} ${res.unramped === 1 ? 'color is' : 'colors are'} in no ramp and stay as they are.`);
+      img.data.set(res.img.data);
       return fromData(img);
     },
   },
