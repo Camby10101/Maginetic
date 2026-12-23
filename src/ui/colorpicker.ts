@@ -29,7 +29,8 @@ export class ColorPicker {
     if (!o.fluid) this.sv.style.width = `${size}px`;
     this.sv.style.height = `${height}px`;
     this.hue.style.height = `${height}px`;
-    this.hex = h('input', { class: 'input cp-hex', spellcheck: false, maxLength: 7 });
+    // room for #rrggbbaa, so a pasted code with alpha still reads (the alpha is left out)
+    this.hex = h('input', { class: 'input cp-hex', spellcheck: false, maxLength: 9 });
     this.hex.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'Enter') this.hex.blur();
@@ -37,7 +38,7 @@ export class ColorPicker {
     this.hex.addEventListener('change', () => {
       const c = parseHex(this.hex.value);
       if (c) this.setRGB(c, true);
-      else this.hex.value = toHex(this.rgb);
+      else this.hex.value = toHex(this.rgb).slice(1);
     });
     this.hex.addEventListener('focus', () => this.hex.select());
 

@@ -288,6 +288,14 @@ function registerIpc() {
     return true;
   });
 
+  // text, for colour codes (#1a2b3c)
+  ipcMain.handle('clipboard:readText', async () => (await clipboard.readText()).slice(0, 100_000));
+
+  ipcMain.handle('clipboard:writeText', async (_e, text: string) => {
+    await clipboard.writeText(String(text).slice(0, 10_000));
+    return true;
+  });
+
   ipcMain.handle('app:info', async () => ({
     version: app.getVersion(),
     isPackaged: app.isPackaged,

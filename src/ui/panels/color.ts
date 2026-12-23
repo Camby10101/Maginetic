@@ -1,8 +1,10 @@
 // Color panel (HSV picker for the foreground/background colour) and Swatches panel (palettes).
 import type { App } from '../../app/app';
+import { chipMenu, copyHexCode, pasteHexSwatches } from '../../app/colorcodes';
 import { currentSwatches, saveSettings, settings } from '../../app/settings';
 import { flattenToCanvas } from '../../core/doc';
 import { parseHex, rgbToHsv, sameColor, toHex, type RGB } from '../../core/color';
+import { hexMatches } from '../../core/hexcode';
 import { extractColors, medianCut, paletteById, parsePaletteFile, PRESET_GROUP_STARTS, PRESET_PALETTES, toGPL, toHexList } from '../../core/palette';
 import { platform } from '../../platform';
 import { ColorPicker } from '../colorpicker';
@@ -12,6 +14,7 @@ import { toast } from '../feedback';
 import { contextMenu, openMenu, type MenuItem } from '../menu';
 import { Dropdown, iconButton } from '../widgets';
 import { colorRampDialog, lospecDialog } from '../dialogs/palettes';
+import '../../styles/colorcodes.css';
 
 export class ColorPanel implements PanelContent {
   el: HTMLDivElement;
@@ -29,6 +32,8 @@ export class ColorPanel implements PanelContent {
     this.bgChip = h('div', { class: 'cpanel-chip bg', dataset: { tip: 'Edit the background color' } });
     this.fgChip.addEventListener('click', () => this.setTarget('fg'));
     this.bgChip.addEventListener('click', () => this.setTarget('bg'));
+    this.fgChip.addEventListener('contextmenu', (e) => contextMenu(e, chipMenu('fg')));
+    this.bgChip.addEventListener('contextmenu', (e) => contextMenu(e, chipMenu('bg')));
     const chips = h('div', { class: 'cpanel-chips' }, this.bgChip, this.fgChip);
     this.el = h('div', { class: 'color-panel panel-pad' }, chips, this.picker.el);
     app.events.on('colors', () => this.sync());
@@ -65,6 +70,8 @@ export class SwatchesPanel implements PanelContent {
   private grid: HTMLDivElement;
   private picker: Dropdown<string>;
   private info: HTMLDivElement;
+  /** Shows only the swatches whose hex code fits (see hexMatches). */
+  private filter: HTMLInputElement;
 
   constructor(private app: App) {
     this.picker = new Dropdown<string>(this.choices(), settings.palette, (v) => {
@@ -79,8 +86,18 @@ export class SwatchesPanel implements PanelContent {
       openMenu(this.menu(), r.left, r.bottom + 2, { minWidth: 230 });
     });
     const add = iconButton('plus', 'Add the foreground color to My Swatches', () => this.addColor(this.app.fg));
+    this.filter = h('input', { class: 'input sw-filter', type: 'text', spellcheck: false, autocomplete: 'off', placeholder: 'Filter by hex', 'aria-label': 'Filter swatches by hex code', dataset: { tip: 'Shows the swatches whose hex code has these digits (#1a: codes that start with them)' } });
+    this.filter.addEventListener('input', () => this.render());
+    this.filter.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        this.filter.value = '';
+        this.render();
+        this.filter.blur();
+      }
+    });
     this.tools = [];
-    this.el = h('div', { class: 'swatches-panel panel-pad' }, h('div', { class: 'sw-head' }, this.picker.el, this.info, add, more), this.grid);
+    this.el = h('div', { class: 'swatches-panel panel-pad' }, h('div', { class: 'sw-head' }, this.picker.el, this.info, add, more), this.filter, this.grid);
     app.events.on('colors', () => this.markCurrent());
     // palettes loaded elsewhere (Lospec, ramps, templates) show at once
     let shown = '';
@@ -110,9 +127,14 @@ export class SwatchesPanel implements PanelContent {
   render() {
     this.picker.set(settings.palette);
     const colors = this.colors();
-    this.info.textContent = `${colors.length}`;
-    this.info.dataset.tip = `${colors.length} colors`;
-    const cells: HTMLElement[] = colors.map((c, i) => {
+    const q = this.filter.value.trim();
+    const fits = colors.map((c) => !q || hexMatches(c, q));
+    const n = fits.filter(Boolean).length;
+    this.info.textContent = q ? `${n}/${colors.length}` : `${colors.length}`;
+    this.info.dataset.tip = q ? `${n} of ${colors.length} colors` : `${colors.length} colors`;
+    // the cells keep their place in the palette (i), so replacing and deleting work while filtered
+    const cells: HTMLElement[] = colors.flatMap((c, i) => {
+      if (!fits[i]) return [];
       const s = h('div', { class: 'swatch', dataset: { tip: c.toUpperCase(), tipSub: 'Click: foreground · Ctrl+click: background', i: String(i) } });
       s.style.background = c;
       s.addEventListener('click', (e) => {
@@ -126,6 +148,7 @@ export class SwatchesPanel implements PanelContent {
         const items: MenuItem[] = [
           { label: 'Use as Foreground', action: () => this.app.setFg(rgb) },
           { label: 'Use as Background', action: () => this.app.setBg(rgb) },
+          { label: 'Copy Hex Code', icon: 'copy', action: () => void copyHexCode(rgb) },
         ];
         if (this.editable) {
           items.push(
@@ -140,7 +163,7 @@ export class SwatchesPanel implements PanelContent {
     });
     if (!colors.length) {
       cells.push(h('div', { class: 'panel-empty small' }, this.editable ? 'No swatches yet. Click + to add the foreground color, or import a palette.' : 'Empty palette'));
-    }
+    } else if (!n) cells.push(h('div', { class: 'panel-empty small' }, `No swatch has “${q}” in its hex code.`));
     this.grid.replaceChildren(...cells);
     this.markCurrent();
   }
@@ -197,6 +220,7 @@ export class SwatchesPanel implements PanelContent {
       { label: 'Color Ramp…', icon: 'color', action: () => void colorRampDialog() },
       { sep: true },
       { label: 'Import Palette…', icon: 'open', action: () => void this.importPalette() },
+      { label: 'Paste Hex Code as New Swatch', icon: 'paste', action: () => void pasteHexSwatches() },
       { label: 'Export Palette (.gpl)…', icon: 'save', disabled: !this.colors().length, action: () => void this.exportPalette('gpl') },
       { label: 'Export Palette (.hex)…', disabled: !this.colors().length, action: () => void this.exportPalette('hex') },
       { sep: true },

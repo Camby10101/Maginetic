@@ -6,7 +6,7 @@ import { intersect, type Rect } from '../core/geom';
 import { isRaster, RasterLayer } from '../core/layer';
 import { clearSelection, OpError } from '../core/ops';
 import { docFromImage } from '../io/formats';
-import { platform } from '../platform';
+import { platform, stripExt } from '../platform';
 import { toast } from '../ui/feedback';
 import { app } from './app';
 
@@ -21,7 +21,7 @@ function sourceRect(doc: Doc, layerBounds: Rect | null): Rect | null {
 }
 
 /** Pixels of the active layer (or the merged image) inside the selection. */
-function grab(doc: Doc, merged: boolean): { canvas: HTMLCanvasElement; x: number; y: number } | null {
+function grab(doc: Doc, merged: boolean, noLayer = 'Select a pixel layer to copy from (or use Copy Merged).'): { canvas: HTMLCanvasElement; x: number; y: number } | null {
   let src: HTMLCanvasElement;
   let ox = 0;
   let oy = 0;
@@ -32,7 +32,7 @@ function grab(doc: Doc, merged: boolean): { canvas: HTMLCanvasElement; x: number
   } else {
     const l = doc.active;
     if (!isRaster(l)) {
-      toast('Select a pixel layer to copy from (or use Copy Merged).');
+      toast(noLayer);
       return null;
     }
     if (!l.visible) {
@@ -158,6 +158,28 @@ export async function pasteNewDocument() {
     return;
   }
   pasteAsDocument(img.canvas);
+}
+
+/**
+ * Edit › New Document from Selection: the selected pixels of the active layer, or of the whole image with `merged`, as
+ * a new document of their own (which keeps the resolution and palette).
+ */
+export function newDocumentFromSelection(merged = false) {
+  const doc = app.doc;
+  if (!doc) return;
+  app.finishTool();
+  if (!doc.selection.active) {
+    toast('Select an area first.');
+    return;
+  }
+  const g = grab(doc, merged, 'Select a pixel layer first (or use New Document from Selection (Merged)).');
+  if (!g) return;
+  const nd = docFromImage(`${stripExt(doc.name) || 'Untitled'} selection`, g.canvas);
+  nd.ppi = doc.ppi;
+  if (doc.palette) nd.palette = [...doc.palette];
+  nd.isNew = true;
+  nd.markUnsaved();
+  app.addDoc(nd);
 }
 
 /** Adds an image as a new layer, centred (File › Place, drag and drop onto the canvas). */

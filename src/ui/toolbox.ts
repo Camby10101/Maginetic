@@ -1,11 +1,12 @@
 // The toolbox: one button per tool group (with a flyout for grouped tools) and the colour chips.
 import type { App } from '../app/app';
+import { chipMenu } from '../app/colorcodes';
 import { toHex } from '../core/color';
 import { TOOLBOX, type ToolGroup } from '../tools/index';
 import { pickColor } from './colorpicker';
 import { h } from './dom';
 import { icon } from './icons';
-import { openMenu, type MenuItem } from './menu';
+import { contextMenu, openMenu, type MenuItem } from './menu';
 
 export class Toolbox {
   el: HTMLDivElement;
@@ -25,8 +26,8 @@ export class Toolbox {
       this.buttons.set(g.id, b);
       this.el.appendChild(b);
     }
-    this.fgChip = h('div', { class: 'chip fg', dataset: { tip: 'Foreground color', tipSub: 'Click to pick a color' } });
-    this.bgChip = h('div', { class: 'chip bg', dataset: { tip: 'Background color', tipSub: 'Click to pick a color' } });
+    this.fgChip = h('div', { class: 'chip fg', dataset: { tip: 'Foreground color', tipSub: 'Click to pick a color · right-click to copy or paste a hex code' } });
+    this.bgChip = h('div', { class: 'chip bg', dataset: { tip: 'Background color', tipSub: 'Click to pick a color · right-click to copy or paste a hex code' } });
     const swap = h('button', { class: 'swap', type: 'button', tabIndex: -1, dataset: { tip: 'Swap colors', tipKey: 'X' } }, icon('swap'));
     const reset = h('button', { class: 'reset', type: 'button', tabIndex: -1, dataset: { tip: 'Default colors', tipKey: 'D' } }, icon('reset'));
     swap.addEventListener('click', () => app.swapColors());
@@ -39,6 +40,9 @@ export class Toolbox {
       const c = await pickColor(app.bg, 'Background Color');
       if (c) app.setBg(c);
     });
+    // right-click: copy or paste the colour as a hex code
+    this.fgChip.addEventListener('contextmenu', (e) => contextMenu(e, chipMenu('fg')));
+    this.bgChip.addEventListener('contextmenu', (e) => contextMenu(e, chipMenu('bg')));
     this.el.appendChild(h('div', { class: 'color-chips' }, this.bgChip, this.fgChip, swap, reset));
 
     app.events.on('tool', () => this.render());

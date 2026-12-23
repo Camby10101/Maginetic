@@ -1,0 +1,5 @@
+/* Swatches panel: the box that filters the colours by hex code. */
+.sw-filter {
+  flex: none;
+  width: 100%;
+}
