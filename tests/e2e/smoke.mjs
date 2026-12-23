@@ -34,9 +34,14 @@
 //   13. Brushes: 0.6.0 brushes moving into the brush library, the Brushes panel and a starter set, importing pictures
 //      (shapes, a "~" random set) and a folder, a set exported as a zip and imported back, Set Options and Delete Set,
 //      and an animated brush defined from frames and stamped across frames, all kept after a restart.
+//   14. Rulers and guides: Ctrl+R, guides dragged out of the rulers, moved, removed and undone, Ctrl-drag in another
+//      tool, Lock and Show Guides, New Guide and Clear Guides, a layer move and a marquee snapping to guides (and not
+//      with Snap off), and guides through .mgn and PSD round trips; Free Transform's skew by a Ctrl-dragged side and by
+//      the Skew fields with Pixel art (clean), distort and perspective by corners, and Edit › Transform › Perspective.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading` or `... brushes` runs one scenario.
+// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes` or `... guides` runs
+// one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -4413,6 +4418,627 @@ async function brushes() {
   }
 }
 
+// ---------- 14. rulers, guides and snapping; skew, distort and perspective ----------
+
+async function guides() {
+  console.log('\nrulers, guides and transforms');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  let { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    // keys held for a drag are let go, and menus and dialogs closed, before the next part
+    for (const k of ['Control', 'Alt', 'Shift']) await page.keyboard.up(k);
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu').count()); i++) await page.keyboard.press('Escape');
+  };
+  /** A menu item by the start of its name (items with a shortcut show it after the name). */
+  const menuItem = (name) => page.getByRole('menuitem', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`) }).first();
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
+  const setTool = (id) => page.evaluate((id) => window.__maginetic.setTool(id), id);
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  const lastStep = () =>
+    page.evaluate(() => {
+      const h = window.__maginetic.doc.history;
+      return h.entries[h.index - 1]?.label ?? null;
+    });
+  const guideList = () => page.evaluate(() => window.__maginetic.doc.guides.map((g) => `${g.dir}${g.pos}`).join(' '));
+  /** The guides once they are `want` (or what they are after 5 s). */
+  const guidesNow = async (want) => (await until(page, async () => ((await guideList()) === want ? want : null))) || guideList();
+  /** Where a document point is on screen, once the view has stopped moving. */
+  const screen = async (x, y) => {
+    const where = () =>
+      page.evaluate(() => {
+        const r = document.querySelector('.viewport').getBoundingClientRect();
+        const v = window.__maginetic.view;
+        return JSON.stringify([r.x, r.y, r.width, r.height, v.toScreen(0, 0), v.toScreen(1, 1)]);
+      });
+    for (let i = 0, last = '', still = 0; i < 40; i++) {
+      const now = await where();
+      still = now === last ? still + 1 : 0;
+      if (still >= 2) break;
+      last = now;
+      await page.waitForTimeout(60);
+    }
+    const box = await page.locator('.viewport').boundingBox();
+    const p = await page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x, y]);
+    return { x: box.x + p.x, y: box.y + p.y };
+  };
+  /** A mouse drag between two screen points with `keys` held through it; `during` runs before letting go. */
+  const dragScreen = async (a, b, keys = [], during = null) => {
+    for (const k of keys) await page.keyboard.down(k);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move(b.x, b.y, { steps: 12 });
+    const seen = during ? await during() : null;
+    await page.mouse.up();
+    for (const k of [...keys].reverse()) await page.keyboard.up(k);
+    return seen;
+  };
+  const dragDoc = async (x0, y0, x1, y1, keys, during) => dragScreen(await screen(x0, y0), await screen(x1, y1), keys, during);
+  const ruler = (which) => page.locator(`.ruler-${which}`).boundingBox();
+  /** How many device pixels of the overlay, along a line through screen point (sx, sy), are in the guide colour. */
+  const guideInk = (sx, sy, across) =>
+    page.evaluate(
+      ([sx, sy, across]) => {
+        const c = document.querySelector('.view-over');
+        const r = c.getBoundingClientRect();
+        const k = c.width / r.width;
+        const x = Math.round((sx - r.left) * k);
+        const y = Math.round((sy - r.top) * k);
+        // a strip 9 device pixels long across the guide
+        const px = across === 'x' ? c.getContext('2d').getImageData(x - 4, y, 9, 1).data : c.getContext('2d').getImageData(x, y - 4, 1, 9).data;
+        let n = 0;
+        for (let i = 0; i < px.length; i += 4) if (px[i] === 0x4a && px[i + 1] === 0xff && px[i + 2] === 0xff && px[i + 3] === 255) n++;
+        return { n, dpr: devicePixelRatio };
+      },
+      [sx, sy, across],
+    );
+  /** Whether a ruler shows the pointer's mark (the accent colour) at a screen position along it. */
+  const marked = (which, at) =>
+    page.evaluate(
+      ([which, at]) => {
+        const c = document.querySelector(`.ruler-${which}`);
+        const r = c.getBoundingClientRect();
+        const k = c.width / r.width;
+        const ctx = c.getContext('2d');
+        const i = Math.round((at - (which === 'top' ? r.left : r.top)) * k);
+        const px = which === 'top' ? ctx.getImageData(i - 1, 0, 3, c.height).data : ctx.getImageData(0, i - 1, c.width, 3).data;
+        let n = 0;
+        for (let j = 0; j < px.length; j += 4) if (px[j] > 200 && px[j + 1] > 140 && px[j + 1] < 210 && px[j + 2] < 110) n++;
+        return n > 0;
+      },
+      [which, at],
+    );
+  /** The active layer's pixels over their bounds, as rows of K(black), R(ed), B(lue), ? (another colour) and . (empty). */
+  const grid = async () => {
+    const p = await layerPixels(page);
+    if (!p.length) return [];
+    const xs = p.map(([x]) => x);
+    const ys = p.map(([, y]) => y);
+    const x0 = Math.min(...xs);
+    const y0 = Math.min(...ys);
+    const rows = Array.from({ length: Math.max(...ys) - y0 + 1 }, () => Array(Math.max(...xs) - x0 + 1).fill('.'));
+    for (const [x, y, r, g, b] of p) rows[y - y0][x - x0] = r > 200 && g < 60 && b < 60 ? 'R' : b > 200 && r < 60 && g < 60 ? 'B' : r + g + b < 30 ? 'K' : '?';
+    return rows.map((r) => r.join(''));
+  };
+  const columns = (rows) => (rows.length ? [...rows[0]].map((_, i) => rows.map((r) => r[i]).join('')) : []);
+  /**
+   * Whether every row of `after` is the same row of `before`, slid sideways by whole pixels, the slides growing (or
+   * shrinking) steadily from first row to last: a clean slant. Returns the slides, or null.
+   */
+  const slid = (before, after) => {
+    if (!before.length || after.length !== before.length) return null;
+    const at = before.map((row, i) => (after[i].replace(/^\.+|\.+$/g, '') === row ? after[i].search(/[^.]/) : NaN));
+    if (at.some(Number.isNaN)) return null;
+    const up = at.every((v, i) => !i || v >= at[i - 1]);
+    const down = at.every((v, i) => !i || v <= at[i - 1]);
+    return up || down ? at : null;
+  };
+  /** An 8 x 8 box at (12, 12) on the active layer: a black outline, red inside and a 2 x 1 blue mark. */
+  const drawBox = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      const l = d.activeRaster;
+      l.ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
+      const fill = (c, x, y, w, h) => {
+        l.ctx.fillStyle = c;
+        l.ctx.fillRect(x - l.x, y - l.y, w, h);
+      };
+      fill('#000000', 12, 12, 8, 8);
+      fill('#ff0000', 13, 13, 6, 6);
+      fill('#0000ff', 14, 15, 2, 1);
+      d.markPixels(null);
+    });
+  /** Types into a number field of the options bar. */
+  const number = async (label, v) => {
+    const input = page.locator('.optionsbar .opt', { has: page.locator('.opt-label', { hasText: new RegExp(`^${label}$`) }) }).locator('input.num');
+    await input.fill(String(v));
+    await input.press('Enter');
+    await page.evaluate(() => document.activeElement?.blur());
+  };
+  const field = (label) => page.locator('.optionsbar .opt', { has: page.locator('.opt-label', { hasText: new RegExp(`^${label}$`) }) }).locator('input.num').inputValue();
+  /** Starts Free Transform with Pixel art (clean) resampling. */
+  const transform = async () => {
+    await page.keyboard.press('Control+t');
+    await until(page, async () => (await toolId()) === 'transform');
+    const current = (await page.locator('.optionsbar .dropdown').filter({ hasText: /Smooth|Nearest|Pixel art/ }).first().textContent()).trim();
+    if (current !== 'Pixel art (clean)') {
+      await page.locator('.optionsbar .dropdown', { hasText: current }).click();
+      await page.getByRole('menuitem', { name: 'Pixel art (clean)', exact: true }).click();
+    }
+  };
+  const apply = async () => {
+    await page.keyboard.press('Enter');
+    await until(page, async () => (await toolId()) !== 'transform');
+  };
+  /** The size of what the live preview shows while transforming (its painted pixels), or null before it has any. */
+  const preview = () =>
+    page.evaluate(() => {
+      const c = window.__maginetic.doc.live?.result?.canvas;
+      if (!c) return null;
+      const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+      for (let i = 3; i < px.length; i += 4) {
+        if (!px[i]) continue;
+        const x = (i >> 2) % c.width;
+        const y = Math.floor((i >> 2) / c.width);
+        x0 = Math.min(x0, x);
+        y0 = Math.min(y0, y);
+        x1 = Math.max(x1, x);
+        y1 = Math.max(y1, y);
+      }
+      return x1 < 0 ? null : [x1 - x0 + 1, y1 - y0 + 1];
+    });
+
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page));
+
+    await part('rulers', async () => {
+      const before = await page.locator('.viewport').boundingBox();
+      check(!(await page.locator('.ruler-top').isVisible()), 'rulers start hidden');
+      await page.keyboard.press('Control+r');
+      const shown = await until(page, async () => (await page.locator('.ruler-top').isVisible()) && (await page.locator('.ruler-left').isVisible()));
+      const after = await until(page, async () => {
+        const b = await page.locator('.viewport').boundingBox();
+        return b.y > before.y && b.x > before.x && b;
+      });
+      check(!!shown && !!after && Math.round(after.x - before.x) === 16 && Math.round(after.y - before.y) === 16, `Ctrl+R shows rulers above and left of the canvas, which makes room for them (${after && [after.x - before.x, after.y - before.y].join(', ')})`);
+      // (the settings are written a moment after a change)
+      const kept = await until(page, () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').rulers === true));
+      check(kept === true, 'and the choice is remembered');
+      // the mark on each ruler follows the pointer
+      const p = await screen(10.5, 20.5);
+      await page.mouse.move(p.x, p.y);
+      const both = await until(page, async () => (await marked('top', p.x)) && (await marked('left', p.y)));
+      check(!!both, 'a mark on each ruler follows the pointer');
+      const ticks = await page.evaluate(() => {
+        const c = document.querySelector('.ruler-top');
+        const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        const seen = new Set();
+        for (let i = 0; i < px.length; i += 4) seen.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
+        return { colours: seen.size, crisp: c.width === Math.round(c.getBoundingClientRect().width * devicePixelRatio) };
+      });
+      check(ticks.colours >= 3 && ticks.crisp, `the rulers draw ticks and numbers on whole device pixels (${ticks.colours} colours)`);
+    });
+
+    await part('guides from the rulers', async () => {
+      const s0 = await steps();
+      const top = await ruler('top');
+      const left = await ruler('left');
+      const a = await screen(16, 8.3);
+      await dragScreen({ x: a.x, y: top.y + top.height / 2 }, a);
+      const b = await screen(24.3, 16);
+      // while one is dragged its position shows beside the pointer
+      const label = await dragScreen({ x: left.x + left.width / 2, y: b.y }, b, [], () =>
+        until(page, () => page.evaluate(() => (document.querySelector('.view-cursor-label:not([hidden])')?.textContent ?? '').trim())),
+      );
+      const g = await guidesNow('h8 v24');
+      check(g === 'h8 v24', `a guide dragged from the top ruler runs across, one from the left ruler up and down, on whole pixels (${g})`);
+      check(label === 'X: 24 px', `the position of a guide being dragged shows beside the pointer (${label})`);
+      check((await steps()) === s0 + 2 && (await lastStep()) === 'New Guide', 'each new guide is an undo step');
+      const ink = await guideInk((await screen(24, 0)).x, b.y - 30, 'x');
+      check(ink.n === Math.max(1, Math.round(ink.dpr)), `guides are drawn as crisp lines one screen pixel wide (${ink.n} device px at ${ink.dpr}x)`);
+      await page.keyboard.press('Control+z');
+      check((await guidesNow('h8')) === 'h8', 'Ctrl+Z takes the last guide away');
+      await page.keyboard.press('Control+Shift+z');
+      check((await guidesNow('h8 v24')) === 'h8 v24', 'Ctrl+Shift+Z puts it back');
+      // a new guide let go over the ruler again never was
+      const s1 = await steps();
+      await dragScreen({ x: a.x, y: top.y + top.height / 2 }, { x: a.x + 40, y: top.y + 4 });
+      check((await guideList()) === 'h8 v24' && (await steps()) === s1, 'a guide dropped back on its ruler is not made');
+    });
+
+    await part('moving and removing guides', async () => {
+      await page.keyboard.press('v');
+      await until(page, async () => (await toolId()) === 'move');
+      const p = await screen(24, 20);
+      await page.mouse.move(p.x - 3, p.y);
+      await page.mouse.move(p.x, p.y);
+      const cursor = await until(page, () => page.evaluate(() => getComputedStyle(document.querySelector('.view-over')).cursor === 'col-resize' && 'col-resize'));
+      check(cursor === 'col-resize', 'over a guide the Move tool shows the guide cursor');
+      await dragDoc(24, 20, 20.2, 22);
+      let g = await guidesNow('h8 v20');
+      check(g === 'h8 v20' && (await lastStep()) === 'Move Guide', `the Move tool drags a guide to a new place (${g})`);
+      const offset = await page.evaluate(() => [window.__maginetic.doc.activeRaster.x, window.__maginetic.doc.activeRaster.y]);
+      check(same(offset, [0, 0]), 'and moves nothing else');
+      // dragged back onto its ruler, a guide goes
+      const top = await ruler('top');
+      const a = await screen(6, 8);
+      await dragScreen(a, { x: a.x, y: top.y + top.height / 2 });
+      g = await guidesNow('v20');
+      check(g === 'v20' && (await lastStep()) === 'Delete Guide', `a guide dragged onto a ruler is deleted (${g})`);
+      await page.keyboard.press('Control+z');
+      check((await guidesNow('h8 v20')) === 'h8 v20', 'Ctrl+Z brings it back');
+      // in another tool, Ctrl picks guides up instead of painting
+      await setTool('pencil');
+      await dragDoc(20, 4, 22.3, 4, ['Control']);
+      g = await guidesNow('h8 v22');
+      check(g === 'h8 v22' && (await pixelState(page)).painted === 0, `with the pencil, Ctrl-drag moves a guide and paints nothing (${g})`);
+      // locked guides stay put, and the Move tool moves the layer instead
+      await page.keyboard.press('Control+Alt+Semicolon');
+      await until(page, () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').lockGuides === true));
+      await page.keyboard.press('v');
+      const s0 = await steps();
+      await dragDoc(22, 26, 26, 26);
+      const locked = await guideList();
+      check(locked === 'h8 v22', `Lock Guides (Ctrl+Alt+;) keeps them from being moved (${locked})`);
+      if ((await steps()) > s0) await page.keyboard.press('Control+z');
+      await page.keyboard.press('Control+Alt+Semicolon');
+      // hidden guides can't be picked up either, and come back with Ctrl+;
+      await page.keyboard.press('Control+Semicolon');
+      const hidden = await until(page, async () => (await guideInk((await screen(22, 0)).x, (await screen(0, 4)).y, 'x')).n === 0);
+      check(!!hidden, 'Ctrl+; hides the guides');
+      await page.keyboard.press('Control+Semicolon');
+      const back = await until(page, async () => (await guideInk((await screen(22, 0)).x, (await screen(0, 4)).y, 'x')).n > 0);
+      check(!!back, 'and shows them again');
+    });
+
+    await part('New Guide and Clear Guides', async () => {
+      await menu('View', 'Clear Guides');
+      check((await guidesNow('')) === '' && (await lastStep()) === 'Clear Guides', 'View › Clear Guides takes every guide away in one step');
+      await menu('View', 'New Guide…');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog').getByRole('radio', { name: 'Vertical', exact: true }).click();
+      const pos = page.locator('.dialog input.num').first();
+      await pos.fill('4*5');
+      await pos.press('Tab');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      await menu('View', 'New Guide…');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog').getByRole('radio', { name: 'Horizontal', exact: true }).click();
+      await page.locator('.dialog input.num').first().fill('12/2');
+      await page.locator('.dialog input.num').first().press('Tab');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const g = await guidesNow('v20 h6');
+      check(g === 'v20 h6', `View › New Guide… puts one where typed, sums too (${g})`);
+    });
+
+    await part('snapping', async () => {
+      // zoomed out so that snapping reaches 1.5 pixels (6 screen pixels at 400%)
+      await page.evaluate(() => window.__maginetic.view.zoomAt(4));
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.activeRaster;
+        l.ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
+        l.ctx.fillStyle = '#3050c0';
+        l.ctx.fillRect(2 - l.x, 9 - l.y, 5, 5);
+        d.markPixels(null);
+      });
+      const at = () => page.evaluate(() => {
+        const l = window.__maginetic.doc.activeRaster;
+        const px = l.ctx.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+        for (let i = 3; i < px.length; i += 4) if (px[i]) return [l.x + ((i >> 2) % l.canvas.width), l.y + Math.floor((i >> 2) / l.canvas.width)];
+        return null;
+      });
+      await page.keyboard.press('v');
+      await until(page, async () => (await toolId()) === 'move');
+      // 17 pixels to the right would leave the box's left edge one short of the guide at 20
+      await dragDoc(4.5, 11.5, 21.6, 11.6);
+      const moved = await at();
+      check(same(moved, [20, 9]), `a layer moved near a guide snaps onto it (box at ${moved})`);
+      check((await lastStep()) === 'Move', 'in one Move step');
+      await page.keyboard.press('Control+z');
+      // the marquee's corners snap to guides
+      await page.keyboard.press('m');
+      await until(page, async () => (await toolId()) === 'marquee-rect');
+      await dragDoc(20.9, 6.8, 27.3, 12.4);
+      const sel = await page.evaluate(() => {
+        const b = window.__maginetic.doc.selection.bounds;
+        return b && [b.x, b.y, b.w, b.h];
+      });
+      check(same(sel, [20, 6, 7, 6]), `a marquee started near two guides starts on them (${sel})`);
+      await page.keyboard.press('Control+d');
+      // with View › Snap off (Ctrl+Shift+;) the same moves land where they are let go
+      await page.keyboard.press('Control+Shift+Semicolon');
+      await until(page, () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').snap === false));
+      await dragDoc(20.9, 6.8, 27.3, 12.4);
+      const free = await page.evaluate(() => {
+        const b = window.__maginetic.doc.selection.bounds;
+        return b && [b.x, b.y, b.w, b.h];
+      });
+      check(same(free, [21, 7, 6, 5]), `with Snap off a marquee starts where pressed (${free})`);
+      await page.keyboard.press('Control+d');
+      await page.keyboard.press('v');
+      await until(page, async () => (await toolId()) === 'move');
+      await dragDoc(4.5, 11.5, 21.6, 11.6);
+      const loose = await at();
+      check(same(loose, [19, 9]), `and a layer moves just as far as it is dragged (box at ${loose})`);
+      await page.keyboard.press('Control+z');
+      await page.keyboard.press('Control+Shift+Semicolon');
+      await until(page, () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').snap === true));
+      await page.evaluate(() => window.__maginetic.view.fit());
+    });
+
+    await part('skew with Pixel art (clean)', async () => {
+      await drawBox();
+      const before = await grid();
+      await transform();
+      // Ctrl-dragging the bottom handle to the right slants the box: the bottom row goes 4 pixels right, the top stays
+      const live = await dragDoc(16, 20, 20, 20, ['Control'], () => until(page, preview));
+      check(same(live, [12, 8]), `Ctrl-dragging a side handle shows the slanted box while dragging (${live?.join(' x ')} preview)`);
+      const angle = await field('Skew H');
+      check(Math.abs(Number(angle) - 26.6) < 0.2, `and its slant in the Skew H field (${angle}°)`);
+      await apply();
+      const after = await grid();
+      const rows = slid(before, after);
+      const left = Math.min(...(await layerPixels(page)).map(([x]) => x));
+      check(!!rows && rows[0] === 0 && rows[7] === 4 && left === 12 && !after.join('').includes('?'), `with Pixel art (clean) whole rows slide over, the top one staying put, with no new colours (${rows}: ${after.join(' ')})`);
+      check((await lastStep()) === 'Free Transform', 'as one Free Transform step');
+      await page.keyboard.press('Control+z');
+      check(same(await grid(), before), 'Ctrl+Z puts the box back');
+      // the Skew V field slants it the other way round: whole columns slide up and down
+      await transform();
+      await number('Skew V', 45);
+      const shown = await until(page, async () => {
+        const p = await preview();
+        return p && p[1] > 8 && p;
+      });
+      check(!!shown, `typing a skew angle shows it at once (${shown?.join(' x ')} preview)`);
+      await apply();
+      const cols = slid(columns(before), columns(await grid()));
+      check(!!cols && cols[7] - cols[0] === 7 && !(await grid()).join('').includes('?'), `Skew V at 45° slides each column a pixel further than the last (${cols})`);
+      await page.keyboard.press('Control+z');
+      check(same(await grid(), before), 'and Ctrl+Z puts it back');
+    });
+
+    await part('distort and perspective', async () => {
+      const before = await grid();
+      await transform();
+      // Ctrl-dragging a corner moves it alone
+      const live = await dragDoc(20, 12, 23, 9, ['Control'], () => until(page, preview));
+      check(!!live && live[0] >= 11 && live[1] >= 11, `Ctrl-dragging a corner distorts the box while dragging (${live?.join(' x ')} preview)`);
+      await apply();
+      let after = await grid();
+      check(after.length === 11 && after[0].length === 11 && !after.join('').includes('?'), `distort pulls one corner out, keeping the art's own colours (${after.join(' ')})`);
+      check((await lastStep()) === 'Free Transform', 'in one step');
+      await page.keyboard.press('Control+z');
+      check(same(await grid(), before), 'which Ctrl+Z undoes');
+      // Ctrl+Alt+Shift-dragging a corner inwards narrows its edge at both ends: perspective
+      await transform();
+      await dragDoc(20, 12, 18, 12, ['Control', 'Alt', 'Shift']);
+      await apply();
+      after = await grid();
+      const width = (r) => r.replace(/^\.+|\.+$/g, '').length;
+      check(after.length === 8 && width(after[0]) === 4 && width(after[7]) === 8 && !after.join('').includes('?'), `perspective narrows the top edge to half and keeps the bottom (${after.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      check(same(await grid(), before), 'and Ctrl+Z undoes it');
+      // Edit › Transform › Perspective makes a plain corner drag do the same, and names the step after it
+      await menu('Edit', 'Transform', 'Perspective');
+      await until(page, async () => (await toolId()) === 'transform');
+      await dragDoc(20, 20, 22, 20);
+      await apply();
+      after = await grid();
+      check(after.length === 8 && width(after[7]) === 12 && (await lastStep()) === 'Perspective', `Edit › Transform › Perspective widens the bottom edge as one Perspective step (${after.join(' ')})`);
+      await page.keyboard.press('Control+z');
+    });
+
+    await part('a selection, a masked layer and another frame', async () => {
+      await drawBox();
+      const before = await layerPixels(page);
+      /** A row of the layer as "x:colours", from its first painted pixel. */
+      const row = (pts, y) => {
+        const r = pts.filter((p) => p[1] === y).sort((a, b) => a[0] - b[0]);
+        return r.length ? `${r[0][0]}:${r.map(([, , R, G, B]) => (R > 200 && G < 60 && B < 60 ? 'R' : B > 200 && R < 60 && G < 60 ? 'B' : R + G + B < 30 ? 'K' : '?')).join('')}` : '';
+      };
+      // the selected top half of the box slants on its own
+      await page.keyboard.press('m');
+      await until(page, async () => (await toolId()) === 'marquee-rect');
+      await dragDoc(11.6, 11.6, 20.6, 16.2);
+      await transform();
+      await number('Skew H', 45);
+      await apply();
+      const after = await layerPixels(page);
+      const kept = [16, 17, 18, 19].every((y) => row(after, y) === row(before, y));
+      const top = [12, 13, 14, 15].map((y) => row(after, y));
+      const slides = top.map((r) => Number(r.split(':')[0]));
+      const whole = top.every((r, i) => r.split(':')[1] === row(before, 12 + i).split(':')[1]);
+      check(kept && whole && slides.every((x, i) => !i || x > slides[i - 1]), `skewing selected pixels slides only their rows (${top.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      check(same(await layerPixels(page), before), 'and Ctrl+Z puts them back');
+      await page.keyboard.press('Control+d');
+
+      // a masked layer: the mask goes through the same perspective as the pixels
+      await menu('Layer', 'Layer Mask', 'Reveal All');
+      await until(page, () => page.evaluate(() => !!window.__maginetic.doc.active?.mask));
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.active;
+        // the box's two right-hand columns hidden (a mask shows where it is opaque)
+        l.mask.ctx.clearRect(18 - l.x, 0, 2, l.mask.canvas.height);
+        d.markPixels(null);
+      });
+      await transform();
+      await dragDoc(20, 12, 18, 12, ['Control', 'Alt', 'Shift']);
+      await apply();
+      const hidden = await page.evaluate(() => {
+        const l = window.__maginetic.doc.active;
+        const m = l.mask;
+        const px = m.ctx.getImageData(0, 0, m.canvas.width, m.canvas.height).data;
+        const at = (y) => {
+          const out = [];
+          for (let x = 0; x < m.canvas.width; x++) if (px[((y - l.y) * m.canvas.width + x) * 4 + 3] < 128) out.push(l.x + x);
+          return out;
+        };
+        return { top: at(12), bottom: at(19) };
+      });
+      check(hidden.top.length > 0 && hidden.top.every((x) => x < 18) && same(hidden.bottom, [18, 19]), `the layer's mask leans in with the narrowed top (hidden at ${hidden.top} on top, ${hidden.bottom} below)`);
+      await page.keyboard.press('Control+z');
+      await page.keyboard.press('Control+z');
+      check(!(await page.evaluate(() => !!window.__maginetic.doc.active?.mask)), 'Ctrl+Z undoes the perspective, then the mask');
+
+      // on a second frame only that frame's picture slants, and the guides stay the document's
+      const guidesBefore = await guideList();
+      await page.keyboard.press('Alt+n');
+      await until(page, () => page.evaluate(() => window.__maginetic.doc.frameIndex === 1));
+      await transform();
+      await number('Skew H', -45);
+      await apply();
+      const frames = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.activeRaster;
+        const count = () => {
+          const px = l.ctx.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+          let x0 = Infinity;
+          let n = 0;
+          for (let i = 3; i < px.length; i += 4) {
+            if (!px[i]) continue;
+            n++;
+            x0 = Math.min(x0, l.x + ((i >> 2) % l.canvas.width));
+          }
+          return [n, x0];
+        };
+        return [d.withFrame(0, count), d.withFrame(1, count)];
+      });
+      check(same(frames[0], [64, 12]) && frames[1][0] === 64 && frames[1][1] < 12 && (await guideList()) === guidesBefore, `a skew on frame 2 leaves frame 1 and the guides alone (${JSON.stringify(frames)})`);
+      await page.keyboard.press('Control+z');
+      await page.keyboard.press('Control+z');
+      await until(page, () => page.evaluate(() => window.__maginetic.doc.frames.length === 1));
+    });
+
+    await part('guides in files', async () => {
+      const want = await guideList();
+      const mgn = path.join(profile, 'guides.mgn');
+      await answerSave(app, mgn);
+      await page.keyboard.press('Control+s');
+      check((await waitForFile(page, mgn))?.subarray(0, 2).toString() === 'PK', 'the document saves as .mgn');
+      await page.waitForTimeout(200);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, mgn);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'guides.mgn');
+      let g = await guideList();
+      check(g === want, `guides come back with the .mgn (${g})`);
+      const psd = path.join(profile, 'guides.psd');
+      await answerSave(app, psd);
+      await page.keyboard.press('Control+Shift+s');
+      check((await waitForFile(page, psd))?.subarray(0, 4).toString() === '8BPS', 'and save in a PSD');
+      await page.waitForTimeout(200);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, psd);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'guides.psd');
+      g = await guideList();
+      check(g === want, `which opens with them too (${g})`);
+    });
+
+    /** File › New at a size, on a transparent background. */
+    const newDoc = async (name, w, h) => {
+      await page.keyboard.press('Control+n');
+      await page.waitForSelector('.new-dialog');
+      await page.locator('.new-dialog .input.wide').fill(name);
+      for (const [i, v] of [w, h].entries()) {
+        await page.locator('.new-dialog input.num').nth(i).fill(String(v));
+        await page.locator('.new-dialog input.num').nth(i).press('Tab');
+      }
+      await page.locator('.new-form .dropdown').click();
+      await page.getByRole('menuitem', { name: 'Transparent', exact: true }).click();
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      await until(page, async () => (await docInfo(page))?.name === name);
+    };
+
+    await part('a tiny canvas', async () => {
+      await newDoc('Tiny', 2, 2);
+      const top = await ruler('top');
+      const a = await screen(1, 1.1);
+      await dragScreen({ x: a.x, y: top.y + top.height / 2 }, a);
+      check((await guidesNow('h1')) === 'h1', `a guide goes between the two rows of a 2 x 2 canvas at ${await page.evaluate(() => window.__maginetic.view.zoom * 100)}% (${await guideList()})`);
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.activeRaster;
+        l.ctx.fillStyle = '#000000';
+        l.ctx.fillRect(-l.x, -l.y, 2, 1);
+        l.ctx.fillStyle = '#ff0000';
+        l.ctx.fillRect(-l.x, 1 - l.y, 2, 1);
+        d.markPixels(null);
+      });
+      await transform();
+      await number('Skew H', 45);
+      await apply();
+      const g = await grid();
+      check(g.length === 2 && g.join('').replace(/\./g, '') === 'KKRR', `and its two rows skew apart cleanly (${g.join(' ')})`);
+    });
+
+    await part('a big photo in perspective', async () => {
+      await newDoc('Photo', 3000, 2000);
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.activeRaster;
+        const g = l.ctx.createLinearGradient(0, 0, 3000, 2000);
+        g.addColorStop(0, '#204080');
+        g.addColorStop(1, '#e0a040');
+        l.ctx.fillStyle = g;
+        l.ctx.fillRect(-l.x, -l.y, 3000, 2000);
+        d.markPixels(null);
+      });
+      await page.keyboard.press('Control+t');
+      await until(page, async () => (await toolId()) === 'transform');
+      await page.locator('.optionsbar .dropdown').filter({ hasText: /Smooth|Nearest|Pixel art/ }).first().click();
+      await page.getByRole('menuitem', { name: 'Smooth', exact: true }).click();
+      const t0 = Date.now();
+      const live = await dragDoc(3000, 0, 2400, 0, ['Control', 'Alt', 'Shift'], () => until(page, preview, 15000));
+      await apply();
+      const took = Date.now() - t0;
+      const edge = await page.evaluate(() => {
+        const l = window.__maginetic.doc.activeRaster;
+        const span = (y) => {
+          const px = l.ctx.getImageData(0, y - l.y, l.canvas.width, 1).data;
+          let n = 0;
+          for (let i = 3; i < px.length; i += 4) if (px[i] > 127) n++;
+          return n;
+        };
+        // pixels part see-through, all over the layer: along its slanted sides when they are smooth
+        const px = l.ctx.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+        let soft = 0;
+        for (let i = 3; i < px.length; i += 4) if (px[i] > 0 && px[i] < 255) soft++;
+        return { top: span(0), bottom: span(1999), soft };
+      });
+      check(!!live && edge.top < 2000 && edge.bottom > 2900, `a 3000 x 2000 picture goes into perspective, previewed while dragging (top ${edge.top} px wide, bottom ${edge.bottom}, ${took} ms)`);
+      check(edge.soft > 1000, `with Smooth its slanted sides are smooth (${edge.soft} soft pixels)`);
+      check((await lastStep()) === 'Free Transform', 'in one step');
+    });
+  } catch (err) {
+    check(false, `guides stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -4426,6 +5052,7 @@ if (!only || only === 'tilemaps') await tilemaps();
 if (!only || only === 'ramps') await rampTools();
 if (!only || only === 'shading') await shading();
 if (!only || only === 'brushes') await brushes();
+if (!only || only === 'guides') await guides();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');
