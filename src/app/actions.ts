@@ -2,7 +2,20 @@
 import { ADJ_DEFS, ADJ_ORDER, newSpec } from '../core/adjust';
 import type { Doc } from '../core/doc';
 import { FILTER_GROUPS, FILTERS, type FilterDef } from '../core/filters';
-import { isRaster, type AdjustmentLayer, type AdjustmentType, type RasterLayer } from '../core/layer';
+import {
+  arrangeLayer,
+  createClippingMask,
+  flipGroup,
+  groupLayers,
+  mergeGroup,
+  newGroup,
+  releaseClippingMask,
+  rotateGroup,
+  ungroupLayers,
+  visibleClipped,
+} from '../core/groupops';
+import { blockOf, siblingBelow, visibleRows } from '../core/groups';
+import { isGroup, isRaster, type AdjustmentLayer, type AdjustmentType, type GroupLayer, type RasterLayer } from '../core/layer';
 import {
   addMask,
   applyMask,
@@ -113,6 +126,20 @@ const rasterActive = () => isRaster(app.doc?.active ?? null);
 const hasMask = () => !!app.doc?.active?.mask;
 const isAdjustment = () => app.doc?.active?.kind === 'adjustment';
 const isText = () => app.doc?.active?.kind === 'text';
+const groupActive = () => isGroup(app.doc?.active ?? null);
+/** The active layer has a layer below it in its group to clip onto, and isn't clipped already. */
+const canClip = () => {
+  const d = app.doc;
+  const l = d?.active;
+  return !!d && !!l && !l.clip && !!siblingBelow(d.layers, l);
+};
+/** Merge Down's name for the active layer, as Photoshop words it. */
+const mergeLabel = () => {
+  const d = app.doc;
+  const l = d?.active;
+  if (!d || !l) return 'Merge Down';
+  return isGroup(l) ? 'Merge Group' : visibleClipped(d, l).length ? 'Merge Clipping Mask' : 'Merge Down';
+};
 
 /** Wraps a document operation: finishes the current tool first and shows OpError messages. */
 function op(fn: (d: Doc) => unknown) {
@@ -133,10 +160,21 @@ function op(fn: (d: Doc) => unknown) {
 function rasterOp(fn: (d: Doc, l: RasterLayer) => unknown) {
   return op((d) => {
     const l = d.active;
+    if (isGroup(l)) throw new OpError(`"${l.name}" is a group. Pick a layer inside it.`);
     if (!isRaster(l)) throw new OpError('Select a pixel or type layer first.');
     if (l.locked) throw new OpError(`"${l.name}" is locked.`);
     return fn(d, l);
   });
+}
+
+/** Like rasterOp, but on a group: `group` does it to everything in the group together. */
+function rasterOrGroupOp(fn: (d: Doc, l: RasterLayer) => unknown, group: (d: Doc, g: GroupLayer) => unknown) {
+  const raster = rasterOp(fn);
+  return async () => {
+    const d = app.doc;
+    if (isGroup(d?.active)) await op((doc) => group(doc, doc.active as GroupLayer))();
+    else await raster();
+  };
 }
 
 function layerOp(fn: (d: Doc, l: NonNullable<Doc['active']>) => unknown) {
@@ -208,21 +246,20 @@ async function placeFiles() {
   }
 }
 
+/** Moves the active layer (a group with everything in it) among the rows of the Layers panel, into and out of groups. */
 function arrange(where: 'front' | 'forward' | 'backward' | 'back') {
   const labels = { front: 'Bring to Front', forward: 'Bring Forward', backward: 'Send Backward', back: 'Send to Back' };
-  return layerOp((d, l) => {
-    const i = d.indexOf(l);
-    const n = d.layers.length;
-    const to = where === 'front' ? n - 1 : where === 'back' ? 0 : where === 'forward' ? i + 1 : i - 1;
-    if (to < 0 || to >= n || to === i) return;
-    d.moveLayer(l, to, labels[where]);
-  });
+  return layerOp((d, l) => arrangeLayer(d, l, where, labels[where]));
 }
 
+/** Selects the layer one row up (1) or down (-1) in the Layers panel, as Photoshop's Alt+] and Alt+[ do. */
 function selectNeighbour(dir: 1 | -1) {
   const d = app.doc;
   if (!d?.active) return;
-  const next = d.layers[d.indexOf(d.active) + dir];
+  const rows = visibleRows(d.layers);
+  const i = rows.indexOf(d.active);
+  // (a layer folded away in a group: its neighbours in the list)
+  const next = i < 0 ? d.layers[d.indexOf(d.active) + dir] : rows[i - dir];
   if (next) d.setActive(next.id);
 }
 
@@ -367,12 +404,12 @@ export function registerCommands() {
     { id: 'brush.flipH', label: 'Flip Brush Horizontally', key: 'Shift+X', icon: 'flip-h', enabled: hasCustomBrush, run: () => orientBrush(app, 'h') },
     { id: 'brush.flipV', label: 'Flip Brush Vertically', key: 'Shift+Y', icon: 'flip-v', enabled: hasCustomBrush, run: () => orientBrush(app, 'v') },
     { id: 'brush.turn', label: 'Rotate Brush 90° Clockwise', key: 'Shift+Q', icon: 'rotate-cw', enabled: hasCustomBrush, run: () => orientBrush(app, 'turn') },
-    { id: 'edit.freeTransform', label: 'Free Transform', key: 'Mod+T', icon: 'transform', enabled: () => rasterActive() && app.tool.id !== 'transform', run: freeTransform },
-    { id: 'layer.flipH', label: 'Flip Horizontal', icon: 'flip-h', enabled: rasterActive, run: rasterOp((d, l) => flipLayer(d, l, 'h')) },
-    { id: 'layer.flipV', label: 'Flip Vertical', icon: 'flip-v', enabled: rasterActive, run: rasterOp((d, l) => flipLayer(d, l, 'v')) },
-    { id: 'layer.rotateCW', label: 'Rotate 90° Clockwise', icon: 'rotate-cw', enabled: rasterActive, run: rasterOp((d, l) => rotateLayer(d, l, 90)) },
-    { id: 'layer.rotateCCW', label: 'Rotate 90° Counter Clockwise', icon: 'rotate-ccw', enabled: rasterActive, run: rasterOp((d, l) => rotateLayer(d, l, -90)) },
-    { id: 'layer.rotate180', label: 'Rotate 180°', enabled: rasterActive, run: rasterOp((d, l) => rotateLayer(d, l, 180)) },
+    { id: 'edit.freeTransform', label: 'Free Transform', key: 'Mod+T', icon: 'transform', enabled: () => (rasterActive() || groupActive()) && app.tool.id !== 'transform', run: freeTransform },
+    { id: 'layer.flipH', label: 'Flip Horizontal', icon: 'flip-h', enabled: () => rasterActive() || groupActive(), run: rasterOrGroupOp((d, l) => flipLayer(d, l, 'h'), (d, g) => flipGroup(d, g, 'h')) },
+    { id: 'layer.flipV', label: 'Flip Vertical', icon: 'flip-v', enabled: () => rasterActive() || groupActive(), run: rasterOrGroupOp((d, l) => flipLayer(d, l, 'v'), (d, g) => flipGroup(d, g, 'v')) },
+    { id: 'layer.rotateCW', label: 'Rotate 90° Clockwise', icon: 'rotate-cw', enabled: () => rasterActive() || groupActive(), run: rasterOrGroupOp((d, l) => rotateLayer(d, l, 90), (d, g) => rotateGroup(d, g, 90)) },
+    { id: 'layer.rotateCCW', label: 'Rotate 90° Counter Clockwise', icon: 'rotate-ccw', enabled: () => rasterActive() || groupActive(), run: rasterOrGroupOp((d, l) => rotateLayer(d, l, -90), (d, g) => rotateGroup(d, g, -90)) },
+    { id: 'layer.rotate180', label: 'Rotate 180°', enabled: () => rasterActive() || groupActive(), run: rasterOrGroupOp((d, l) => rotateLayer(d, l, 180), (d, g) => rotateGroup(d, g, 180)) },
     { id: 'edit.prefs', label: 'Preferences…', key: 'Mod+K', icon: 'gear', run: () => preferencesDialog() },
 
     // Image
@@ -414,8 +451,14 @@ export function registerCommands() {
     { id: 'layer.duplicate', label: 'Duplicate Layer', icon: 'duplicate', enabled: hasLayer, run: op((d) => duplicateActive(d)) },
     { id: 'layer.viaCopy', label: 'Layer via Copy', key: 'Mod+J', enabled: hasLayer, run: op((d) => layerVia(d, false)) },
     { id: 'layer.viaCut', label: 'Layer via Cut', key: 'Mod+Shift+J', enabled: hasSel, run: op((d) => layerVia(d, true)) },
-    { id: 'layer.delete', label: 'Delete Layer', icon: 'layer-delete', enabled: () => !!app.doc?.active && app.doc.layers.length > 1, run: op((d) => deleteActive(d)) },
+    { id: 'layer.delete', label: 'Delete Layer', icon: 'layer-delete', enabled: () => !!app.doc?.active && blockOf(app.doc.layers, app.doc.active).length < app.doc.layers.length, run: op((d) => deleteActive(d)) },
     { id: 'layer.properties', label: 'Rename Layer…', enabled: hasLayer, run: renameLayer },
+    // layer groups and clipping masks
+    { id: 'layer.newGroup', label: 'New Group', icon: 'folder-add', enabled: hasDoc, run: op((d) => newGroup(d)) },
+    { id: 'layer.group', label: 'Group Layers', key: 'Mod+G', icon: 'folder', enabled: hasLayer, run: op((d) => groupLayers(d)) },
+    { id: 'layer.ungroup', label: 'Ungroup Layers', key: 'Mod+Shift+G', enabled: groupActive, run: op((d) => ungroupLayers(d)) },
+    { id: 'layer.clip', label: 'Create Clipping Mask', icon: 'clip', enabled: canClip, run: layerOp((d, l) => createClippingMask(d, l)) },
+    { id: 'layer.unclip', label: 'Release Clipping Mask', icon: 'clip', enabled: () => !!app.doc?.active?.clip, run: layerOp((d, l) => releaseClippingMask(d, l)) },
     {
       id: 'layer.editAdjustment',
       label: 'Adjustment Settings…',
@@ -439,8 +482,8 @@ export function registerCommands() {
       checked: () => !!app.doc?.editMask,
       run: layerOp((d, l) => {
         if (!l.mask) return;
-        if (l.kind === 'adjustment') {
-          toast('Adjustment layers can only be painted through their mask.');
+        if (l.kind === 'adjustment' || l.kind === 'group') {
+          toast(`${l.kind === 'group' ? 'Groups' : 'Adjustment layers'} can only be painted through their mask.`);
           return;
         }
         d.editMask = !d.editMask;
@@ -458,7 +501,7 @@ export function registerCommands() {
     { id: 'layer.mask.apply', label: 'Apply Layer Mask', enabled: () => hasMask() && rasterActive(), run: layerOp((d, l) => applyMask(d, l)) },
     { id: 'layer.mask.delete', label: 'Delete Layer Mask', enabled: hasMask, run: layerOp((d, l) => deleteMask(d, l)) },
     { id: 'layer.mask.load', label: 'Load Mask as Selection', enabled: hasMask, run: layerOp((d, l) => selectionFromLayer(d, l, true)) },
-    { id: 'layer.selectPixels', label: 'Select Layer Pixels', enabled: rasterActive, run: layerOp((d, l) => selectionFromLayer(d, l, false)) },
+    { id: 'layer.selectPixels', label: 'Select Layer Pixels', enabled: () => rasterActive() || groupActive(), run: layerOp((d, l) => selectionFromLayer(d, l, false)) },
     { id: 'layer.rasterize', label: 'Rasterize Type', enabled: isText, run: layerOp((d, l) => rasterizeLayer(d, l)) },
     { id: 'layer.front', label: 'Bring to Front', key: 'Mod+Shift+]', enabled: hasLayer, run: arrange('front') },
     { id: 'layer.forward', label: 'Bring Forward', key: 'Mod+]', enabled: hasLayer, run: arrange('forward') },
@@ -495,7 +538,7 @@ export function registerCommands() {
       enabled: hasLayer,
       run: layerOp((d, l) => d.updateProps(l, { visible: !l.visible }, l.visible ? 'Hide Layer' : 'Show Layer')),
     },
-    { id: 'layer.mergeDown', label: 'Merge Down', key: 'Mod+E', icon: 'merge', enabled: hasLayer, run: op((d) => mergeDown(d)) },
+    { id: 'layer.mergeDown', label: 'Merge Down', key: 'Mod+E', icon: 'merge', enabled: hasLayer, run: op((d) => (isGroup(d.active) ? mergeGroup(d) : mergeDown(d))) },
     { id: 'layer.mergeVisible', label: 'Merge Visible', key: 'Mod+Shift+E', enabled: hasDoc, run: op((d) => mergeVisible(d)) },
 
     // Select
@@ -982,13 +1025,14 @@ export const MENUS: MenuDef[] = [
       const l = app.doc?.active;
       return [
         item('layer.new'),
+        item('layer.newGroup'),
         item('layer.newTilemap'),
         { label: 'New Adjustment Layer', icon: 'adjust', submenu: () => adjItems('layer.adj') },
         item('layer.viaCopy'),
         item('layer.viaCut'),
         sep,
-        item('layer.duplicate'),
-        item('layer.delete'),
+        item('layer.duplicate', { label: groupActive() ? 'Duplicate Group' : 'Duplicate Layer' }),
+        item('layer.delete', { label: groupActive() ? 'Delete Group' : 'Delete Layer' }),
         item('layer.properties'),
         item('layer.editAdjustment', { hidden: !isAdjustment() }),
         sep,
@@ -1011,10 +1055,13 @@ export const MENUS: MenuDef[] = [
             item('layer.mask.load'),
           ],
         },
+        l?.clip ? item('layer.unclip') : item('layer.clip'),
         item('layer.selectPixels'),
         item('layer.rasterize', { hidden: !isText() }),
         ...tilemapItems(),
         sep,
+        item('layer.group'),
+        item('layer.ungroup'),
         {
           label: 'Arrange',
           submenu: () => [item('layer.front'), item('layer.forward'), item('layer.backward'), item('layer.back'), sep, item('layer.selectAbove'), item('layer.selectBelow')],
@@ -1025,7 +1072,7 @@ export const MENUS: MenuDef[] = [
         item('anim.shared'),
         item('layer.reference'),
         sep,
-        item('layer.mergeDown'),
+        item('layer.mergeDown', { label: mergeLabel() }),
         item('layer.mergeVisible'),
         item('image.flatten'),
       ];
