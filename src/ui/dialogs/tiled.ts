@@ -4,6 +4,7 @@
 import { app } from '../../app/app';
 import { saveSettings, settings } from '../../app/settings';
 import type { Doc } from '../../core/doc';
+import { isShown } from '../../core/groups';
 import { isRaster } from '../../core/layer';
 import { imgCanvas } from '../../core/ops';
 import { loadedKey } from '../../core/tilesync';
@@ -27,7 +28,7 @@ function sources(d: Doc, each: boolean): Source[] {
   const read = (c: HTMLCanvasElement) => c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height);
   if (!each) return [{ name: stripExt(d.name) || 'Tiles', img: read(d.renderFrame(d.frameIndex)) }];
   const out: Source[] = [];
-  for (const l of d.layers) if (isRaster(l) && l.visible) out.push({ name: l.name, img: read(d.renderFrame(d.frameIndex, (x) => x === l)) });
+  for (const l of d.layers) if (isRaster(l) && isShown(l)) out.push({ name: l.name, img: read(d.renderFrame(d.frameIndex, (x) => x === l)) });
   return out;
 }
 

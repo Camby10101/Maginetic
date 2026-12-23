@@ -7,6 +7,7 @@ import { parseHex, toHex } from '../../core/color';
 import type { Doc } from '../../core/doc';
 import { rafThrottle } from '../../core/events';
 import { clamp } from '../../core/geom';
+import { placeAbove } from '../../core/groups';
 import { AdjustmentLayer, createMask, type AdjustmentSpec, type AdjustmentType } from '../../core/layer';
 import { RegionEdit } from '../../core/ops';
 import { pickColor } from '../colorpicker';
@@ -733,7 +734,11 @@ export async function newAdjustmentLayer(type: AdjustmentType) {
   if (doc.selection.active) mask.ctx.drawImage(doc.selection.canvas, 0, 0);
   layer.mask = mask;
   const hist = compositeHistogram(doc);
-  const at = doc.active ? doc.indexOf(doc.active) + 1 : doc.layers.length;
+  // just above the active layer, as a new layer goes (into an open group, inside a clipping mask)
+  const place = placeAbove(doc.layers, doc.active);
+  layer.parent = place.parent;
+  layer.clip = place.clip;
+  const at = place.index;
   let ok = true;
   if (def.controls.length) {
     doc.layers.splice(at, 0, layer);

@@ -730,6 +730,8 @@ export function duplicateActive(doc: Doc) {
   if (isGroup(l)) {
     // a group comes with copies of everything inside it, right above the original
     const copies = duplicateBlock(doc.layers, l);
+    // right above the original, inside a clipping mask when that's where it lands (as Photoshop's copies are)
+    copies[copies.length - 1].clip = l.clip || landsInClip(doc.layers, doc.indexOf(l) + 1, l.parent);
     const bytes = copies.reduce((n, c) => n + (isRaster(c) ? c.canvas.width * c.canvas.height * 4 : 0), 0);
     doc.rearrange(
       'Duplicate Group',
@@ -743,6 +745,7 @@ export function duplicateActive(doc: Doc) {
     return;
   }
   const d = duplicateLayer(l!);
+  d.clip = l!.clip || landsInClip(doc.layers, doc.indexOf(l!) + 1, l!.parent);
   doc.addLayer(d, doc.indexOf(l!) + 1, 'Duplicate Layer');
 }
 
@@ -1099,7 +1102,7 @@ export function deleteMask(doc: Doc, layer: Layer) {
 
 export function applyMask(doc: Doc, layer: Layer) {
   if (!layer.mask) fail('This layer has no mask.');
-  if (!isRaster(layer)) fail('Adjustment layers keep their mask; there are no pixels to apply it to.');
+  if (!isRaster(layer)) fail(`${isGroup(layer) ? 'Groups' : 'Adjustment layers'} keep their mask; there are no pixels to apply it to.`);
   const l = layer as RasterLayer;
   doc.structural(
     'Apply Layer Mask',
@@ -1165,9 +1168,14 @@ export function selectionFromLayer(doc: Doc, layer: Layer, useMask: boolean) {
   } else if (isRaster(layer)) {
     s.ctx.drawImage(layer.canvas, layer.x, layer.y);
   } else if (isGroup(layer)) {
-    // a group's pixels: everything showing inside it, each layer with its mask
+    // A group's pixels: those of every layer showing inside it, each with its mask, whether or not the group itself
+    // is hidden (as for a single layer). A clipped layer shows only inside its base, which is already there.
+    const shows = (l: Layer) => {
+      for (let p: Layer | null = l; p && p !== layer; p = p.parent) if (!p.visible) return false;
+      return true;
+    };
     for (const l of blockOf(doc.layers, layer)) {
-      if (!isRaster(l) || !isShown(l)) continue;
+      if (!isRaster(l) || !shows(l) || clipBase(doc.layers, l)) continue;
       s.ctx.drawImage(pixelsWithMask(l), l.x, l.y);
     }
   } else fail('Adjustment layers have no pixels.');

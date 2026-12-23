@@ -25,7 +25,7 @@ export function defaultTileSize(): { w: number; h: number } {
 function convertWhy(d: Doc): string | null {
   const l = d.active;
   if (!l) return 'select a layer first.';
-  if (!isRaster(l)) return 'adjustment layers have no pixels to make tiles from.';
+  if (!isRaster(l)) return l.kind === 'group' ? 'a group has no pixels of its own: pick a layer inside it.' : 'adjustment layers have no pixels to make tiles from.';
   if (l.kind === 'text') return "type layers can't be tilemaps: rasterize the type first (Layer › Rasterize Type).";
   if (l.tilemap) return 'this layer is a tilemap layer already.';
   return null;
