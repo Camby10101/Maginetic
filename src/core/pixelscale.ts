@@ -679,3 +679,74 @@ export function transformPixelArtMask(art: Img | PixelArtSource, mask: Img, m: M
   else nearestInto(words(out), w, h, s, toArt(m), px);
   return out;
 }
+
+// ---------- Image Size's Pixel art (clean) ----------
+
+/** How a whole document resizes the Pixel art (clean) way: which source column and row each output one shows. */
+export interface PixelArtMaps {
+  cols: Int32Array;
+  rows: Int32Array;
+  /** The document's size before and after. */
+  sw: number;
+  sh: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * The column and row maps (see resizeMap) that resize a w0 × h0 document to w × h, worked out from pictures of it
+ * (its frames, flattened): every layer, mask and frame is then resized by the same maps, so they stay in line.
+ */
+export function pixelArtMaps(frames: Img[], w: number, h: number): PixelArtMaps {
+  const sw = frames[0].width;
+  const sh = frames[0].height;
+  const n = frames.length;
+  // the frames one under another for the columns (each row a line of its own), side by side for the rows
+  const tall = blank(sw, sh * n);
+  const wide = blank(sw * n, sh);
+  frames.forEach((f, i) => {
+    tall.data.set(f.data.subarray(0, sw * sh * 4), i * sw * sh * 4);
+    for (let y = 0; y < sh; y++) wide.data.set(f.data.subarray(y * sw * 4, (y + 1) * sw * 4), (y * sw * n + i * sw) * 4);
+  });
+  return { cols: resizeMap(preparePixelArt(tall), 0, w), rows: resizeMap(preparePixelArt(wide), 1, h), sw, sh, w, h };
+}
+
+/**
+ * Which source column output column i shows (or row: map, n source columns, size output ones). Columns beyond the
+ * document's edges, where a layer can reach, go by nearest neighbour at the same scale.
+ */
+function sourceAt(map: Int32Array, n: number, size: number, i: number): number {
+  if (i >= 0 && i < size) return map[i];
+  const k = size / n;
+  return i < 0 ? Math.floor((i + 0.5) / k) : n + Math.floor((i - size + 0.5) / k);
+}
+
+/** The output columns [a, b) showing source columns from..from + len - 1 (one run, as the maps only go up). */
+function outputSpan(map: Int32Array, n: number, size: number, from: number, len: number): [number, number] {
+  let a = Math.floor((from * size) / n) - 2;
+  while (sourceAt(map, n, size, a) >= from) a--;
+  while (sourceAt(map, n, size, a) < from) a++;
+  let b = a;
+  while (sourceAt(map, n, size, b) < from + len) b++;
+  return [a, b];
+}
+
+/**
+ * A picture lying at (x, y) in a document resized by `maps`: its pixels at the new size and where they lie, or null
+ * when shrinking leaves nothing of it.
+ */
+export function remapPlaced(src: Img, x: number, y: number, maps: PixelArtMaps): { img: Img; x: number; y: number } | null {
+  const [x0, x1] = outputSpan(maps.cols, maps.sw, maps.w, x, src.width);
+  const [y0, y1] = outputSpan(maps.rows, maps.sh, maps.h, y, src.height);
+  if (x1 <= x0 || y1 <= y0) return null;
+  const w = x1 - x0;
+  const out = blank(w, y1 - y0);
+  const o = words(out);
+  const px = words(src);
+  const cols = Int32Array.from({ length: w }, (_, i) => sourceAt(maps.cols, maps.sw, maps.w, x0 + i) - x);
+  for (let oy = y0; oy < y1; oy++) {
+    const row = (sourceAt(maps.rows, maps.sh, maps.h, oy) - y) * src.width;
+    for (let i = 0; i < w; i++) o[(oy - y0) * w + i] = px[row + cols[i]];
+  }
+  return { img: out, x: x0, y: y0 };
+}

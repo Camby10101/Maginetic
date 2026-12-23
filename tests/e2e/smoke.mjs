@@ -2699,6 +2699,73 @@ async function filesWorkflow() {
       await page.keyboard.press('Control+z');
     });
 
+    await part('Image Size with Pixel art (clean)', async () => {
+      // the background the dialog remembers (later parts count on it), all of it covered here
+      await newDoc('Box', '8', '8');
+      /** Fills rects ([colour, x, y, w, h]) on the active layer. */
+      const fill = (rects) =>
+        page.evaluate((rects) => {
+          const d = window.__maginetic.doc;
+          const l = d.activeRaster;
+          for (const [c, x, y, w, h] of rects) {
+            l.ctx.fillStyle = c;
+            l.ctx.fillRect(x - l.x, y - l.y, w, h);
+          }
+          d.markPixels(null);
+        }, rects);
+      // an 8 x 8 box filling the picture: a black outline and red inside, and on a layer above it a 2 x 1 blue highlight
+      await fill([
+        ['#000000', 0, 0, 8, 8],
+        ['#ff0000', 1, 1, 6, 6],
+      ]);
+      const layers = await page.evaluate(() => window.__maginetic.doc.layers.length);
+      await page.keyboard.press('Control+Shift+n');
+      await until(page, () => page.evaluate((n) => window.__maginetic.doc.layers.length === n + 1, layers));
+      await fill([['#0000ff', 2, 3, 2, 1]]);
+      /** The picture as rows of K(black), R(ed), B(lue), ? (another colour) and . (empty). */
+      const grid = async () => {
+        const f = await flatPixels(page);
+        const out = [];
+        for (let y = 0; y < f.h; y++) {
+          let row = '';
+          for (let x = 0; x < f.w; x++) {
+            const [r, g, b, a] = f.px.slice((y * f.w + x) * 4, (y * f.w + x) * 4 + 4);
+            row += a < 128 ? '.' : r > 200 && g < 60 && b < 60 ? 'R' : b > 200 && r < 60 && g < 60 ? 'B' : r + g + b < 30 ? 'K' : '?';
+          }
+          out.push(row);
+        }
+        return out;
+      };
+      const before = await grid();
+      check(same(before, ['KKKKKKKK', 'KRRRRRRK', 'KRRRRRRK', 'KRBBRRRK', 'KRRRRRRK', 'KRRRRRRK', 'KRRRRRRK', 'KKKKKKKK']), `an 8 x 8 box with its highlight on a layer of its own (${before.join(' ')})`);
+      /** Image Size to `width` (the height follows), with the Resample choice it offers. */
+      const resize = async (width) => {
+        await page.keyboard.press('Control+Alt+i');
+        await page.waitForSelector('.dialog');
+        const resample = (await page.locator('.dialog .dropdown').filter({ hasText: /Pixel art|Nearest|Bicubic|Bilinear/ }).first().textContent()).trim();
+        await nums().nth(0).fill(String(width));
+        await nums().nth(0).press('Enter');
+        await page.waitForSelector('.dialog', { state: 'detached' });
+        await until(page, async () => (await docInfo(page)).w === width);
+        return { resample, after: await grid() };
+      };
+      const up = await resize(12);
+      const g = up.after;
+      const ring = g.length === 12 && g[0] === 'K'.repeat(12) && g[11] === 'K'.repeat(12) && g.slice(1, 11).every((r) => /^K[RB]{10}K$/.test(r));
+      const blue = g.join('').split('B').length - 1;
+      check(up.resample === 'Pixel art (clean)', `Image Size offers Pixel art (clean) for a small picture (${up.resample})`);
+      check(ring && !g.join('').includes('?'), `at 150% the box comes out 12 x 12 with its outline one pixel wide and no new colours (${g.join(' ')})`);
+      check(blue === 3 || blue === 6, `and the highlight on its own layer grows with the box, to ${blue} px`);
+      await page.keyboard.press('Control+z');
+      check(same(await grid(), before), 'Ctrl+Z puts the 8 x 8 box back');
+      const d = (await resize(4)).after;
+      check(
+        d.length === 4 && d[0] === 'KKKK' && d[3] === 'KKKK' && /^K[RB]{2}K$/.test(d[1]) && /^K[RB]{2}K$/.test(d[2]) && d.join('').includes('B'),
+        `at 50% it comes out 4 x 4 with the outline whole and the highlight kept (${d.join(' ')})`,
+      );
+      await page.keyboard.press('Control+z');
+    });
+
     await part('sums in Levels and Curves', async () => {
       const shown = await newDoc('Gray', '8*8', '8*8');
       await setFg(50, 50, 50);

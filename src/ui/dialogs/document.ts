@@ -7,7 +7,7 @@ import { toRGBs } from '../../core/palette';
 import type { RGB } from '../../core/color';
 import type { Doc } from '../../core/doc';
 import { isRaster, RasterLayer } from '../../core/layer';
-import { canvasSize, resizeImage, rotateDocument, type Interp } from '../../core/ops';
+import { canvasSize, cleanResizable, resizeImage, rotateDocument, type Interp } from '../../core/ops';
 import { Dialog, row } from '../dialog';
 import { fmtBytes, h } from '../dom';
 import { toast } from '../feedback';
@@ -373,6 +373,7 @@ const INTERPS: { value: Interp; label: string }[] = [
   { value: 'bicubic', label: 'Bicubic (smooth)' },
   { value: 'bilinear', label: 'Bilinear' },
   { value: 'nearest', label: 'Nearest neighbour (hard edges)' },
+  { value: 'pixel', label: 'Pixel art (clean)' },
 ];
 
 export async function imageSizeDialog() {
@@ -384,7 +385,7 @@ export async function imageSizeDialog() {
   let w = W0;
   let hh = H0;
   let link = true;
-  let interp: Interp = Math.max(W0, H0) <= 512 ? 'nearest' : 'bicubic';
+  let interp: Interp = Math.max(W0, H0) <= 512 ? 'pixel' : 'bicubic';
   const dlg = new Dialog<boolean>('Image Size', { icon: 'image', width: 420 });
   const pct = h('span', { class: 'form-hint' });
   const wf = new NumberField({ min: 1, max: MAX_SIDE, value: w, width: 76, onChange: (v) => setW(v) });
@@ -418,7 +419,8 @@ export async function imageSizeDialog() {
     (k) => {
       w = Math.max(1, Math.round(W0 * k));
       hh = Math.max(1, Math.round(H0 * k));
-      if (k >= 2 && Math.max(W0, H0) <= 1024) {
+      // whole multiples keep hard edges (Pixel art (clean) gives the same pixels there as Nearest neighbour)
+      if (k >= 2 && Math.max(W0, H0) <= 1024 && interp !== 'pixel') {
         interp = 'nearest';
         interpSel.set(interp);
       }
@@ -431,13 +433,14 @@ export async function imageSizeDialog() {
     row('', linkBox.el),
     row('Quick scale', scaleBtns.el),
     row('Resample', interpSel.el),
-    h('div', { class: 'form-hint' }, 'Use Nearest neighbour to scale pixel art without blurring.'),
+    h('div', { class: 'form-hint' }, 'Pixel art (clean) and Nearest neighbour scale pixel art without blurring. Pixel art (clean) also keeps outlines one pixel wide and small details when shrinking.'),
     pct,
   );
   dlg.button('Cancel', false);
   dlg.button('OK', true, { primary: true });
   show();
   if (!(await dlg.open())) return;
+  if (interp === 'pixel' && !cleanResizable(doc)) toast('Pixel art (clean) works on images up to 512 × 512 pixels, so this was resampled as Nearest neighbour.');
   resizeImage(doc, w, hh, interp);
 }
 

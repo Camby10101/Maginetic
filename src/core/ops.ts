@@ -17,7 +17,18 @@ import {
   type Layer,
   type LayerMask,
 } from './layer';
-import { preparePixelArt, scale2x, scale3x, transformPixelArt, transformPixelArtMask, type Img, type PixelArtSource } from './pixelscale';
+import {
+  CLEAN_MAX_PIXELS,
+  pixelArtMaps,
+  preparePixelArt,
+  remapPlaced,
+  scale2x,
+  scale3x,
+  transformPixelArt,
+  transformPixelArtMask,
+  type Img,
+  type PixelArtSource,
+} from './pixelscale';
 import { countImageColors, gridSize, nearColorMap, normalGrid, remapColors, shrinkPlaced, shrinkToGrid, type Grid } from './pixelsize';
 import { Selection } from './selection';
 import { offsetSlices, transformSlices } from './slices';
@@ -218,7 +229,29 @@ export function resizeImage(doc: Doc, w: number, h: number, interp: Interp) {
   h = Math.max(1, Math.round(h));
   if (w === doc.width && h === doc.height) return;
   if (w * h > 268_000_000) fail('That size is too large. Images can be up to about 268 megapixels.');
-  transformDocument(doc, 'Image Size', 'image', [w / doc.width, 0, 0, h / doc.height, 0, 0], w, h, interp);
+  const clean = interp === 'pixel' ? cleanResampler(doc, w, h) : undefined;
+  transformDocument(doc, 'Image Size', 'image', [w / doc.width, 0, 0, h / doc.height, 0, 0], w, h, interp === 'pixel' ? 'nearest' : interp, clean);
+}
+
+/** Whether Image Size can resize this document the Pixel art (clean) way (bigger ones are resampled as Nearest). */
+export const cleanResizable = (doc: Doc) => doc.width * doc.height <= CLEAN_MAX_PIXELS;
+
+/**
+ * Image Size's Pixel art (clean): every layer, mask, frame and the selection resized by the same column and row maps,
+ * worked out from the flattened picture (up to 16 of its frames, spread through the animation), so all stay in line.
+ */
+function cleanResampler(doc: Doc, w: number, h: number): Resampler | undefined {
+  if (!cleanResizable(doc)) return undefined;
+  const n = doc.frames.length;
+  const take = Math.max(1, Math.min(n, 16, Math.floor(1_048_576 / (doc.width * doc.height))));
+  const frames: Img[] = [];
+  for (let i = 0; i < take; i++) frames.push(pixelsOf(doc.renderFrame(Math.floor((i * n) / take))));
+  const maps = pixelArtMaps(frames, w, h);
+  const place = (src: HTMLCanvasElement, x: number, y: number): Placed | null => {
+    const r = remapPlaced(pixelsOf(src), x, y, maps);
+    return r && { canvas: imgCanvas(r.img), x: r.x, y: r.y };
+  };
+  return { layer: place, masks: true, plane: (src) => place(src, 0, 0)?.canvas ?? createCanvas(w, h).canvas };
 }
 
 /** An image from pixelscale as a canvas. */
