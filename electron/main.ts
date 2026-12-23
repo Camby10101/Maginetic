@@ -27,6 +27,12 @@ const SUPPORTED_EXT = new Set([
 ]);
 // Formats the app saves in place, so opening one approves writing back to it.
 const SAVES_IN_PLACE = new Set(['.mgn', '.psd', '.aseprite', '.ase']);
+// Brush sets travel as .zip files: an open dialog that offers them (Import Brushes) may read them, nothing else.
+const BRUSH_ZIP = new Set(['.zip']);
+// Import Brushes from a folder reads at most this many pictures, this big each and this much in all.
+const FOLDER_MAX_FILES = 1000;
+const FOLDER_MAX_FILE = 64 * 1024 * 1024;
+const FOLDER_MAX_BYTES = 256 * 1024 * 1024;
 // What may be written into a folder picked for an export (frames as PNGs and their data files).
 const FOLDER_EXT = new Set(['.png', '.json', '.tres', '.tsx', '.tmx', '.txt']);
 // Sites the app may open in the user's browser.
@@ -178,10 +184,10 @@ function createWindow() {
 type FileFilter = { name: string; extensions: string[] };
 interface OpenedFile { path: string; name: string; data: Uint8Array }
 
-function readForRenderer(p: string): OpenedFile {
+function readForRenderer(p: string, also?: Set<string>): OpenedFile {
   const full = path.resolve(p);
   const ext = path.extname(full).toLowerCase();
-  if (!SUPPORTED_EXT.has(ext)) throw new Error(`Unsupported file type: ${ext}`);
+  if (!SUPPORTED_EXT.has(ext) && !also?.has(ext)) throw new Error(`Unsupported file type: ${ext}`);
   const data = fs.readFileSync(full);
   if (SAVES_IN_PLACE.has(ext)) writablePaths.add(full.toLowerCase());
   return { path: full, name: path.basename(full), data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) };
@@ -196,11 +202,52 @@ function registerIpc() {
       filters: opts?.filters,
     });
     if (res.canceled) return [];
+    const also = opts?.filters?.some((f) => f.extensions?.includes('zip')) ? BRUSH_ZIP : undefined;
     const files: OpenedFile[] = [];
     for (const p of res.filePaths) {
-      try { files.push(readForRenderer(p)); } catch { /* skip unreadable */ }
+      try { files.push(readForRenderer(p, also)); } catch { /* skip unreadable */ }
     }
     return files;
+  });
+
+  // Import Brushes from a folder: the pictures in it and in the folders inside it (one level down; each of those
+  // folders makes a set of its own, as in Pixelorama). Nothing here is approved for writing.
+  ipcMain.handle('dialog:openFolderImages', async (_e, opts: { title?: string }) => {
+    if (!win) return null;
+    const res = await dialog.showOpenDialog(win, { title: opts?.title ?? 'Choose a Folder', properties: ['openDirectory'] });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const dir = path.resolve(res.filePaths[0]);
+    const files: (OpenedFile & { folder: string | null })[] = [];
+    let bytes = 0;
+    let more = false;
+    const byName = (a: fs.Dirent, b: fs.Dirent) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    const read = async (d: string, folder: string | null) => {
+      const entries = (await fs.promises.readdir(d, { withFileTypes: true })).sort(byName);
+      const inner: fs.Dirent[] = [];
+      for (const e of entries) {
+        if (e.name.startsWith('.')) continue;
+        if (e.isDirectory()) inner.push(e);
+        if (!e.isFile() || !SUPPORTED_EXT.has(path.extname(e.name).toLowerCase())) continue;
+        const p = path.join(d, e.name);
+        const size = (await fs.promises.stat(p)).size;
+        if (size > FOLDER_MAX_FILE) continue;
+        if (files.length >= FOLDER_MAX_FILES || bytes + size > FOLDER_MAX_BYTES) {
+          more = true;
+          return inner;
+        }
+        const data = await fs.promises.readFile(p);
+        bytes += data.byteLength;
+        files.push({ path: p, name: e.name, folder, data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength) });
+      }
+      return inner;
+    };
+    try {
+      const inner = await read(dir, null);
+      for (const e of inner) if (!more) await read(path.join(dir, e.name), e.name);
+    } catch (err) {
+      throw new Error(`The folder could not be read: ${(err as Error).message}`);
+    }
+    return { name: path.basename(dir), files, more };
   });
 
   ipcMain.handle('fs:readFile', async (_e, p: string) => readForRenderer(p));

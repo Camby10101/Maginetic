@@ -5,7 +5,7 @@ import '../styles/brushes.css';
 import type { App } from '../app/app';
 import { activeBrush, activeSet, brushOrient, brushSets, deleteBrush, selectBrush, updateBrushSet } from '../app/brushes';
 import { item } from '../app/commands';
-import { ALIGN_MODES, brushFrame, COLOR_MODES, type BrushSet, type LibBrush, type StrokeSettings } from '../core/brushlib';
+import { ALIGN_MODES, brushFrame, COLOR_MODES, FRAMES_MODES, type BrushSet, type LibBrush, type StrokeSettings } from '../core/brushlib';
 import { orientPixels, type BrushPixels } from '../core/brushes';
 import { createCanvas } from '../core/canvas';
 import type { OptSpec } from '../tools/tool';
@@ -120,6 +120,9 @@ function menuItems(app: App): MenuItem[] {
     item('brush.turn'),
     { sep: true },
     item('edit.defineBrush'),
+    item('edit.defineBrushFrames'),
+    item('edit.importBrushes'),
+    item('window.brushes', { label: 'Brushes Panel', icon: 'brush' }),
     { sep: true },
     {
       label: 'Delete Brush',
@@ -214,13 +217,20 @@ export const COLOR_OPT: OptSpec = {
   render: () => setSelect('Color', "How the brush's set is colored", COLOR_MODES, (s) => s.color, (v) => ({ color: v }), 100),
 };
 
-/** The custom brush's set options for a stroke: spacing (unless `spacing` is false), scatter and pattern alignment. */
-export function brushSetOpts(o: { spacing?: boolean } = {}): OptSpec[] {
+/**
+ * The custom brush's set options for a stroke: spacing (unless `spacing` is false), scatter and pattern alignment,
+ * and for an animated brush what its frames do (unless `frames` is false).
+ */
+export function brushSetOpts(o: { spacing?: boolean; frames?: boolean } = {}): OptSpec[] {
+  const animated = o.frames !== false && (activeBrush()?.brush.frames.length ?? 0) > 1;
   return [
     ...(o.spacing === false
       ? []
       : [{ type: 'custom', render: () => setNumber('spacing', 'Spacing', 'Pixels between stamps along the stroke (0 stamps at every pixel).') } as OptSpec]),
     { type: 'custom', render: () => setNumber('scatter', 'Scatter', 'How far each stamp may land from the pointer, at random. Window › Brushes sets how scattered stamps turn and how many land.') },
     { type: 'custom', render: () => setSelect('Pattern', 'Pattern alignment', ALIGN_MODES, (s) => s.stroke.align, (v) => ({ stroke: { align: v } }), 140) },
+    ...(animated
+      ? [{ type: 'custom', render: () => setSelect('Frames', "What the animated brush's frames do", FRAMES_MODES, (s) => s.stroke.frames, (v) => ({ stroke: { frames: v } }), 126) } as OptSpec]
+      : []),
   ];
 }

@@ -1,0 +1,71 @@
+{
+  "name": "Bricks and Stone",
+  "key": "bricks",
+  "pick": "one",
+  "stroke": {
+    "align": "canvas"
+  },
+  "palette": {
+    "h": "#d9714f",
+    "r": "#b5503f",
+    "s": "#8c3a3a",
+    "t": "#a14638",
+    "u": "#7a3135",
+    "m": "#6b5960",
+    "n": "#4a3d48",
+    "H": "#c9b8a6",
+    "S": "#9a8b82",
+    "T": "#6f6470",
+    "A": "#3e3846",
+    "W": "#c48a52",
+    "w": "#9c6638",
+    "x": "#6e4228"
+  },
+  "brushes": [
+    {
+      "name": "Red Bricks",
+      "rows": [
+        "hhhhhhhmrrrrrrrm",
+        "rrrrrrrmtttttttm",
+        "sssssssmuuuuuuum",
+        "nnnnnnnnnnnnnnnn",
+        "rrrmhhhhhhhmrrrr",
+        "tttmrrrrrrrmtttt",
+        "uuumsssssssmuuuu",
+        "nnnnnnnnnnnnnnnn"
+      ]
+    },
+    {
+      "name": "Stone Blocks",
+      "rows": [
+        "HHHHHHHHHHHHHHHA",
+        "HSSSSSSSSSSSSSTA",
+        "HSSSSSSSSSSSSSTA",
+        "HSSSSSSSSSSSSSTA",
+        "HSSSSSSSSSSSSSTA",
+        "HTTTTTTTTTTTTTTA",
+        "AAAAAAAAAAAAAAAA",
+        "HHHHHHHAHHHHHHHH",
+        "SSSSSSTAHSSSSSSS",
+        "SSSSSSTAHSSSSSSS",
+        "SSSSSSTAHSSSSSSS",
+        "SSSSSSTAHSSSSSSS",
+        "TTTTTTTAHTTTTTTT",
+        "AAAAAAAAAAAAAAAA"
+      ]
+    },
+    {
+      "name": "Planks",
+      "rows": [
+        "WWWWWWWWWWWWWWWW",
+        "wwwwwwwwwwwwwwww",
+        "wwwwwxwwwwwwwwww",
+        "xxxxxxxxxxxxxxxx",
+        "WWWWWWWWWWWWWWWW",
+        "wwwwwwwwwwwwwxww",
+        "wwwwwwwwwwwwwwww",
+        "xxxxxxxxxxxxxxxx"
+      ]
+    }
+  ]
+}

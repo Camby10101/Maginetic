@@ -1,5 +1,6 @@
-// Custom brushes: stamps cut from the picture with Edit › Define Brush from Selection. Their pixels are kept in
-// the settings, deflated and base64-encoded; painting uses them turned and flipped as the user chooses.
+// Custom brushes' pixels: trimming, cropping, turning and flipping them as the user chooses, and tinting them. The
+// library they live in is core/brushlib.ts; 0.6.0 kept them in the settings, deflated and base64-encoded (SavedBrush),
+// and they are read that way once to move them into the library.
 import { unzlibSync, zlibSync } from 'fflate';
 import { ORIENTS, swapsAxes } from './symmetry';
 

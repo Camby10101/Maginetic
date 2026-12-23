@@ -1,7 +1,7 @@
 // Animated PNG: an encoder for full-colour animations with real alpha (where a GIF has 256 colours and
 // on/off transparency), and a splitter that turns each frame of an APNG into a standalone PNG the browser
 // can decode, with where it goes, how long it shows and how it combines with the frame before. No DOM.
-import { zlibSync } from 'fflate';
+import { unzlibSync, zlibSync } from 'fflate';
 import { apngDelay, type Dispose, type FrameBox } from './animframes';
 
 const CRC_TABLE = (() => {
@@ -85,6 +85,77 @@ function filterRows(px: Uint8Array | Uint8ClampedArray, stride: number, x: numbe
     out.set(cand[best], r * (rowLen + 1) + 1);
   }
   return out;
+}
+
+/** Encodes straight RGBA pixels as a plain PNG, exactly (no canvas in between, so soft edges keep their colours). */
+export function encodePNGPixels(rgba: Uint8Array | Uint8ClampedArray, width: number, height: number): Uint8Array {
+  return concat([
+    SIGNATURE,
+    chunk('IHDR', concat([u32(width), u32(height), Uint8Array.from([8, 6, 0, 0, 0])])),
+    chunk('IDAT', zlibSync(filterRows(rgba, width * 4, 0, 0, width, height), { level: 9 })),
+    chunk('IEND', new Uint8Array(0)),
+  ]);
+}
+
+/**
+ * Decodes a plain 8-bit RGBA or RGB PNG (not interlaced) to straight RGBA exactly, as encodePNGPixels writes them; null
+ * for any other kind, which the browser's decoder reads instead.
+ */
+export function decodePNGPixels(b: Uint8Array): { width: number; height: number; data: Uint8ClampedArray } | null {
+  if (!isPNG(b)) return null;
+  const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let at = 8;
+  let w = 0;
+  let h = 0;
+  let channels = 0;
+  const idat: Uint8Array[] = [];
+  try {
+    while (at + 8 <= b.length) {
+      const len = view.getUint32(at);
+      const type = String.fromCharCode(b[at + 4], b[at + 5], b[at + 6], b[at + 7]);
+      const data = b.subarray(at + 8, at + 8 + len);
+      if (type === 'IHDR') {
+        w = view.getUint32(at + 8);
+        h = view.getUint32(at + 12);
+        const [depth, color, , , interlace] = data.subarray(8, 13);
+        if (depth !== 8 || interlace !== 0 || (color !== 6 && color !== 2)) return null;
+        channels = color === 6 ? 4 : 3;
+      } else if (type === 'IDAT') idat.push(data);
+      else if (type === 'acTL') return null;
+      else if (type === 'IEND') break;
+      at += 12 + len;
+    }
+    if (!w || !h || !idat.length || w * h > 1 << 24) return null;
+    const raw = unzlibSync(concat(idat));
+    const stride = w * channels;
+    if (raw.length < h * (stride + 1)) return null;
+    const cur = new Uint8Array(stride);
+    const prev = new Uint8Array(stride);
+    const out = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      const f = raw[y * (stride + 1)];
+      const row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+      for (let i = 0; i < stride; i++) {
+        const a = i >= channels ? cur[i - channels] : 0;
+        const c = i >= channels ? prev[i - channels] : 0;
+        const up = prev[i];
+        const pred = f === 1 ? a : f === 2 ? up : f === 3 ? (a + up) >> 1 : f === 4 ? paeth(a, up, c) : 0;
+        cur[i] = (row[i] + pred) & 255;
+      }
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        const s = x * channels;
+        out[o] = cur[s];
+        out[o + 1] = cur[s + 1];
+        out[o + 2] = cur[s + 2];
+        out[o + 3] = channels === 4 ? cur[s + 3] : 255;
+      }
+      prev.set(cur);
+    }
+    return { width: w, height: h, data: out };
+  } catch {
+    return null;
+  }
 }
 
 export interface ApngFrame {

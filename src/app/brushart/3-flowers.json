@@ -1,0 +1,103 @@
+{
+  "name": "Flowers",
+  "key": "flowers",
+  "pick": "random",
+  "stroke": {
+    "spacing": 7,
+    "scatter": 4,
+    "turn": "flip",
+    "density": 80
+  },
+  "palette": {
+    "g": "#2c6a43",
+    "h": "#4f9a4a",
+    "k": "#1d4436",
+    "w": "#f6f2e6",
+    "v": "#c9c0d8",
+    "y": "#f5cf4d",
+    "o": "#d98a2c",
+    "r": "#e0484d",
+    "R": "#ff8a7a",
+    "m": "#9e2445",
+    "u": "#5d7fe6",
+    "U": "#9fc0ff",
+    "n": "#3a4bb0",
+    "p": "#ef7fb5",
+    "P": "#ffc0dc",
+    "q": "#b54a8c"
+  },
+  "brushes": [
+    {
+      "name": "Daisy",
+      "rows": [
+        ".w.w.",
+        "wvwvw",
+        ".wyw.",
+        "wvwvw",
+        ".w.w.",
+        "..g..",
+        ".hg..",
+        "..k.."
+      ]
+    },
+    {
+      "name": "Poppy",
+      "rows": [
+        ".rRr.",
+        "rRRrr",
+        "rrmrr",
+        ".rrm.",
+        "..g..",
+        "..gh.",
+        "..k.."
+      ]
+    },
+    {
+      "name": "Forget-me-not",
+      "rows": [
+        ".U.U.",
+        "UuUuU",
+        ".uyu.",
+        "UuUun",
+        ".n.n.",
+        "..g..",
+        ".hg..",
+        "..k.."
+      ]
+    },
+    {
+      "name": "Buttercup",
+      "rows": [
+        ".y.",
+        "yoy",
+        ".y.",
+        ".g.",
+        "hg.",
+        ".k."
+      ]
+    },
+    {
+      "name": "Pink",
+      "rows": [
+        "..P..",
+        ".PpP.",
+        "PpypP",
+        ".qpq.",
+        "..g..",
+        ".hgh.",
+        "..k.."
+      ]
+    },
+    {
+      "name": "Tiny Blooms",
+      "rows": [
+        ".w...y.",
+        "wyw.yoy",
+        ".w...y.",
+        ".g..g..",
+        "..gg...",
+        "...k..."
+      ]
+    }
+  ]
+}

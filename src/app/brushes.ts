@@ -222,11 +222,38 @@ export async function restoreStarterBrushes() {
 
 // ---------- the active brush ----------
 
+/** The set the Brushes panel shows (chosen there, or the active brush's). */
+let shown = '';
+
+/** The set on show in the Brushes panel: the one chosen there, else the active brush's, else the first. */
+export function shownSet(): BrushSet | null {
+  return findSet(shown) ?? activeSet() ?? sets[0] ?? null;
+}
+
+/** Shows a set in the Brushes panel. */
+export function showSet(id: string) {
+  if (shown === id) return;
+  shown = id;
+  appRef?.events.emit('brushes', undefined);
+}
+
 /** Paints with a brush of the library, or ('') with the tools' own tips again. */
 export function selectBrush(_app: App, id: string) {
   const s = state();
   if (s.id === id) return;
   settings.brush = { id, orient: 0 };
+  const f = findBrush(id);
+  if (f) shown = f.set.id;
+  changed();
+}
+
+/** Paints with a brush of the library straight away: picks it, and a tool that paints with it if this one doesn't. */
+export function paintWith(app: App, id: string) {
+  const f = findBrush(id);
+  if (!f) return;
+  shown = f.set.id;
+  if (state().id !== id) settings.brush = { id, orient: 0 };
+  if (!BRUSH_TOOLS.includes(app.tool.id)) app.setTool(app.groupTool.brush ?? 'brush');
   changed();
 }
 

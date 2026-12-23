@@ -1,0 +1,71 @@
+{
+  "name": "Pebbles",
+  "key": "pebbles",
+  "pick": "random",
+  "stroke": {
+    "spacing": 6,
+    "scatter": 3,
+    "turn": "flip",
+    "density": 70
+  },
+  "palette": {
+    "a": "#2e2838",
+    "b": "#544b5c",
+    "c": "#7c7279",
+    "d": "#a99d99",
+    "e": "#d9cdbf"
+  },
+  "brushes": [
+    {
+      "name": "Pebble",
+      "rows": [
+        "..bbb..",
+        ".bedcc.",
+        "bddddca",
+        "acccbba",
+        ".aaaaa."
+      ]
+    },
+    {
+      "name": "Small Pebble",
+      "rows": [
+        ".bb.",
+        "bedb",
+        "acba",
+        ".aa."
+      ]
+    },
+    {
+      "name": "Stone",
+      "rows": [
+        "...bbbb...",
+        "..beeddc..",
+        ".bdedddcca",
+        "bddddcccba",
+        "acccccbbba",
+        ".aaaaaaaa."
+      ]
+    },
+    {
+      "name": "Flat Stone",
+      "rows": [
+        ".bbbbbb..",
+        "beedddccb",
+        "acccccbba",
+        ".aaaaaaa."
+      ]
+    },
+    {
+      "name": "Gravel",
+      "rows": [
+        ".bb.....",
+        "beca.bb.",
+        ".aa.bdca",
+        ".....aa.",
+        "..bb....",
+        ".bdca...",
+        "..aa...."
+      ]
+    }
+  ]
+}

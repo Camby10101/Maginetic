@@ -1314,7 +1314,7 @@ export class SprayTool extends PencilTool {
 
   protected setOpts(): OptSpec[] {
     // dots land where they land: a set's spacing doesn't apply
-    return brushSetOpts({ spacing: false });
+    return brushSetOpts({ spacing: false, frames: false });
   }
 
   protected label() {

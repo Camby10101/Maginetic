@@ -1,0 +1,105 @@
+{
+  "name": "Dither Textures",
+  "key": "dither",
+  "pick": "one",
+  "color": "tint",
+  "stroke": {
+    "align": "canvas"
+  },
+  "palette": {
+    "k": "#20202a"
+  },
+  "brushes": [
+    {
+      "name": "Checker 50%",
+      "rows": [
+        "k.k.k.k.",
+        ".k.k.k.k",
+        "k.k.k.k.",
+        ".k.k.k.k",
+        "k.k.k.k.",
+        ".k.k.k.k",
+        "k.k.k.k.",
+        ".k.k.k.k"
+      ]
+    },
+    {
+      "name": "Dots 25%",
+      "rows": [
+        "k.k.k.k.",
+        "........",
+        "k.k.k.k.",
+        "........",
+        "k.k.k.k.",
+        "........",
+        "k.k.k.k.",
+        "........"
+      ]
+    },
+    {
+      "name": "Dots 12%",
+      "rows": [
+        "k...k...",
+        "........",
+        "..k...k.",
+        "........",
+        "k...k...",
+        "........",
+        "..k...k.",
+        "........"
+      ]
+    },
+    {
+      "name": "Dense 75%",
+      "rows": [
+        "kkkkkkkk",
+        "k.k.k.k.",
+        "kkkkkkkk",
+        "k.k.k.k.",
+        "kkkkkkkk",
+        "k.k.k.k.",
+        "kkkkkkkk",
+        "k.k.k.k."
+      ]
+    },
+    {
+      "name": "Lines",
+      "rows": [
+        "kkkkkkkk",
+        "........",
+        "kkkkkkkk",
+        "........",
+        "kkkkkkkk",
+        "........",
+        "kkkkkkkk",
+        "........"
+      ]
+    },
+    {
+      "name": "Diagonal",
+      "rows": [
+        "k...k...",
+        ".k...k..",
+        "..k...k.",
+        "...k...k",
+        "k...k...",
+        ".k...k..",
+        "..k...k.",
+        "...k...k"
+      ]
+    },
+    {
+      "name": "Crosshatch",
+      "rows": [
+        "k...k...",
+        ".k.k.k.k",
+        "..k...k.",
+        ".k.k.k.k",
+        "k...k...",
+        ".k.k.k.k",
+        "..k...k.",
+        ".k.k.k.k"
+      ]
+    }
+  ]
+}

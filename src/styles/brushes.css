@@ -46,3 +46,137 @@ canvas.brush-thumb {
   display: flex;
   margin-left: 10px;
 }
+
+/* ---------- Brushes panel ---------- */
+.brushes-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.bp-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.bp-head > .dropdown {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bp-pick {
+  display: flex;
+  flex: none;
+}
+
+.bp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 30px);
+  align-content: start;
+  gap: 4px;
+  flex: 1;
+  min-height: 0;
+  padding: 3px;
+  overflow-y: auto;
+}
+
+/* each brush on its own light checks (drawn into its picture), ringed when it is the one being painted with */
+.bp-brush {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--c-line-dark);
+  border-radius: 3px;
+  background: var(--c-bg2);
+  color: var(--c-icon);
+  cursor: pointer;
+}
+
+.bp-brush:hover {
+  z-index: 1;
+  border-color: var(--c-text-faint);
+}
+
+.bp-brush.on {
+  z-index: 2;
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 2px var(--c-accent);
+}
+
+.bp-brush canvas {
+  border-radius: 2px;
+}
+
+.bp-frames,
+.bi-frames {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  padding: 0 2px;
+  color: #fff;
+  font-size: 9px;
+  line-height: 11px;
+  background: rgba(0, 0, 0, 0.62);
+  pointer-events: none;
+}
+
+.bp-note {
+  flex: none;
+  color: var(--c-text-faint);
+  font-size: 11px;
+}
+
+/* ---------- Import Brushes and Brush Set Options ---------- */
+.bi-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bi-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 4px;
+  min-height: 40px;
+  max-height: 200px;
+  margin-top: 8px;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--c-line-dark);
+  background: var(--c-bg0);
+}
+
+.bi-thumb {
+  position: relative;
+  display: flex;
+}
+
+.bi-thumb canvas {
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--c-line-dark);
+}
+
+.bi-group,
+.bi-more {
+  flex-basis: 100%;
+  color: var(--c-text-faint);
+  font-size: 11px;
+}
+
+.bi-info {
+  margin: 6px 0 4px;
+}
+
+.form-sep {
+  height: 1px;
+  margin: 2px 0;
+  background: var(--c-line-dark);
+}
