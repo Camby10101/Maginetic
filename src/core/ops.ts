@@ -1029,6 +1029,8 @@ export interface RegionInfo {
   pad: number;
   /** True when editing a mask: the canvas is grayscale, white = reveal. */
   mask: boolean;
+  /** Where on that canvas the target's own pixels are: past this its edge pixels are carried on. */
+  inside?: Rect;
 }
 
 export type RegionFn = (src: HTMLCanvasElement, info: RegionInfo) => HTMLCanvasElement;
@@ -1138,8 +1140,11 @@ export class RegionEdit {
   compute(fn: RegionFn, pad = 0): HTMLCanvasElement {
     pad = Math.max(0, Math.ceil(pad));
     const src = this.source(pad);
-    const out = fn(src, { x: this.rect.x - pad, y: this.rect.y - pad, pad, mask: this.which === 'mask' });
     const r = this.rect;
+    // the part readSource copies from the target, as it works it out
+    const avail = intersect(inflate(r, pad), this.targetBounds());
+    const inside = avail ? { x: avail.x - (r.x - pad), y: avail.y - (r.y - pad), w: avail.w, h: avail.h } : undefined;
+    const out = fn(src, { x: r.x - pad, y: r.y - pad, pad, mask: this.which === 'mask', inside });
     const c = createCanvas(r.w, r.h);
     if (this.which === 'mask') c.ctx.filter = GRAY_TO_ALPHA();
     c.ctx.drawImage(out, pad, pad, r.w, r.h, 0, 0, r.w, r.h);
