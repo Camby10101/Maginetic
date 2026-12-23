@@ -1,5 +1,7 @@
-// Pixel-art scaling and rotation: Scale2x and Scale3x (EPX), whole-number nearest-neighbour upscaling, and RotSprite,
-// which rotates sprites without breaking their lines. Pure functions on RGBA pixel data, so no canvas is needed.
+// Pixel-art scaling and rotation: Scale2x and Scale3x (EPX), whole-number nearest-neighbour upscaling, RotSprite,
+// which rotates sprites without breaking their lines, and Free Transform's clean resampling of pixel art. Pure functions on
+// RGBA pixel data, so no canvas is needed.
+import { invert, type Mat } from './geom';
 
 /** A straight-alpha RGBA image (ImageData has the same shape). */
 export interface Img {
@@ -208,5 +210,472 @@ export function rotateNearest(src: Img, angle: number, o: { cx?: number; cy?: nu
   const out = blank(w, h);
   const px = words(src);
   rotateInto(words(out), w, h, w, h, 1, turn(angle), o.cx ?? w / 2, o.cy ?? h / 2, (x, y) => px[y * w + x]);
+  return out;
+}
+
+// ---------- Free Transform's Pixel art (clean) ----------
+
+/**
+ * Art up to this many pixels is transformed the clean way (turning it works out an 8× smoothing that takes 16 words a
+ * pixel). Bigger pictures, photos most likely, are resampled by nearest neighbour.
+ */
+export const CLEAN_MAX_PIXELS = 512 * 512;
+
+/** Art made ready for transformPixelArt, with what it needs worked out on first use and kept for the next call. */
+export interface PixelArtSource {
+  /** Width and height with a 1-pixel see-through border all round, so the art's edge always meets transparency. */
+  pw: number;
+  ph: number;
+  /** Pixel words with the border, fully transparent ones 0. */
+  key: Uint32Array;
+  /** Column and row maps already worked out (see resizeMap), by axis and size. */
+  maps: Map<string, Int32Array>;
+  /** Colours few of the art's pixels have (eyes, highlights), which shrinking tries hardest to keep. */
+  rare: Set<number> | null;
+  /** How much each pixel counts when the art shrinks as it turns (see detailWeights). */
+  weight: Uint8Array | null;
+  /** The art smoothed to 4 times its size by Scale2x twice (the third pass is worked out where it is sampled). */
+  big: Uint32Array | null;
+  /** Too big for the clean way (CLEAN_MAX_PIXELS): resampled by nearest neighbour. */
+  plain: boolean;
+}
+
+/** Pixel words with a see-through border all round, fully transparent ones 0. */
+function bordered(src: Img): Uint32Array {
+  const { width: sw, height: sh } = src;
+  const k = keys(src, words(src));
+  const key = new Uint32Array((sw + 2) * (sh + 2));
+  for (let y = 0; y < sh; y++) key.set(k.subarray(y * sw, (y + 1) * sw), (y + 1) * (sw + 2) + 1);
+  return key;
+}
+
+export function preparePixelArt(src: Img): PixelArtSource {
+  const { width: sw, height: sh } = src;
+  return { pw: sw + 2, ph: sh + 2, key: bordered(src), maps: new Map(), rare: null, weight: null, big: null, plain: sw * sh > CLEAN_MAX_PIXELS };
+}
+
+/** How far the resized columns may drift from where plain scaling puts them, in output pixels. */
+const DRIFT = 1;
+/** How far one step of resizeMap's search moves a column's extra pixel. */
+const REACH = 4;
+/**
+ * Growing, how much more a one-pixel run coming out wider counts than a wider run coming out a pixel off; shrinking,
+ * what losing a run altogether counts.
+ */
+const THIN = 3;
+/** Shrinking, how many times more losing a run of a rare colour counts. */
+const RARE = 2;
+
+/** Colours that at most 4% of the art's pixels (and at least 2 pixels' worth) have. */
+function rareColors(s: PixelArtSource): Set<number> {
+  if (s.rare) return s.rare;
+  const count = new Map<number, number>();
+  let opaque = 0;
+  for (const k of s.key) {
+    if (!k) continue;
+    opaque++;
+    count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  const most = Math.max(2, opaque * 0.04);
+  s.rare = new Set([...count].filter(([, c]) => c <= most).map(([k]) => k));
+  return s.rare;
+}
+
+/**
+ * Picks which of n columns get one more output column than the rest (`extra` of them), as cheaply as `cost` says,
+ * while keeping every column within DRIFT output pixels of where even spacing (`rate` extras a column) puts it. A
+ * small extra cost for drifting at all spreads the picks evenly where the costs are equal.
+ */
+function pickExtras(n: number, extra: number, cost: (i: number) => number, rate = extra / n): Uint8Array {
+  const pick = new Uint8Array(n);
+  if (extra <= 0) return pick;
+  if (extra >= n) return pick.fill(1);
+  // best[k]: the lowest cost of columns 0..i with k extras among them; took: whether column i took one for that
+  const W = extra + 1;
+  let best = new Float64Array(W).fill(Infinity);
+  let next = new Float64Array(W);
+  const took = new Uint8Array(n * W);
+  best[0] = 0;
+  for (let i = 0; i < n; i++) {
+    next.fill(Infinity);
+    const ideal = (i + 1) * rate;
+    const lo = Math.max(0, Math.ceil(ideal - DRIFT - 1e-9), extra - (n - i - 1));
+    const hi = Math.min(extra, i + 1, Math.floor(ideal + DRIFT + 1e-9));
+    const c = cost(i);
+    for (let k = lo; k <= hi; k++) {
+      const drift = (k - ideal) * (k - ideal) * 1e-3;
+      const stay = best[k];
+      const take = k > 0 ? best[k - 1] + c : Infinity;
+      if (take < stay) {
+        next[k] = take + drift;
+        took[i * W + k] = 1;
+      } else next[k] = stay + drift;
+    }
+    [best, next] = [next, best];
+  }
+  let k = extra;
+  for (let i = n - 1; i >= 0; i--) {
+    if (took[i * W + k]) {
+      pick[i] = 1;
+      k--;
+    }
+  }
+  return pick;
+}
+
+/**
+ * Which source column (axis 0) or row (axis 1) each of `size` output ones shows: each of the art's n columns gets
+ * ⌊size / n⌋ or one more, so every output pixel is one of the art's.
+ *
+ * Which columns get one more is worked out so that each run of one colour along a row comes out about its length
+ * times the scale, except runs one pixel long (outlines, one-pixel lines and gaps), which keep their width when the
+ * art grows and are kept rather than dropped when it shrinks, and count most. No column moves more than DRIFT pixels from where plain
+ * scaling puts it, so the art keeps its proportions, and art that mirrors (a symmetrical sprite) is resized
+ * symmetrically wherever its size allows. A first pick favours the flattest columns (the most detailed when
+ * shrinking); a search then moves picks to nearby columns while that brings the runs closer to their sizes.
+ */
+function resizeMap(s: PixelArtSource, axis: 0 | 1, size: number): Int32Array {
+  const id = `${axis}:${size}`;
+  const known = s.maps.get(id);
+  if (known) return known;
+  const { pw, key } = s;
+  const n = axis ? s.ph - 2 : pw - 2;
+  const lines = axis ? pw - 2 : s.ph - 2;
+  const at = axis ? (l: number, i: number) => key[(i + 1) * pw + l + 1] : (l: number, i: number) => key[(l + 1) * pw + i + 1];
+  const lo = Math.floor(size / n);
+  const extra = size - lo * n;
+  let pick: Uint8Array = new Uint8Array(n);
+  if (extra > 0) {
+    // how much detail each column holds: a pixel whose neighbours along the row are both other colours (a line one
+    // pixel thick) counts 1, one that differs on one side (the edge of a wider area) ½; the art's edge meets see-through
+    const detail = new Float64Array(n);
+    let mirrored = true;
+    for (let l = 0; l < lines; l++) {
+      let prev = 0;
+      for (let i = 0; i < n; i++) {
+        const k = at(l, i);
+        const next = i + 1 < n ? at(l, i + 1) : 0;
+        detail[i] += ((prev !== k ? 1 : 0) + (next !== k ? 1 : 0)) / 2;
+        if (mirrored && k !== at(l, n - 1 - i)) mirrored = false;
+        prev = k;
+      }
+    }
+    // enlarging, a column that gets one more output column costs its detail; shrinking (lo 0), keeping it saves it
+    const cost = (i: number) => (lo >= 1 ? detail[i] : -detail[i]);
+    const half = n >> 1;
+    const middle = n & 1 ? extra & 1 : 0;
+    // mirrored art keeps mirroring if the left half's picks can be copied to the right
+    mirrored = mirrored && half > 0 && (n & 1 ? true : extra % 2 === 0);
+    if (mirrored) {
+      const left = pickExtras(half, (extra - middle) / 2, cost, extra / n);
+      for (let i = 0; i < half; i++) pick[i] = pick[n - 1 - i] = left[i];
+      if (n & 1) pick[half] = middle;
+    } else pick = pickExtras(n, extra, cost);
+    improvePick(pick, n, lines, at, lo, size / n, mirrored, lo ? null : rareColors(s));
+  }
+  const map = new Int32Array(size);
+  let o = 0;
+  for (let i = 0; i < n; i++) for (let k = lo + pick[i]; k > 0; k--) map[o++] = i;
+  s.maps.set(id, map);
+  return map;
+}
+
+/** resizeMap's search: moves picks (columns that get one more output column, or that are kept) to better columns. */
+function improvePick(
+  pick: Uint8Array,
+  n: number,
+  lines: number,
+  at: (l: number, i: number) => number,
+  lo: number,
+  scale: number,
+  mirrored: boolean,
+  rare: Set<number> | null,
+) {
+  // the runs of one colour along each row, how many picks each should hold, how much each pick off that counts, and
+  // (shrinking) what losing the run counts
+  const of = new Int32Array(lines * n);
+  const target: number[] = [];
+  const weight: number[] = [];
+  const lose: number[] = [];
+  for (let l = 0; l < lines; l++) {
+    let start = 0;
+    for (let i = 1; i <= n; i++) {
+      if (i < n && at(l, i) === at(l, start)) continue;
+      const len = i - start;
+      const r = target.length;
+      // growing, a run should come out len × scale, but one-pixel runs keep their width; shrinking, at least a pixel.
+      // A pixel off counts for less the longer the run (it shows less). Shrinking, losing a run counts most, and more
+      // for a rare colour. The see-through margin at either end of a row hardly counts (it only moves the art a pixel).
+      target.push(lo >= 1 ? (len === 1 ? 0 : len * (scale - lo)) : Math.max(1, len * scale));
+      const margin = !at(l, start) && (start === 0 || i === n);
+      weight.push((margin ? 0.1 : lo >= 1 && len === 1 ? THIN : 1) / len);
+      lose.push(lo >= 1 || margin ? 0 : THIN * (rare?.has(at(l, start)) ? RARE : 1));
+      for (let j = start; j < i; j++) of[l * n + j] = r;
+      start = i;
+    }
+  }
+  const cnt = new Int32Array(target.length);
+  for (let l = 0; l < lines; l++) for (let i = 0; i < n; i++) if (pick[i]) cnt[of[l * n + i]]++;
+  let extra = 0;
+  for (let i = 0; i < n; i++) extra += pick[i];
+  const rate = extra / n;
+  // cum[i]: picks among columns 0..i
+  const cum = new Int32Array(n);
+  const recount = () => {
+    let c = 0;
+    for (let i = 0; i < n; i++) cum[i] = c += pick[i];
+  };
+  recount();
+  // whether moving a pick from `from` to `to` keeps every column within DRIFT of its place
+  const fits = (from: number, to: number) => {
+    if (to > from) {
+      for (let x = from; x < to; x++) if (cum[x] - 1 < (x + 1) * rate - DRIFT - 1e-9) return false;
+    } else {
+      for (let x = to; x < from; x++) if (cum[x] + 1 > (x + 1) * rate + DRIFT + 1e-9) return false;
+    }
+    return true;
+  };
+  const runCost = (r: number, p: number) => weight[r] * Math.abs(p - target[r]) + (p ? 0 : lose[r]);
+  const change = (r: number, d: number) => runCost(r, cnt[r] + d) - runCost(r, cnt[r]);
+  const cost = (from: number, to: number) => {
+    let d = 0;
+    for (let l = 0; l < lines; l++) {
+      const a = of[l * n + from];
+      const b = of[l * n + to];
+      if (a !== b) d += change(a, -1) + change(b, 1);
+    }
+    return d;
+  };
+  const move = (from: number, to: number) => {
+    pick[from] = 0;
+    pick[to] = 1;
+    for (let l = 0; l < lines; l++) {
+      cnt[of[l * n + from]]--;
+      cnt[of[l * n + to]]++;
+    }
+    recount();
+  };
+  for (let sweep = 0; sweep < 16; sweep++) {
+    let moved = false;
+    for (let i = 0; i < n; i++) {
+      // mirrored art moves the left half's picks, and the right half's along with them
+      if (!pick[i] || (mirrored && i >= n - 1 - i)) continue;
+      let best = -1e-6;
+      let to = -1;
+      for (let j = Math.max(0, i - REACH); j <= Math.min(n - 1, i + REACH); j++) {
+        if (pick[j] || (mirrored && j >= n - 1 - j) || !fits(i, j)) continue;
+        let d = cost(i, j);
+        if (mirrored) {
+          const mi = n - 1 - i;
+          const mj = n - 1 - j;
+          move(i, j);
+          const ok = pick[mi] === 1 && !pick[mj] && fits(mi, mj);
+          if (ok) d += cost(mi, mj);
+          move(j, i);
+          if (!ok) continue;
+        }
+        if (d < best) {
+          best = d;
+          to = j;
+        }
+      }
+      if (to >= 0) {
+        move(i, to);
+        if (mirrored) move(n - 1 - i, n - 1 - to);
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+}
+
+/**
+ * How much each pixel counts when art shrinks as it turns: 1, one more on the silhouette's edge (beside a see-through
+ * pixel), and one more in a line one pixel thick, so outlines and thin details can outvote the flat areas around them.
+ */
+function detailWeights(s: PixelArtSource): Uint8Array {
+  const { pw, ph, key } = s;
+  const wt = new Uint8Array(pw * ph);
+  for (let y = 1; y < ph - 1; y++) {
+    for (let x = 1; x < pw - 1; x++) {
+      const i = y * pw + x;
+      const k = key[i];
+      if (!k) continue;
+      const l = key[i - 1];
+      const r = key[i + 1];
+      const u = key[i - pw];
+      const d = key[i + pw];
+      let n = 1;
+      if (!l || !r || !u || !d) n++;
+      if ((l !== k && r !== k) || (u !== k && d !== k)) n++;
+      wt[i] = n;
+    }
+  }
+  return wt;
+}
+
+const isZero = (v: number) => Math.abs(v) < 1e-9;
+const isUnit = (v: number) => Math.abs(Math.abs(v) - 1) < 1e-9;
+
+/** Straight resizing and flipping, without turning. */
+const isStraight = (m: Mat) => isZero(m[1]) && isZero(m[2]);
+
+/**
+ * Straight resizing (and flipping): `px` (bordered words the size of the art) through m into o (w × h), column by
+ * column and row by row as resizeMap picks them, so every output pixel is one of the art's.
+ */
+function straightInto(o: Uint32Array, w: number, h: number, s: PixelArtSource, m: Mat, px: Uint32Array) {
+  const sw = s.pw - 2;
+  const sh = s.ph - 2;
+  const nx = Math.max(1, Math.round(sw * Math.abs(m[0])));
+  const ny = Math.max(1, Math.round(sh * Math.abs(m[3])));
+  const cols = resizeMap(s, 0, nx);
+  const rows = resizeMap(s, 1, ny);
+  // where the resized art goes: its corner, rounded to a whole pixel (art hanging off the output is cut off)
+  const x0 = Math.round(Math.min(m[4], m[4] + m[0] * sw));
+  const y0 = Math.round(Math.min(m[5], m[5] + m[3] * sh));
+  for (let y = Math.max(0, -y0); y < ny && y0 + y < h; y++) {
+    const sy = rows[m[3] < 0 ? ny - 1 - y : y] + 1;
+    for (let x = Math.max(0, -x0); x < nx && x0 + x < w; x++) {
+      const sx = cols[m[0] < 0 ? nx - 1 - x : x] + 1;
+      o[(y0 + y) * w + x0 + x] = px[sy * s.pw + sx];
+    }
+  }
+}
+
+/** Output → bordered art coordinates (the art's pixel (0, 0) is (1, 1) there). */
+function toArt(m: Mat): Mat {
+  const inv = invert(m);
+  inv[4] += 1;
+  inv[5] += 1;
+  return inv;
+}
+
+/**
+ * A sample's position in the art, moved a hair towards the art's middle: a sample that falls exactly between two
+ * pixels then takes the inner one on both sides of the art, so the result stays symmetrical.
+ */
+const nudge = (v: number, mid: number) => (v < mid ? v + 1e-7 : v - 1e-7);
+
+/** Nearest neighbour: each output pixel takes the pixel of `px` (bordered, the art's size) under its centre. */
+function nearestInto(o: Uint32Array, w: number, h: number, s: PixelArtSource, inv: Mat, px: Uint32Array) {
+  const { pw, ph } = s;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const cx = x + 0.5;
+      const cy = y + 0.5;
+      const sx = Math.floor(nudge(inv[0] * cx + inv[2] * cy + inv[4], pw / 2));
+      const sy = Math.floor(nudge(inv[1] * cx + inv[3] * cy + inv[5], ph / 2));
+      if (sx >= 0 && sy >= 0 && sx < pw && sy < ph) o[y * w + x] = px[sy * pw + sx];
+    }
+  }
+}
+
+/**
+ * Pixel art through an affine transform without blurring it or adding colours (Free Transform's Pixel art (clean)).
+ * `m` maps the art's pixel coordinates to the output's, where output pixel (x, y) covers x..x+1, y..y+1; the result is
+ * w × h, see-through wherever the art doesn't reach.
+ * - Straight resizing and flipping go column by column and row by row (see resizeMap): outlines and one-pixel lines
+ *   keep their width and flat areas take up the difference, and shrinking keeps thin lines rather than dropping them.
+ *   A move or flip at full size copies the pixels as they are, and so does a quarter turn.
+ * - Turning by other angles samples a copy of the art smoothed to 8 times its size with Scale2x, as RotSprite does, so
+ *   edges step evenly instead of in clumps (it rounds square corners off a little, as Scale2x does).
+ * - Turning while shrinking gives each output pixel the colour that covers most of the area it shrinks from, with the
+ *   pixels of outlines and thin lines counting extra the more it shrinks.
+ * Art over CLEAN_MAX_PIXELS is resampled by nearest neighbour instead.
+ */
+export function transformPixelArt(art: Img | PixelArtSource, m: Mat, w: number, h: number): Img {
+  const s = 'key' in art ? art : preparePixelArt(art);
+  const out = blank(w, h);
+  const o = words(out);
+  if (!(Math.abs(m[0] * m[3] - m[1] * m[2]) > 1e-12)) return out;
+  if (isStraight(m) && !s.plain) {
+    straightInto(o, w, h, s, m, s.key);
+    return out;
+  }
+  const inv = toArt(m);
+  const quarterTurn = isZero(m[0]) && isZero(m[3]) && isUnit(m[1]) && isUnit(m[2]);
+  if (s.plain || quarterTurn) {
+    nearestInto(o, w, h, s, inv, s.key);
+    return out;
+  }
+  const { pw, ph, key } = s;
+  // how far one output pixel reaches in the art, along each output axis
+  const ux = Math.hypot(inv[0], inv[1]);
+  const uy = Math.hypot(inv[2], inv[3]);
+  if (ux <= 1 + 1e-6 && uy <= 1 + 1e-6) {
+    if (!s.big) {
+      let px = key;
+      for (let k = 1; k <= 2; k *= 2) px = scale2xWords(px, px, pw * k, ph * k);
+      s.big = px;
+    }
+    const big = s.big;
+    const w4 = pw * 4;
+    const h4 = ph * 4;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const cx = x + 0.5;
+        const cy = y + 0.5;
+        const sx = Math.floor(nudge(inv[0] * cx + inv[2] * cy + inv[4], pw / 2) * 8);
+        const sy = Math.floor(nudge(inv[1] * cx + inv[3] * cy + inv[5], ph / 2) * 8);
+        if (sx >= 0 && sy >= 0 && sx < w4 * 2 && sy < h4 * 2) o[y * w + x] = quarter(big, big, w4, h4, sx >> 1, sy >> 1, sx & 1, sy & 1);
+      }
+    }
+    return out;
+  }
+  if (!s.weight) s.weight = detailWeights(s);
+  const wt = s.weight;
+  // the extra weight of outlines and thin lines grows from nothing at full size to all of it at half size
+  const boost = Math.min(1, Math.max(0, (ux * uy - 1) / 3));
+  const nx = ux > 1 ? Math.min(16, Math.ceil(ux * 2)) : 1;
+  const ny = uy > 1 ? Math.min(16, Math.ceil(uy * 2)) : 1;
+  const cols = new Uint32Array(nx * ny);
+  const score = new Float32Array(nx * ny);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let n = 0;
+      for (let j = 0; j < ny; j++) {
+        const qy = y + (j + 0.5) / ny;
+        for (let i = 0; i < nx; i++) {
+          const qx = x + (i + 0.5) / nx;
+          const sx = Math.floor(nudge(inv[0] * qx + inv[2] * qy + inv[4], pw / 2));
+          const sy = Math.floor(nudge(inv[1] * qx + inv[3] * qy + inv[5], ph / 2));
+          let k = 0;
+          let v = 1;
+          if (sx >= 0 && sy >= 0 && sx < pw && sy < ph) {
+            const p = sy * pw + sx;
+            k = key[p];
+            if (k) v = 1 + (wt[p] - 1) * boost;
+          }
+          let t = 0;
+          while (t < n && cols[t] !== k) t++;
+          if (t === n) {
+            cols[n] = k;
+            score[n++] = 0;
+          }
+          score[t] += v;
+        }
+      }
+      // the most votes wins; on a tie, art wins over see-through (a silhouette shouldn't wear away)
+      let best = 0;
+      for (let t = 1; t < n; t++) if (score[t] > score[best] + 1e-6 || (Math.abs(score[t] - score[best]) <= 1e-6 && !cols[best] && cols[t])) best = t;
+      o[y * w + x] = cols[best];
+    }
+  }
+  return out;
+}
+
+/**
+ * A selection or mask (the art's size) moved along with art by transformPixelArt: straight resizing takes the same
+ * columns and rows as the art, so the two still line up pixel for pixel; turning takes the mask's pixel under each
+ * output pixel's centre.
+ */
+export function transformPixelArtMask(art: Img | PixelArtSource, mask: Img, m: Mat, w: number, h: number): Img {
+  const s = 'key' in art ? art : preparePixelArt(art);
+  const out = blank(w, h);
+  if (!(Math.abs(m[0] * m[3] - m[1] * m[2]) > 1e-12) || mask.width !== s.pw - 2 || mask.height !== s.ph - 2) return out;
+  const px = bordered(mask);
+  if (isStraight(m) && !s.plain) straightInto(words(out), w, h, s, m, px);
+  else nearestInto(words(out), w, h, s, toArt(m), px);
   return out;
 }

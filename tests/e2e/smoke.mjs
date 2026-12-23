@@ -1713,6 +1713,73 @@ async function drawing() {
       await page.evaluate(() => (window.__maginetic.doc.activeRaster.locked = false));
       check(warned === 1, `corners clicked on a locked layer warn once, not once a click (${warned} shown)`);
     });
+
+    await part('Free Transform with Pixel art (clean)', async () => {
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Delete');
+      await page.keyboard.press('Control+d');
+      // an 8 x 8 box: a black outline, red inside and a 2 x 1 blue highlight
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.activeRaster;
+        const fill = (c, x, y, w, h) => {
+          l.ctx.fillStyle = c;
+          l.ctx.fillRect(x - l.x, y - l.y, w, h);
+        };
+        fill('#000000', 4, 4, 8, 8);
+        fill('#ff0000', 5, 5, 6, 6);
+        fill('#0000ff', 6, 7, 2, 1);
+        d.markPixels(null);
+      });
+      /** The active layer's pixels over their bounds, as rows of K(black), R(ed), B(lue), ? (another colour) and . (empty). */
+      const grid = async () => {
+        const p = await layerPixels(page);
+        const xs = p.map(([x]) => x);
+        const ys = p.map(([, y]) => y);
+        const x0 = Math.min(...xs);
+        const y0 = Math.min(...ys);
+        const rows = Array.from({ length: Math.max(...ys) - y0 + 1 }, () => Array(Math.max(...xs) - x0 + 1).fill('.'));
+        for (const [x, y, r, g, b] of p) rows[y - y0][x - x0] = r > 200 && g < 60 && b < 60 ? 'R' : b > 200 && r < 60 && g < 60 ? 'B' : r + g + b < 30 ? 'K' : '?';
+        return rows.map((r) => r.join(''));
+      };
+      const before = await grid();
+      /** Free Transform to pct % with Pixel art (clean): the live preview's size, then the result. */
+      const resize = async (pct) => {
+        await page.keyboard.press('Control+t');
+        await until(page, async () => (await toolId()) === 'transform');
+        const current = (await page.locator('.optionsbar .dropdown').filter({ hasText: /Smooth|Nearest|Pixel art/ }).first().textContent()).trim();
+        if (current !== 'Pixel art (clean)') await choose(current, 'Pixel art (clean)');
+        await number('W', pct);
+        await number('H', pct);
+        // the preview is worked out a frame after each change, so wait for the one at the new size
+        const n = Math.round((8 * pct) / 100);
+        const preview = await until(page, () =>
+          page.evaluate((n) => {
+            const r = window.__maginetic.doc.live?.result;
+            return r && r.canvas.width === n && r.canvas.height === n && [n, n];
+          }, n),
+        );
+        await page.keyboard.press('Enter');
+        await until(page, async () => (await toolId()) !== 'transform');
+        return { preview, after: await grid() };
+      };
+      const up = await resize(150);
+      const g = up.after;
+      const ring = g.length === 12 && g[0] === 'K'.repeat(12) && g[11] === 'K'.repeat(12) && g.slice(1, 11).every((r) => /^KR*?[RB]*R*K$/.test(r) && !r.slice(1, 11).includes('K'));
+      const blue = g.join('').split('B').length - 1;
+      check(same(up.preview, [12, 12]), `Pixel art (clean) shows the result while transforming (${up.preview?.join(' x ')} preview at 150%)`);
+      check(ring && !g.join('').includes('?'), `at 150% the 8 x 8 box comes out 12 x 12 with its outline still one pixel wide and no new colours (${g.join(' ')})`);
+      check(blue === 3 || blue === 6, `and its 2 x 1 highlight grows by half, to ${blue} px`);
+      await page.keyboard.press('Control+z');
+      check(same(await grid(), before), 'Ctrl+Z puts the box back as it was');
+      const down = await resize(50);
+      const d = down.after;
+      check(
+        same(down.preview, [4, 4]) && d.length === 4 && d[0] === 'KKKK' && d[3] === 'KKKK' && /^K[RB]{2}K$/.test(d[1]) && /^K[RB]{2}K$/.test(d[2]) && d.join('').includes('B'),
+        `at 50% it comes out 4 x 4 with the outline ring whole and the highlight kept (${d.join(' ')})`,
+      );
+      await page.keyboard.press('Control+z');
+    });
   } catch (err) {
     check(false, `drawing tools stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {

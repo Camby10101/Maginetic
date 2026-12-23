@@ -150,12 +150,15 @@ export class Compositor {
 
     let floatMask: HTMLCanvasElement | null = null;
     if (live?.kind === 'float') {
-      tctx.save();
-      tctx.transform(...live.matrix);
-      tctx.imageSmoothingEnabled = live.smooth;
-      tctx.imageSmoothingQuality = 'high';
-      tctx.drawImage(live.canvas, 0, 0);
-      tctx.restore();
+      if (live.result) tctx.drawImage(live.result.canvas, live.result.x, live.result.y);
+      else {
+        tctx.save();
+        tctx.transform(...live.matrix);
+        tctx.imageSmoothingEnabled = live.smooth;
+        tctx.imageSmoothingQuality = 'high';
+        tctx.drawImage(live.canvas, 0, 0);
+        tctx.restore();
+      }
       floatMask = live.maskCanvas ?? null;
     }
 
@@ -176,7 +179,9 @@ export class Compositor {
         my = r.y;
       }
       tctx.globalCompositeOperation = 'destination-in';
-      if (floatMask && live?.kind === 'float') {
+      if (floatMask && live?.kind === 'float' && live.result?.mask) {
+        tctx.drawImage(live.result.mask, live.result.x, live.result.y);
+      } else if (floatMask && live?.kind === 'float') {
         tctx.save();
         tctx.transform(...live.matrix);
         tctx.drawImage(floatMask, 0, 0);

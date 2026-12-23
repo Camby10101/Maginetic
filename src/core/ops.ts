@@ -1,7 +1,7 @@
 // Undoable document and layer operations: image size, canvas size, crop, rotate, flip,
 // merge, masks, and region edits (fills, filters and adjustments applied to pixels).
 import { adjustRegion } from './adjust';
-import { alphaBounds, cloneCanvas, createCanvas, readPixels } from './canvas';
+import { alphaBounds, cloneCanvas, createCanvas, cropCanvas, readPixels } from './canvas';
 import type { RGB } from './color';
 import type { Doc } from './doc';
 import { FnEntry } from './history';
@@ -17,7 +17,7 @@ import {
   type Layer,
   type LayerMask,
 } from './layer';
-import { scale2x, scale3x, type Img } from './pixelscale';
+import { preparePixelArt, scale2x, scale3x, transformPixelArt, transformPixelArtMask, type Img, type PixelArtSource } from './pixelscale';
 import { countImageColors, gridSize, nearColorMap, normalGrid, remapColors, shrinkPlaced, shrinkToGrid, type Grid } from './pixelsize';
 import { Selection } from './selection';
 import { offsetSlices, transformSlices } from './slices';
@@ -26,7 +26,8 @@ import { layerTextAnchor, renderText } from './text';
 import { scaledTextFx } from './textfx';
 import { changeTilemap, shiftTilemaps, transformTilemaps } from './tilesync';
 
-export type Interp = 'nearest' | 'bilinear' | 'bicubic';
+/** How transforms resample. 'pixel' is Free Transform's Pixel art (clean) (see transformPixelArt); elsewhere it works as 'nearest'. */
+export type Interp = 'nearest' | 'bilinear' | 'bicubic' | 'pixel';
 
 /** Errors with a message meant for the user. */
 export class OpError extends Error {}
@@ -57,10 +58,42 @@ function boundsThrough(m: Mat, w: number, h: number): Rect {
   );
 }
 
+/**
+ * Where a layer transform puts a w x h source drawn through m (its pixels to doc coords): its bounds snapped out to
+ * whole pixels, cut to a document's size beyond each edge (to the document itself if that is still huge).
+ */
+export function transformedBounds(doc: Doc, m: Mat, w: number, h: number): Rect | null {
+  const r = boundsThrough(m, w, h);
+  const pad = Math.max(doc.width, doc.height);
+  let out = intersect(r, { x: -pad, y: -pad, w: doc.width + 2 * pad, h: doc.height + 2 * pad });
+  if (out && out.w * out.h > 120_000_000) out = intersect(r, doc.rect);
+  return out;
+}
+
 const translate = (x: number, y: number): Mat => [1, 0, 0, 1, x, y];
 
-/** Transforms a layer mask the same way as its layer. Areas the old mask did not cover reveal. */
-function transformMask(mask: LayerMask, m: Mat, r: Rect, interp: Interp | boolean): LayerMask {
+/** A canvas's pixels made ready for transforming the Pixel art (clean) way. */
+export function pixelArtOf(c: HTMLCanvasElement): PixelArtSource {
+  return preparePixelArt(pixelsOf(c));
+}
+
+/** Pixel art drawn through m (its pixels to doc coords) into a new canvas covering r, the Pixel art (clean) way. */
+export function pixelArtThrough(art: PixelArtSource, m: Mat, r: Rect): HTMLCanvasElement {
+  return imgCanvas(transformPixelArt(art, multiply(translate(-r.x, -r.y), m), r.w, r.h));
+}
+
+/** A selection or mask of the art's size drawn through m along with it (see pixelArtThrough), so the two line up. */
+export function pixelMaskThrough(art: PixelArtSource, mask: HTMLCanvasElement, m: Mat, r: Rect): HTMLCanvasElement {
+  if (mask.width !== art.pw - 2 || mask.height !== art.ph - 2) return renderThrough(mask, m, r, 'nearest');
+  return imgCanvas(transformPixelArtMask(art, pixelsOf(mask), multiply(translate(-r.x, -r.y), m), r.w, r.h));
+}
+
+/**
+ * Transforms a layer mask the same way as its layer. Areas the old mask did not cover reveal. `through` draws a
+ * mask-sized canvas through the transform, when that isn't plain resampling (Pixel art (clean)).
+ */
+function transformMask(mask: LayerMask, m: Mat, r: Rect, interp: Interp | boolean, through?: (c: HTMLCanvasElement) => HTMLCanvasElement): LayerMask {
+  const draw = through ?? ((src: HTMLCanvasElement) => renderThrough(src, m, r, interp));
   const c = createCanvas(r.w, r.h);
   c.ctx.fillStyle = '#000';
   c.ctx.fillRect(0, 0, r.w, r.h);
@@ -68,9 +101,9 @@ function transformMask(mask: LayerMask, m: Mat, r: Rect, interp: Interp | boolea
   cover.ctx.fillStyle = '#000';
   cover.ctx.fillRect(0, 0, mask.canvas.width, mask.canvas.height);
   c.ctx.globalCompositeOperation = 'destination-out';
-  c.ctx.drawImage(renderThrough(cover.canvas, m, r, interp), 0, 0);
+  c.ctx.drawImage(draw(cover.canvas), 0, 0);
   c.ctx.globalCompositeOperation = 'source-over';
-  c.ctx.drawImage(renderThrough(mask.canvas, m, r, interp), 0, 0);
+  c.ctx.drawImage(draw(mask.canvas), 0, 0);
   return { canvas: c.canvas, ctx: c.ctx, enabled: mask.enabled };
 }
 
@@ -423,12 +456,6 @@ function trimBounds(doc: Doc, flat: HTMLCanvasElement, basis: 'transparent' | 't
  */
 export function transformLayer(doc: Doc, layer: RasterLayer, m: Mat, interp: Interp | boolean, label: string, icon = 'transform') {
   if (layer.locked) fail(`"${layer.name}" is locked.`);
-  const pad = Math.max(doc.width, doc.height);
-  const limit = (r: Rect) => {
-    let out = intersect(r, { x: -pad, y: -pad, w: doc.width + 2 * pad, h: doc.height + 2 * pad });
-    if (out && out.w * out.h > 120_000_000) out = intersect(r, doc.rect);
-    return out;
-  };
   const sel = doc.selection;
   if (sel.active && layer.kind === 'raster') {
     const b = intersect(sel.bounds, layer.bounds());
@@ -444,9 +471,10 @@ export function transformLayer(doc: Doc, layer: RasterLayer, m: Mat, interp: Int
     base.ctx.globalCompositeOperation = 'destination-out';
     base.ctx.drawImage(sel.canvas, -layer.x, -layer.y);
     const mf = multiply(m, translate(rect.x, rect.y));
-    const out = limit(boundsThrough(mf, rect.w, rect.h));
-    const moved = out ? renderThrough(float.canvas, mf, out, interp) : null;
-    const selMoved = out ? renderThrough(selPart.canvas, mf, out, interp) : null;
+    const out = transformedBounds(doc, mf, rect.w, rect.h);
+    const art = out && interp === 'pixel' ? pixelArtOf(float.canvas) : null;
+    const moved = out ? (art ? pixelArtThrough(art, mf, out) : renderThrough(float.canvas, mf, out, interp)) : null;
+    const selMoved = out ? (art ? pixelMaskThrough(art, selPart.canvas, mf, out) : renderThrough(selPart.canvas, mf, out, interp)) : null;
     doc.structural(
       label,
       () => {
@@ -475,10 +503,13 @@ export function transformLayer(doc: Doc, layer: RasterLayer, m: Mat, interp: Int
   }
   // Without a mask only the visible content needs to move: transforming the whole canvas would
   // grow the layer by its empty margins too (a 2x scale of a small sprite on a photo-sized layer).
+  // Pixel art (clean) always works on the content's own box (its columns and rows are what it resizes, so the live
+  // preview shows the same), with a mask cut to the same box.
   let src = layer.canvas;
   let sx = layer.x;
   let sy = layer.y;
-  if (!layer.mask) {
+  let srcMask = layer.mask;
+  if (!layer.mask || interp === 'pixel') {
     const data = readPixels(layer.ctx, { x: 0, y: 0, w: layer.canvas.width, h: layer.canvas.height });
     const ab = data ? alphaBounds(data, 0, layer.x, layer.y) : null;
     if (ab && (ab.w < layer.canvas.width || ab.h < layer.canvas.height)) {
@@ -487,16 +518,21 @@ export function transformLayer(doc: Doc, layer: RasterLayer, m: Mat, interp: Int
       src = c.canvas;
       sx = ab.x;
       sy = ab.y;
+      if (layer.mask) {
+        const mc = cropCanvas(layer.mask.canvas, { x: ab.x - layer.x, y: ab.y - layer.y, w: ab.w, h: ab.h });
+        srcMask = { canvas: mc.canvas, ctx: mc.ctx, enabled: layer.mask.enabled };
+      }
     }
   }
   const ml = multiply(m, translate(sx, sy));
-  const out = limit(boundsThrough(ml, src.width, src.height));
+  const out = transformedBounds(doc, ml, src.width, src.height);
   if (!out) {
     doc.replaceLayerCanvas(layer, createCanvas(1, 1).canvas, 0, 0, layer.mask ? createMask(1, 1, true) : null, label, icon);
     return;
   }
-  const canvas = renderThrough(src, ml, out, interp);
-  const mask = layer.mask ? transformMask(layer.mask, ml, out, interp) : null;
+  const art = interp === 'pixel' ? pixelArtOf(src) : null;
+  const canvas = art ? pixelArtThrough(art, ml, out) : renderThrough(src, ml, out, interp);
+  const mask = srcMask ? transformMask(srcMask, ml, out, interp, art ? (c) => pixelMaskThrough(art, c, ml, out) : undefined) : null;
   if (layer.kind === 'text') {
     doc.structural(
       label,

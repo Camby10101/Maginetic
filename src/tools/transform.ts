@@ -1,11 +1,12 @@
 // Free transform (scale, rotate and move with handles) and the crop tool.
 import type { App } from '../app/app';
 import { toolOptions } from '../app/settings';
-import { alphaBounds, readPixels } from '../core/canvas';
+import { alphaBounds, createCanvas, cropCanvas, readPixels } from '../core/canvas';
 import type { Doc, FloatLive } from '../core/doc';
 import { apply, multiply, type Mat, type Point, type Rect } from '../core/geom';
 import { isRaster, type RasterLayer } from '../core/layer';
-import { cropDocument, transformLayer } from '../core/ops';
+import { cropDocument, pixelArtOf, pixelArtThrough, pixelMaskThrough, transformedBounds, transformLayer, type Interp } from '../core/ops';
+import type { PixelArtSource } from '../core/pixelscale';
 import { toast } from '../ui/feedback';
 import { button } from '../ui/widgets';
 import type { CanvasView } from '../view/view';
@@ -52,6 +53,8 @@ interface XState {
 
 type XHit = { kind: 'move' | 'scale' | 'rotate'; hx: number; hy: number };
 
+const RESAMPLE: Interp[] = ['bicubic', 'nearest', 'pixel'];
+
 export class TransformTool extends Tool {
   readonly id = 'transform';
   readonly name = 'Free Transform';
@@ -77,6 +80,10 @@ export class TransformTool extends Tool {
   private st: XState = { cx: 0, cy: 0, sx: 1, sy: 1, angle: 0 };
   private drag: (XHit & { start: XState; p0: Point }) | null = null;
   private modified = false;
+  /** For Pixel art (clean): the box's pixels made ready once per transform, its mask, and the frame working it out. */
+  private art: PixelArtSource | null = null;
+  private artMask: HTMLCanvasElement | null = null;
+  private artFrame = 0;
 
   constructor(app: App) {
     super(app);
@@ -94,9 +101,11 @@ export class TransformTool extends Tool {
         label: 'Resample',
         options: [
           { value: 'bicubic', label: 'Smooth' },
-          { value: 'nearest', label: 'Nearest (pixel art)' },
+          { value: 'nearest', label: 'Nearest' },
+          { value: 'pixel', label: 'Pixel art (clean)' },
         ],
         width: 150,
+        tip: 'Smooth blends pixels (photos). Nearest copies the nearest pixel. Pixel art (clean) keeps outlines and thin lines one pixel wide, keeps small details when shrinking and turns without jaggies, using only the art\'s own colors',
       },
       { type: 'spacer' },
       {
@@ -153,6 +162,8 @@ export class TransformTool extends Tool {
     this.doc_ = doc;
     this.layer = layer;
     this.modified = false;
+    this.art = null;
+    this.artMask = null;
     let rect: Rect;
     if (doc.selection.active && layer.kind === 'raster') {
       const f = liftSelection(doc, layer);
@@ -226,13 +237,53 @@ export class TransformTool extends Tool {
     if (!doc || !this.live) return;
     if (userChange) this.modified = true;
     this.live.matrix = multiply(this.matrix(), [1, 0, 0, 1, -this.cox, -this.coy]);
-    this.live.smooth = this.opts.interp !== 'nearest';
+    this.live.smooth = this.opts.interp === 'bicubic';
+    this.cleanPreview();
     doc.markPixels(null);
     this.opts.w = Math.round(this.st.sx * 1000) / 10;
     this.opts.h = Math.round(this.st.sy * 1000) / 10;
     this.opts.angle = Math.round(((this.st.angle * 180) / Math.PI) * 10) / 10;
     this.app.events.emit('options', this.id);
     this.view.requestOverlay();
+  }
+
+  /** The resampling picked, as transformLayer takes it. */
+  private get interp(): Interp {
+    const v = this.opts.interp as Interp;
+    return RESAMPLE.includes(v) ? v : 'bicubic';
+  }
+
+  /**
+   * Pixel art (clean) previews the real result, as Apply will make it (Smooth and Nearest draw the pixels through the
+   * box as they go): worked out at most once a frame, from the box's pixels made ready on the first one.
+   */
+  private cleanPreview() {
+    const live = this.live;
+    if (!live) return;
+    if (this.interp !== 'pixel') {
+      live.result = null;
+      return;
+    }
+    if (this.artFrame) return;
+    this.artFrame = requestAnimationFrame(() => {
+      this.artFrame = 0;
+      const doc = this.doc_;
+      const live = this.live;
+      if (!doc || !live || this.interp !== 'pixel') return;
+      if (!this.art) {
+        const c = createCanvas(this.w, this.h);
+        c.ctx.drawImage(live.canvas, -this.cox, -this.coy);
+        this.art = pixelArtOf(c.canvas);
+        this.artMask = live.maskCanvas ? cropCanvas(live.maskCanvas, { x: this.cox, y: this.coy, w: this.w, h: this.h }).canvas : null;
+        if (this.art.plain) toast('Pixel art (clean) works on up to 512 × 512 pixels, so this is resampled as Nearest.');
+      }
+      const m = this.matrix();
+      const r = transformedBounds(doc, m, this.w, this.h);
+      live.result = r
+        ? { canvas: pixelArtThrough(this.art, m, r), x: r.x, y: r.y, mask: this.artMask && pixelMaskThrough(this.art, this.artMask, m, r) }
+        : { canvas: createCanvas(1, 1).canvas, x: 0, y: 0 };
+      doc.markPixels(null);
+    });
   }
 
   optionChanged(key: string) {
@@ -433,7 +484,7 @@ export class TransformTool extends Tool {
       // the tool's matrix maps the lifted pixels; transformLayer wants doc coords to doc coords
       const m = multiply(this.matrix(), [1, 0, 0, 1, -this.ox, -this.oy]);
       try {
-        transformLayer(doc, layer, m, this.opts.interp === 'nearest' ? 'nearest' : 'bicubic', 'Free Transform', 'transform');
+        transformLayer(doc, layer, m, this.interp, 'Free Transform', 'transform');
         if (wasText) toast('The type layer was converted to pixels.');
       } catch (err) {
         toast((err as Error).message, 'error');
@@ -463,6 +514,10 @@ export class TransformTool extends Tool {
     this.layer = null;
     this.drag = null;
     this.cursor = 'move';
+    if (this.artFrame) cancelAnimationFrame(this.artFrame);
+    this.artFrame = 0;
+    this.art = null;
+    this.artMask = null;
   }
 }
 

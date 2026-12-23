@@ -66,6 +66,11 @@ export interface FloatLive {
   maskCanvas?: HTMLCanvasElement;
   /** Drawn instead of the layer's own pixels (the layer with a hole where pixels were lifted). */
   base?: HTMLCanvasElement;
+  /**
+   * The transformed pixels already worked out (Free Transform's Pixel art (clean)), drawn at (x, y) in place of
+   * `canvas` through `matrix`, with `mask` in place of `maskCanvas`.
+   */
+  result?: { canvas: HTMLCanvasElement; x: number; y: number; mask?: HTMLCanvasElement | null } | null;
 }
 
 export type LiveEdit = StrokeLive | ReplaceLive | FloatLive;
