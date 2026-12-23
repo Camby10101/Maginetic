@@ -105,10 +105,22 @@ const zlibCel = (layerIndex: number, w: number, h: number, pixels: number[], o: 
   chunk(0x2005, celHeader(layerIndex, 2, o).u16(w, h).bytes(zlibSync(Uint8Array.from(pixels))));
 const linkedCel = (layerIndex: number, frame: number, o: CelSpec = {}) => chunk(0x2005, celHeader(layerIndex, 1, o).u16(frame));
 /** A 2×2 compressed tilemap cel: 32-bit tiles, the bitmasks Aseprite writes, 10 reserved bytes, then zlib data. */
-const tilemapCel = (layerIndex: number) =>
+const tilemapCel = (layerIndex: number, tiles: number[] = [0, 0, 0, 0]) =>
   chunk(
     0x2005,
-    celHeader(layerIndex, 3, {}).u16(2, 2, 32).u32(0x1fffffff, 0x20000000, 0x40000000, 0x80000000).zeros(10).bytes(zlibSync(new Uint8Array(16))),
+    celHeader(layerIndex, 3, {}).u16(2, 2, 32).u32(0x1fffffff, 0x20000000, 0x40000000, 0x80000000).zeros(10).bytes(zlibSync(Uint8Array.from(new Bytes().u32(...tiles).a))),
+  );
+/** A tileset chunk with its tiles inside (flags 2 and 4: tile 0 is the empty tile), tile under tile in one image. */
+const tilesetChunk = (id: number, w: number, h: number, tiles: number[][]) =>
+  chunk(
+    0x2023,
+    new Bytes()
+      .u32(id, 2 | 4, tiles.length + 1)
+      .u16(w, h, 1)
+      .zeros(14)
+      .str('Tileset')
+      .u32(zlibSync(Uint8Array.from([...new Array<number>(w * h * 4).fill(0), ...tiles.flat()])).length)
+      .bytes(zlibSync(Uint8Array.from([...new Array<number>(w * h * 4).fill(0), ...tiles.flat()]))),
   );
 
 /** A 0x2019 palette chunk from index 0; a fifth item names the colour. */
@@ -241,6 +253,8 @@ describe('writeAseprite and readAseprite', () => {
       palette: ['#000000', '#ff0000', '#00ff00', '#123456'],
       transparentIndex: 0,
       grid: { x: 0, y: 0, w: 8, h: 4 },
+      tilesets: [],
+      tilemaps: [],
       warnings: [],
     };
     expect(file).toEqual(expected);
@@ -541,7 +555,7 @@ describe('readAseprite', () => {
     expect(file.warnings).toEqual([]);
   });
 
-  it('leaves tilemap cels out with a warning and still reads the cels around them', () => {
+  it('reads tilemap layers with their tileset, and the cels around them', () => {
     const uuid = (n: number) => new Array<number>(16).fill(n);
     const bytes = aseFile({
       depth: 32,
@@ -551,31 +565,54 @@ describe('readAseprite', () => {
       frames: [
         {
           chunks: [
+            tilesetChunk(3, 2, 1, [[...RED, ...BLUE]]),
             layer('Ground', { tail: uuid(1) }),
             layer('Tiles', { type: 2, tail: [3, 0, 0, 0, ...uuid(2)] }), // tileset index, then the UUID
             layer('Top', { tail: uuid(3) }),
-            chunk(0x2023, new Bytes().u32(0, 2, 1).u16(8, 8, 1).str('Tileset').zeros(12)), // a tileset: ignored
             rawCel(0, 2, 1, [...RED, ...BLUE]),
-            tilemapCel(1),
+            tilemapCel(1, [1, 1 | 0x20000000, 0, (1 | 0x40000000 | 0x80000000) >>> 0]),
             zlibCel(2, 1, 1, GREEN, { x: 1 }),
           ],
         },
       ],
     });
     const file = readAseprite(bytes);
-    expect(file.layers.map((l) => [l.name, l.type])).toEqual([
-      ['Ground', 0],
-      ['Tiles', 2],
-      ['Top', 0],
+    expect(file.layers.map((l) => [l.name, l.type, l.tileset])).toEqual([
+      ['Ground', 0, undefined],
+      ['Tiles', 2, 3],
+      ['Top', 0, undefined],
     ]);
     expect(file.cels.map((c) => [c.layer, c.x, [...c.rgba]])).toEqual([
       [0, 0, [...RED, ...BLUE]],
       [2, 1, GREEN],
     ]);
-    expect(file.warnings).toEqual(['Tilemap layers were left out.']);
+    expect(file.tilesets).toEqual([{ id: 3, name: 'Tileset', tileW: 2, tileH: 1, tiles: [Uint8Array.from([...RED, ...BLUE])] }]);
+    expect(file.tilemaps).toEqual([
+      { layer: 1, frame: 0, x: 0, y: 0, opacity: 255, width: 2, height: 2, cells: Uint32Array.of(1, 1 | 0x20000000, 0, (1 | 0x40000000 | 0x80000000) >>> 0) },
+    ]);
+    expect(file.warnings).toEqual([]);
     // the cels don't share memory with the file
     bytes.fill(0);
     expect([...file.cels[0].rgba]).toEqual([...RED, ...BLUE]);
+  });
+
+  it('leaves out tilemap layers whose tileset is in another file, with a warning', () => {
+    const bytes = aseFile({
+      depth: 32,
+      frames: [
+        {
+          chunks: [
+            // flag 1: an external tileset (file 7, tileset 0 there), no tiles inside
+            chunk(0x2023, new Bytes().u32(0, 1, 2).u16(8, 8, 1).zeros(14).str('Elsewhere').u32(7, 0)),
+            layer('Tiles', { type: 2, tail: [0, 0, 0, 0] }),
+            tilemapCel(0, [1, 1, 1, 1]),
+          ],
+        },
+      ],
+    });
+    const file = readAseprite(bytes);
+    expect(file.tilemaps).toEqual([]);
+    expect(file.warnings).toEqual(['Some tilemap layers were left out: their tilesets are missing or kept in other files.']);
   });
 
   it('resolves linked cels (even through another link) to the same layer’s cel, and drops links to nothing', () => {
@@ -770,5 +807,73 @@ describe('isAseprite', () => {
     expect(isAseprite(Uint8Array.of(0, 0, 0, 0, 0xe0))).toBe(false);
     expect(isAseprite(new Uint8Array(0))).toBe(false);
     expect(isAseprite(Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))).toBe(false); // a PNG
+  });
+});
+
+describe('Aseprite tilemaps', () => {
+  const tile = (seed: number) => pixels(2, 2, seed);
+  const tilemapInput: AseWriteInput = {
+    width: 6,
+    height: 4,
+    frames: [{ duration: 100 }, { duration: 100 }, { duration: 100 }],
+    layers: [
+      { name: 'Sky', visible: true, opacity: 255, blend: 0 },
+      { name: 'Ground', visible: true, opacity: 200, blend: 0, tileset: 0 },
+    ],
+    cels: [
+      { layer: 0, frame: 0, x: 0, y: 0, width: 1, height: 1, rgba: Uint8Array.of(1, 2, 3, 255) },
+      { layer: 1, frame: 0, x: 2, y: -2, width: 0, height: 0, rgba: new Uint8Array(0), tiles: { width: 2, height: 2, cells: Uint32Array.of(1, 2, (1 | 0x20000000) >>> 0, 0) } },
+      { layer: 1, frame: 1, x: 0, y: 0, width: 0, height: 0, rgba: new Uint8Array(0), linkTo: 0 },
+      { layer: 1, frame: 2, x: 0, y: 0, width: 0, height: 0, rgba: new Uint8Array(0), tiles: { width: 3, height: 1, cells: Uint32Array.of((2 | 0x40000000 | 0x20000000) >>> 0, 0, 1) } },
+    ],
+    tags: [],
+    tilesets: [{ name: 'Ground', tileW: 2, tileH: 2, tiles: [tile(1), tile(2)] }],
+  };
+
+  it('round-trip a tilemap layer: its tileset, flips and a linked cel', () => {
+    const file = readAseprite(writeAseprite(tilemapInput));
+    expect(file.warnings).toEqual([]);
+    expect(file.layers.map((l) => [l.name, l.type, l.tileset])).toEqual([
+      ['Sky', 0, undefined],
+      ['Ground', 2, 0],
+    ]);
+    expect(file.tilesets).toEqual([{ id: 0, name: 'Ground', tileW: 2, tileH: 2, tiles: [tile(1), tile(2)] }]);
+    expect(file.tilemaps).toEqual([
+      { layer: 1, frame: 0, x: 2, y: -2, opacity: 255, width: 2, height: 2, cells: Uint32Array.of(1, 2, (1 | 0x20000000) >>> 0, 0) },
+      { layer: 1, frame: 1, x: 2, y: -2, opacity: 255, width: 2, height: 2, cells: Uint32Array.of(1, 2, (1 | 0x20000000) >>> 0, 0), linkedFrame: 0 },
+      { layer: 1, frame: 2, x: 0, y: 0, opacity: 255, width: 3, height: 1, cells: Uint32Array.of((2 | 0x40000000 | 0x20000000) >>> 0, 0, 1) },
+    ]);
+    // tilemap cels are not image cels
+    expect(file.cels.map((c) => c.layer)).toEqual([0]);
+  });
+
+  it('writes the tileset before the layers, with tile 0 empty and the flip-matching flags, as the spec lays out', () => {
+    const bytes = writeAseprite(tilemapInput);
+    const [first] = layout(bytes);
+    const types = first.chunks.map((c) => c.type);
+    expect(types.indexOf(0x2023)).toBeLessThan(types.indexOf(0x2004));
+    const ts = first.chunks.find((c) => c.type === 0x2023)!;
+    const v = new DataView(bytes.buffer, bytes.byteOffset + ts.at + 6);
+    expect(v.getUint32(0, true)).toBe(0); // id
+    expect(v.getUint32(4, true)).toBe(2 | 4 | 8 | 16); // tiles inside, empty tile 0, match X and Y flips
+    expect(v.getUint32(8, true)).toBe(3); // tiles, the empty one included
+    expect([v.getUint16(12, true), v.getUint16(14, true), v.getInt16(16, true)]).toEqual([2, 2, 1]);
+    const nameLen = v.getUint16(32, true);
+    const size = v.getUint32(34 + nameLen, true);
+    const img = unzlibSync(new Uint8Array(bytes.buffer, bytes.byteOffset + ts.at + 6 + 38 + nameLen, size));
+    expect([...img.subarray(0, 16)]).toEqual(new Array(16).fill(0));
+    expect(img.subarray(16)).toEqual(Uint8Array.from([...tile(1), ...tile(2)]));
+    // the layer: type 2, then its tileset index after the name
+    const layerChunk = first.chunks.filter((c) => c.type === 0x2004)[1];
+    const lv = new DataView(bytes.buffer, bytes.byteOffset + layerChunk.at + 6);
+    expect(lv.getUint16(2, true)).toBe(2);
+    const ln = lv.getUint16(16, true);
+    expect(lv.getUint32(18 + ln, true)).toBe(0);
+    expect(layerChunk.size).toBe(6 + 18 + ln + 4);
+  });
+
+  it('refuses tilemap cels without tiles and layers with a missing tileset', () => {
+    expect(() => writeAseprite({ ...tilemapInput, cels: [{ layer: 1, frame: 0, x: 0, y: 0, width: 1, height: 1, rgba: new Uint8Array(4) }] })).toThrow('A tilemap cel needs its tiles.');
+    expect(() => writeAseprite({ ...tilemapInput, tilesets: [] })).toThrow('A tilemap layer uses a tileset that does not exist.');
   });
 });
