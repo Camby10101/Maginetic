@@ -4,7 +4,10 @@ import { toolOptions } from '../app/settings';
 import { cloneCanvas, createCanvas } from '../core/canvas';
 import type { Doc, FloatLive } from '../core/doc';
 import { intersect, union, type Rect } from '../core/geom';
-import { duplicateLayer, isRaster, type LayerMask, type RasterLayer } from '../core/layer';
+import { moveGroup, revealLayer } from '../core/groupops';
+import { descendantsOf, landsInClip, lockedBy, rendersIn } from '../core/groups';
+import { duplicateLayer, isGroup, isRaster, type GroupLayer, type LayerMask, type RasterLayer } from '../core/layer';
+import { duplicateActive, OpError } from '../core/ops';
 import { toast } from '../ui/feedback';
 import type { CanvasView } from '../view/view';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
@@ -78,6 +81,8 @@ export class MoveTool extends Tool {
     dy: number;
     prevDirty: Rect | null;
   } | null = null;
+  /** A group being dragged: everything in it is drawn moved by (dx, dy) until the button comes up. */
+  private groupDrag: { sx: number; sy: number; group: GroupLayer; dx: number; dy: number } | null = null;
 
   constructor(app: App) {
     super(app);
@@ -97,7 +102,7 @@ export class MoveTool extends Tool {
     const iy = Math.floor(y);
     for (let i = doc.layers.length - 1; i >= 0; i--) {
       const l = doc.layers[i];
-      if (!l.visible || !isRaster(l)) continue;
+      if (!isRaster(l) || !rendersIn(doc.layers, l)) continue;
       const lx = ix - l.x;
       const ly = iy - l.y;
       if (lx < 0 || ly < 0 || lx >= l.canvas.width || ly >= l.canvas.height) continue;
@@ -112,6 +117,11 @@ export class MoveTool extends Tool {
     if (this.opts.autoSelect || p.ctrl) {
       const hit = this.pickLayer(doc, p.x, p.y);
       if (hit && hit.id !== doc.activeId) doc.setActive(hit.id);
+      if (hit) revealLayer(doc, hit);
+    }
+    if (isGroup(doc.active)) {
+      this.downGroup(doc, doc.active, p);
+      return;
     }
     let layer = doc.active;
     if (!isRaster(layer)) {
@@ -119,8 +129,9 @@ export class MoveTool extends Tool {
       this.pressed = false;
       return;
     }
-    if (layer.locked) {
-      toast(`"${layer.name}" is locked.`);
+    const lock = lockedBy(layer);
+    if (lock) {
+      toast(`"${lock.name}" is locked.`);
       this.pressed = false;
       return;
     }
@@ -135,6 +146,8 @@ export class MoveTool extends Tool {
       doc.live = float.live;
     } else if (p.alt) {
       const copy = duplicateLayer(layer) as RasterLayer;
+      // right above the original, inside a clipping mask when that's where it lands
+      copy.clip = layer.clip || landsInClip(doc.layers, doc.indexOf(layer) + 1, layer.parent);
       doc.addLayer(copy, doc.indexOf(layer) + 1, 'Duplicate Layer');
       layer = copy;
     }
@@ -142,6 +155,10 @@ export class MoveTool extends Tool {
   }
 
   move(p: ToolPointer) {
+    if (this.groupDrag) {
+      this.moveGroupDrag(p);
+      return;
+    }
     const d = this.drag;
     const doc = this.doc;
     if (!d || !doc) return;
@@ -170,6 +187,10 @@ export class MoveTool extends Tool {
   }
 
   up() {
+    if (this.groupDrag) {
+      this.upGroupDrag();
+      return;
+    }
     const d = this.drag;
     const doc = this.doc;
     this.drag = null;
@@ -193,7 +214,11 @@ export class MoveTool extends Tool {
     if (!dir || e.ctrlKey || e.altKey) return false;
     const n = e.shiftKey ? 10 : 1;
     const layer = doc.active;
-    if (!isRaster(layer) || layer.locked) return true;
+    if (isGroup(layer)) {
+      this.moveWhole(doc, layer, dir[0] * n, dir[1] * n, 'Nudge', 'nudge');
+      return true;
+    }
+    if (!isRaster(layer) || lockedBy(layer)) return true;
     if (doc.selection.active && layer.kind === 'raster') {
       const f = liftSelection(doc, layer);
       if (f) dropFloat(doc, f.live, f.rect, dir[0] * n, dir[1] * n, 'Nudge');
@@ -201,6 +226,66 @@ export class MoveTool extends Tool {
       doc.offsetLayer(layer, dir[0] * n, dir[1] * n, 'Nudge', 'nudge');
     }
     return true;
+  }
+
+  // ---------- groups ----------
+
+  /**
+   * Pressing on a group: dragging moves everything in it, as one layer (Alt: a copy of the group). A selection plays
+   * no part: a group has no pixels of its own to lift.
+   */
+  private downGroup(doc: Doc, group: GroupLayer, p: ToolPointer) {
+    const lock = lockedBy(group) ?? descendantsOf(doc.layers, group).find((l) => l.locked);
+    if (lock) {
+      toast(`"${lock.name}" is locked.`);
+      this.pressed = false;
+      return;
+    }
+    if (p.alt) {
+      duplicateActive(doc);
+      if (!isGroup(doc.active)) return;
+      group = doc.active;
+    }
+    this.groupDrag = { sx: p.x, sy: p.y, group, dx: 0, dy: 0 };
+    doc.live = { kind: 'group-float', layer: group, matrix: [1, 0, 0, 1, 0, 0], smooth: false };
+  }
+
+  private moveGroupDrag(p: ToolPointer) {
+    const g = this.groupDrag!;
+    const doc = this.doc;
+    let dx = Math.round(p.x - g.sx);
+    let dy = Math.round(p.y - g.sy);
+    if (p.shift) {
+      if (Math.abs(dx) > Math.abs(dy)) dy = 0;
+      else dx = 0;
+    }
+    if (!doc || (dx === g.dx && dy === g.dy)) return;
+    g.dx = dx;
+    g.dy = dy;
+    if (doc.live?.kind === 'group-float') doc.live.matrix = [1, 0, 0, 1, dx, dy];
+    doc.markPixels(null);
+    this.app.status(`Δ ${dx}, ${dy}`);
+  }
+
+  private upGroupDrag() {
+    const g = this.groupDrag!;
+    const doc = this.doc;
+    this.groupDrag = null;
+    if (!doc) return;
+    if (doc.live?.kind === 'group-float') doc.live = null;
+    if (g.dx || g.dy) this.moveWhole(doc, g.group, g.dx, g.dy, 'Move');
+    else doc.markPixels(null);
+  }
+
+  /** Moves a whole group as one undo step (nudges in a row as one), saying why when it can't. */
+  private moveWhole(doc: Doc, group: GroupLayer, dx: number, dy: number, label: string, mergeKey?: string) {
+    try {
+      moveGroup(doc, group, dx, dy, label, mergeKey);
+    } catch (err) {
+      if (!(err instanceof OpError)) throw err;
+      toast(err.message);
+      doc.markPixels(null);
+    }
   }
 
   overlay(ctx: CanvasRenderingContext2D, view: CanvasView) {

@@ -2,9 +2,11 @@
 import type { App } from '../app/app';
 import { toolOptions } from '../app/settings';
 import { alphaBounds, createCanvas, cropCanvas, readPixels } from '../core/canvas';
-import type { Doc, FloatLive } from '../core/doc';
+import type { Doc, FloatLive, GroupFloatLive } from '../core/doc';
 import { apply, multiply, type Mat, type Point, type Rect } from '../core/geom';
-import { isRaster, type RasterLayer } from '../core/layer';
+import { groupContentBounds, transformGroup } from '../core/groupops';
+import { descendantsOf, hiddenBy, lockedBy } from '../core/groups';
+import { isGroup, isRaster, type GroupLayer, type RasterLayer } from '../core/layer';
 import { cropDocument, pixelArtOf, pixelArtThrough, pixelMaskThrough, transformedBounds, transformLayer, type Interp } from '../core/ops';
 import type { PixelArtSource } from '../core/pixelscale';
 import { toast } from '../ui/feedback';
@@ -68,7 +70,9 @@ export class TransformTool extends Tool {
   returnTo = 'move';
   private doc_: Doc | null = null;
   private layer: RasterLayer | null = null;
-  private live: FloatLive | null = null;
+  /** A group being transformed (with everything in it) in place of a layer. */
+  private groupLayer: GroupLayer | null = null;
+  private live: FloatLive | GroupFloatLive | null = null;
   /** Doc position and size of the pixels being transformed. */
   private ox = 0;
   private oy = 0;
@@ -147,6 +151,7 @@ export class TransformTool extends Tool {
     const doc = this.app.doc;
     if (!doc) return false;
     const layer = doc.active;
+    if (isGroup(layer)) return this.startGroup(doc, layer);
     if (!isRaster(layer)) {
       toast('Free Transform needs a pixel or type layer.');
       return false;
@@ -197,6 +202,42 @@ export class TransformTool extends Tool {
     this.coy = this.live.canvas === layer.canvas ? rect.y - layer.y : 0;
     this.ox = rect.x;
     this.oy = rect.y;
+    this.w = rect.w;
+    this.h = rect.h;
+    this.st = { cx: rect.x + rect.w / 2, cy: rect.y + rect.h / 2, sx: 1, sy: 1, angle: 0 };
+    doc.live = this.live;
+    this.update(false);
+    return true;
+  }
+
+  /**
+   * Free Transform on a group: the box goes round what shows of every layer in it, and they all go through it
+   * together (see transformGroup). Its "canvas" is the document itself, so the box starts at (ox, oy) in it.
+   */
+  private startGroup(doc: Doc, g: GroupLayer): boolean {
+    const lock = lockedBy(g) ?? descendantsOf(doc.layers, g).find((l) => l.locked);
+    if (lock) {
+      toast(`"${lock.name}" is locked.`);
+      return false;
+    }
+    const hid = hiddenBy(g);
+    if (hid) {
+      toast(`"${hid.name}" is hidden.`);
+      return false;
+    }
+    const rect = groupContentBounds(doc, g);
+    if (!rect) {
+      toast(`"${g.name}" is empty.`);
+      return false;
+    }
+    this.doc_ = doc;
+    this.groupLayer = g;
+    this.modified = false;
+    this.art = null;
+    this.artMask = null;
+    this.live = { kind: 'group-float', layer: g, matrix: [1, 0, 0, 1, 0, 0], smooth: true };
+    this.cox = this.ox = rect.x;
+    this.coy = this.oy = rect.y;
     this.w = rect.w;
     this.h = rect.h;
     this.st = { cx: rect.x + rect.w / 2, cy: rect.y + rect.h / 2, sx: 1, sy: 1, angle: 0 };
@@ -259,7 +300,8 @@ export class TransformTool extends Tool {
    */
   private cleanPreview() {
     const live = this.live;
-    if (!live) return;
+    // (a group previews Pixel art (clean) as Nearest, which is what it gets)
+    if (!live || live.kind === 'group-float') return;
     if (this.interp !== 'pixel') {
       live.result = null;
       return;
@@ -269,7 +311,7 @@ export class TransformTool extends Tool {
       this.artFrame = 0;
       const doc = this.doc_;
       const live = this.live;
-      if (!doc || !live || this.interp !== 'pixel') return;
+      if (!doc || !live || live.kind === 'group-float' || this.interp !== 'pixel') return;
       if (!this.art) {
         const c = createCanvas(this.w, this.h);
         c.ctx.drawImage(live.canvas, -this.cox, -this.coy);
@@ -474,6 +516,7 @@ export class TransformTool extends Tool {
   }
 
   commit(): boolean {
+    if (this.groupLayer) return this.commitGroup();
     const doc = this.doc_;
     const layer = this.layer;
     if (!doc || !layer || !this.live) return false;
@@ -486,6 +529,30 @@ export class TransformTool extends Tool {
       try {
         transformLayer(doc, layer, m, this.interp, 'Free Transform', 'transform');
         if (wasText) toast('The type layer was converted to pixels.');
+      } catch (err) {
+        toast((err as Error).message, 'error');
+        doc.markPixels(null);
+      }
+    } else {
+      doc.markPixels(null);
+    }
+    this.cleanup();
+    this.view.requestAll();
+    return true;
+  }
+
+  /** Applies Free Transform to a group: every layer in it, and every mask, as one undo step. */
+  private commitGroup(): boolean {
+    const doc = this.doc_;
+    const g = this.groupLayer;
+    if (!doc || !g || !this.live) return false;
+    this.live = null;
+    doc.live = null;
+    if (this.modified) {
+      const m = multiply(this.matrix(), [1, 0, 0, 1, -this.ox, -this.oy]);
+      try {
+        transformGroup(doc, g, m, this.interp, 'Free Transform', 'transform');
+        if (this.interp === 'pixel') toast('Pixel art (clean) works on one layer at a time, so the group was resampled as Nearest.');
       } catch (err) {
         toast((err as Error).message, 'error');
         doc.markPixels(null);
@@ -512,6 +579,7 @@ export class TransformTool extends Tool {
   private cleanup() {
     this.doc_ = null;
     this.layer = null;
+    this.groupLayer = null;
     this.drag = null;
     this.cursor = 'move';
     if (this.artFrame) cancelAnimationFrame(this.artFrame);

@@ -12,6 +12,7 @@ import {
   clippedOn,
   descendantsOf,
   hiddenBy,
+  isInside,
   lockedBy,
   moveBlock,
   placeAbove,
@@ -137,6 +138,29 @@ export function releaseClippingMask(doc: Doc, l: Layer) {
 export function toggleClip(doc: Doc, upper: Layer) {
   if (upper.clip) releaseClippingMask(doc, upper);
   else createClippingMask(doc, upper);
+}
+
+/**
+ * Folds a group shut or open in the Layers panel and the timeline. That's how the document is shown rather than a
+ * change to it, so it's no undo step (as in Photoshop and Aseprite), but files keep it. A layer folded away hands
+ * the selection to its group.
+ */
+export function setCollapsed(doc: Doc, g: GroupLayer, collapsed: boolean) {
+  if (g.collapsed === collapsed) return;
+  g.collapsed = collapsed;
+  const a = doc.active;
+  if (collapsed && a && isInside(a, g)) doc.setActive(g.id);
+  doc.events.emit('layers', undefined);
+}
+
+/** Opens the groups around a layer, so the panel shows it (as Photoshop does when a tool picks a layer inside one). */
+export function revealLayer(doc: Doc, l: Layer) {
+  let opened = false;
+  for (let p = l.parent; p; p = p.parent) {
+    if (p.collapsed) opened = true;
+    p.collapsed = false;
+  }
+  if (opened) doc.events.emit('layers', undefined);
 }
 
 /**
