@@ -18,7 +18,8 @@ import { newSeed, orientOffsets, patternPixels, pressureLevel, seededRandom, spr
 import { toast } from '../ui/feedback';
 import { brushPickerOpt, brushSetOpts, COLOR_OPT } from '../ui/brushpicker';
 import type { CanvasView } from '../view/view';
-import { activeStamp, brushStampRect, previewStroke, StampSequence, stampPattern, stampRandom, strokeStamps, type Stamp, type StampStroke } from './stamp';
+import { stampAcrossFrames } from './framestamp';
+import { acrossFrameStamps, activeStamp, brushStampRect, previewStamps, previewStroke, singleStroke, StampSequence, stampPattern, stampRandom, strokeStamps, type Stamp, type StampStroke } from './stamp';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 // ---------- dabs ----------
@@ -100,6 +101,16 @@ function stampDab(ctx: CanvasRenderingContext2D, d: Dab, tile: { x: number; y: n
 }
 
 const mod = (v: number, n: number) => ((v % n) + n) % n;
+
+/** Where a pattern brush's tile at `origin` lands in a dab's symmetry image (null: the brush follows the pointer). */
+function tileAt(origin: { x: number; y: number } | null, d: Dab, W: number, H: number): { x: number; y: number } | null {
+  if (!origin || !d.custom) return null;
+  const m = mirrorRect({ x: origin.x, y: origin.y, w: d.custom.st.w, h: d.custom.st.h }, d.orient ?? 0, W, H);
+  return { x: Math.round(m.x), y: Math.round(m.y) };
+}
+
+/** An animated brush's frames for stamping across animation frames (see framestamp.ts). */
+type AcrossFrames = NonNullable<ReturnType<typeof acrossFrameStamps>>;
 
 /** Strokes wrap around the canvas edges while Tile Preview shows the copies (unless turned off). */
 export function wrapPainting(doc: Doc): { w: number; h: number } | null {
@@ -425,7 +436,7 @@ export class BrushTool extends BufferTool {
   }
 
   overlay(ctx: CanvasRenderingContext2D, view: CanvasView) {
-    const s = !this.pressed && view.pointer.inside && !view.spaceDown && this.strokeMode() === 'paint' ? strokeStamps(this.flat(), this.strokeColor()) : null;
+    const s = !this.pressed && view.pointer.inside && !view.spaceDown && this.strokeMode() === 'paint' ? previewStamps(this.flat(), this.strokeColor()) : null;
     if (s) previewStroke(ctx, view, s, this.seed, view.pointer.x, view.pointer.y, brushStampRect);
   }
 
@@ -445,6 +456,12 @@ export class BrushTool extends BufferTool {
     const doc = this.doc;
     if (!doc) return;
     const color = this.strokeColor();
+    // an animated brush whose set stamps across frames: a click stamps its frames on this frame and the next ones
+    const across = p.shift ? null : acrossFrameStamps(this.flat(), color);
+    if (across) {
+      this.stampFrames(p, across);
+      return;
+    }
     if (!this.begin(this.strokeMode(), this.opts.opacity / 100, luma(color) / 255)) return;
     const dabColor = this.tgt!.which === 'mask' ? '#000000' : toHex(color);
     const hard = this.opts.hardness / 100;
@@ -456,12 +473,7 @@ export class BrushTool extends BufferTool {
     const W = doc.width;
     const H = doc.height;
     let origin: { x: number; y: number } | null = null;
-    // where the pattern's tile at its origin lands in a dab's symmetry image
-    const tile = (d: Dab) => {
-      if (!origin || !d.custom) return null;
-      const m = mirrorRect({ x: origin.x, y: origin.y, w: d.custom.st.w, h: d.custom.st.h }, d.orient ?? 0, W, H);
-      return { x: Math.round(m.x), y: Math.round(m.y) };
-    };
+    const tile = (d: Dab) => tileAt(origin, d, W, H);
     this.engine = new StrokeEngine({
       spacing: stroke ? Math.max(1, stroke.spacing) / side : o.spacing / 100,
       smoothing: o.smoothing / 100,
@@ -489,6 +501,47 @@ export class BrushTool extends BufferTool {
     const from = p.shift && this.lastEnd ? this.lastEnd : undefined;
     this.touched(this.engine.begin(p.x, p.y, p.pressure, from));
     this.lastEnd = { x: p.x, y: p.y };
+  }
+
+  /** Across frames: brush frame k stamped where the pointer went down, on animation frame k from this one (one undo step). */
+  private stampFrames(p: ToolPointer, across: AcrossFrames) {
+    const doc = this.doc!;
+    const o = this.opts;
+    const color = this.strokeColor();
+    const W = doc.width;
+    const H = doc.height;
+    void stampAcrossFrames({
+      app: this.app,
+      doc,
+      name: across.name,
+      frames: across.stamps.length,
+      label: `${this.label()} Across Frames`,
+      icon: this.icon,
+      mode: this.strokeMode() === 'erase' ? 'erase' : 'paint',
+      opacity: o.opacity / 100,
+      maskValue: luma(color) / 255,
+      draw: (ctx, k) => {
+        const st = across.stamps[k];
+        let origin: { x: number; y: number } | null = null;
+        const engine = new StrokeEngine({
+          spacing: 1,
+          smoothing: 0,
+          size: () => Math.max(st.w, st.h),
+          alpha: (pr) => (o.flow / 100) * (o.pressureOpacity ? pr : 1),
+          stamp: (d) => stampDab(ctx, d, tileAt(origin, d, W, H)),
+          place: (x, y) => {
+            const r = brushStampRect(x, y, st.w, st.h);
+            if (across.align !== 'pointer' && !origin) origin = across.align === 'canvas' ? { x: 0, y: 0 } : { x: r.x, y: r.y };
+            return { x: r.x + st.w / 2, y: r.y + st.h / 2, custom: { st, turn: 0 } };
+          },
+          symmetry: settings.symmetry,
+          docW: W,
+          docH: H,
+          wrap: !!wrapPainting(doc),
+        });
+        return engine.begin(p.x, p.y, p.pressure);
+      },
+    });
   }
 
   move(p: ToolPointer) {
@@ -919,6 +972,8 @@ export class PencilTool extends BufferTool {
   altPicks = true;
   opts = toolOptions('pencil', { size: 1, shape: 'square', opacity: 100, pixelPerfect: true, ink: 'normal', onPalette: false, smoothing: 0, angle: 45, texture: false, pressure: 'off' });
   protected plotter: PixelPlotter | null = null;
+  /** An animated brush whose set stamps across frames does so with a click (the spray only sprays). */
+  protected acrossFrames = true;
   /** The next stroke's seed: the preview shows the stamp a custom brush set will pick first, and the texture repeats. */
   protected seed = newSeed();
   /** The smoothed pointer position the stroke follows (see the Smooth option). */
@@ -1051,6 +1106,12 @@ export class PencilTool extends BufferTool {
     const doc = this.doc;
     if (!doc) return;
     const color = this.colorFor();
+    // an animated brush whose set stamps across frames: a click stamps its frames on this frame and the next ones
+    const across = p.shift || !this.acrossFrames ? null : acrossFrameStamps(this.flat(), color);
+    if (across) {
+      this.stampFrames(p, across);
+      return;
+    }
     if (!this.begin(this.mode(), this.opts.opacity / 100, luma(color) / 255)) return;
     let shade: { data: ImageData; x: number; y: number } | null = null;
     const layer = this.tgt!.layer;
@@ -1086,6 +1147,46 @@ export class PencilTool extends BufferTool {
       this.line = null;
       this.firstPoint(p, x, y);
     }
+  }
+
+  /** Across frames: brush frame k stamped where the pointer went down, on animation frame k from this one (one undo step). */
+  private stampFrames(p: ToolPointer, across: AcrossFrames) {
+    const doc = this.doc!;
+    const x = Math.floor(p.x);
+    const y = Math.floor(p.y);
+    const color = this.colorFor();
+    const erase = this.mode() === 'erase';
+    // the shading inks shade the layer as it is: across frames each frame's stamp goes down in its own colors
+    const ink = erase || this.opts.ink === 'lighten' || this.opts.ink === 'darken' ? 'normal' : this.opts.ink;
+    void stampAcrossFrames({
+      app: this.app,
+      doc,
+      name: across.name,
+      frames: across.stamps.length,
+      label: `${this.label()} Across Frames`,
+      icon: this.icon,
+      mode: erase ? 'erase' : 'paint',
+      opacity: this.opts.opacity / 100,
+      maskValue: luma(color) / 255,
+      draw: (ctx, k, which) => {
+        const mask = which === 'mask';
+        let r: Rect | null = null;
+        const opts: PlotterOptions = {
+          size: this.opts.size,
+          shape: this.opts.shape,
+          pixelPerfect: false,
+          ink,
+          color2: mask ? undefined : toHex(this.app.bg),
+          shadePalette: null,
+          wrap: wrapPainting(doc),
+          stamp: across.stamps[k],
+          ...this.plotterExtras(),
+          stroke: singleStroke(across.stamps[k], across.align),
+        };
+        new PixelPlotter(ctx, opts, mask ? '#000000' : toHex(color), doc, (t) => (r = union(r, t)), null).point(x, y, p.pressure);
+        return r;
+      },
+    });
   }
 
   /**
@@ -1175,7 +1276,7 @@ export class PencilTool extends BufferTool {
 
   overlay(ctx: CanvasRenderingContext2D, view: CanvasView) {
     if (this.line?.ratio && this.pressed && this.live) view.showCursorLabel(this.line.ratio);
-    const s = !this.pressed && view.pointer.inside && !view.spaceDown && this.mode() === 'paint' ? strokeStamps(this.flat(), this.colorFor()) : null;
+    const s = !this.pressed && view.pointer.inside && !view.spaceDown && this.mode() === 'paint' ? previewStamps(this.flat(), this.colorFor(), this.acrossFrames) : null;
     if (s) previewStroke(ctx, view, s, this.seed, Math.floor(view.pointer.x), Math.floor(view.pointer.y), stampRectAt);
   }
 }
@@ -1293,6 +1394,7 @@ export class SprayTool extends PencilTool {
   altPicks = true;
   // the plotter reads the pencil's options: pixelPerfect and smoothing are here for it, always off
   opts = toolOptions('spray', { size: 16, rate: 80, dot: 1, shape: 'square', opacity: 100, pixelPerfect: false, ink: 'normal', onPalette: false, smoothing: 0, angle: 45, texture: false, pressure: 'off' });
+  protected acrossFrames = false;
   private timer = 0;
   private at: { x: number; y: number; pressure: number } | null = null;
   private lastTick = 0;

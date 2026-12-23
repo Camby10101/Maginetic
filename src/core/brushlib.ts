@@ -173,3 +173,14 @@ export function uniqueName(name: string, taken: Iterable<string>): string {
 
 /** Bytes a set's pixels take. */
 export const setBytes = (s: BrushSet) => s.brushes.reduce((n, b) => n + b.frames.length * b.w * b.h * 4, 0);
+
+/**
+ * Where an animated brush's frames go when a click stamps them across animation frames, from frame `at` of `count`:
+ * brush frame k on animation frame at + k. `add` frames are missing at the end; when they aren't to be added
+ * (`grow` false) only the frames there are get one.
+ */
+export function acrossFrames(at: number, count: number, frames: number, grow: boolean): { targets: number[]; add: number } {
+  const missing = Math.max(0, at + frames - count);
+  const n = grow ? frames : Math.max(0, Math.min(frames, count - at));
+  return { targets: Array.from({ length: n }, (_, k) => at + k), add: grow ? missing : 0 };
+}

@@ -312,7 +312,8 @@ export async function defineBrushFromFrames(app: App) {
   if (!area) return;
   const tag = d.tagAt();
   const from = tag ? tag.from : 0;
-  const to = Math.min(tag ? tag.to : d.frames.length - 1, from + MAX_BRUSH_FRAMES - 1);
+  const last = tag ? tag.to : d.frames.length - 1;
+  const to = Math.min(last, from + MAX_BRUSH_FRAMES - 1);
   const frames: BrushPixels[] = [];
   for (let i = from; i <= to; i++) {
     const p = d.withFrame(i, () => areaPixels(d, area));
@@ -333,8 +334,10 @@ export async function defineBrushFromFrames(app: App) {
   if (!set) return;
   if (d.selection.bounds) void runCommand('select.deselect');
   paintWith(app, set.brushes[set.brushes.length - 1].id);
-  const span = tag ? `the tag "${tag.name}"` : 'every frame';
-  toast(`Made ${name} (${r.w} × ${r.h}, ${frames.length} frames from ${span}). Its frames take turns along a stroke; set Frames to "Across frames" to stamp one on each animation frame.`, 'info', 7000);
+  const ofTag = tag ? ` of the tag "${tag.name}"` : '';
+  const span =
+    to < last ? `the first ${frames.length} frames${ofTag} (a brush holds up to ${MAX_BRUSH_FRAMES})` : tag ? `the ${frames.length} frames${ofTag}` : `all ${frames.length} frames`;
+  toast(`Made "${name}" (${r.w} × ${r.h}) from ${span}. Its frames take turns along a stroke; set Frames to "Across frames" to stamp one on each animation frame.`, 'info', 7000);
 }
 
 /**

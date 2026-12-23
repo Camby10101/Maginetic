@@ -128,6 +128,31 @@ export function strokeStamps(flat: boolean, fg: RGB): StampStroke | null {
   };
 }
 
+/**
+ * The active brush's frames as stamps (in its set's colour mode, turned), when it is animated and its set stamps the
+ * frames across animation frames; otherwise null (the frames take turns along the stroke).
+ */
+export function acrossFrameStamps(flat: boolean, fg: RGB): { stamps: Stamp[]; name: string; align: AlignMode } | null {
+  const a = activeBrush();
+  if (!a || a.brush.frames.length < 2 || a.set.stroke.frames !== 'frames') return null;
+  const o = brushOrient();
+  return { stamps: a.brush.frames.map((_, k) => stampOf(a.brush, k, a.set, flat, fg, o)), name: a.brush.name, align: a.set.stroke.align };
+}
+
+/** A stroke of one stamp, as the pencil's plotter takes it: one frame of an animated brush stamped across frames. */
+export function singleStroke(st: Stamp, align: AlignMode): StampStroke {
+  return { brushes: [[st]], first: 0, pick: 'one', spacing: 0, scatter: { amount: 0, turn: 'off', density: 1 }, align };
+}
+
+/**
+ * What the pointer previews: the stroke's first stamp, or, for an animated brush stamped across frames (unless the
+ * tool doesn't do that), its first frame, the one a click puts on this frame.
+ */
+export function previewStamps(flat: boolean, fg: RGB, across = true): StampStroke | null {
+  const a = across ? acrossFrameStamps(flat, fg) : null;
+  return a ? singleStroke(a.stamps[0], a.align) : strokeStamps(flat, fg);
+}
+
 /** Whether a stroke scatters its stamps at all. */
 export const scatters = (s: StampStroke) => s.align === 'pointer' && (s.scatter.amount > 0 || s.scatter.turn !== 'off' || s.scatter.density < 1);
 
