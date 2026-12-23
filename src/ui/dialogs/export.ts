@@ -1,4 +1,4 @@
-// File › Export As: PNG, indexed PNG (pixel art), JPEG and WebP, with scaling for sprites.
+// File › Export As: PNG, indexed PNG (pixel art), JPEG, WebP and QOI, with scaling for sprites.
 import { app } from '../../app/app';
 import { saveSettings, settings } from '../../app/settings';
 import { parseHex, toHex } from '../../core/color';
@@ -19,12 +19,13 @@ const FORMAT_INFO: Record<Format, { label: string; name: string; mime: string }>
   png8: { label: 'PNG-8', name: 'PNG image (indexed)', mime: 'png' },
   jpeg: { label: 'JPEG', name: 'JPEG image', mime: 'jpg' },
   webp: { label: 'WebP', name: 'WebP image', mime: 'webp' },
+  qoi: { label: 'QOI', name: 'QOI image', mime: 'qoi' },
 };
 
 const SCALES = [0.25, 0.5, 1, 2, 3, 4, 5, 6, 8, 10, 16];
 
 function defaults(doc: Doc): ExportOptions {
-  const fmt = (['png', 'png8', 'jpeg', 'webp'] as Format[]).includes(settings.exportFormat as Format) ? (settings.exportFormat as Format) : 'png';
+  const fmt = (['png', 'png8', 'jpeg', 'webp', 'qoi'] as Format[]).includes(settings.exportFormat as Format) ? (settings.exportFormat as Format) : 'png';
   return {
     format: fmt,
     quality: settings.exportQuality,
@@ -113,6 +114,7 @@ export async function exportDialog() {
       );
       rows.push(row('Colors', colors.el), row('Dither', dither.el), h('div', { class: 'form-hint' }, 'Small files with a palette. Images with few colors are saved exactly.'));
     }
+    if (o.format === 'qoi') rows.push(h('div', { class: 'form-hint' }, 'Lossless, with transparency. Quick to load in games and tools that read QOI.'));
     specific.replaceChildren(...rows);
   };
   const fmt = segmented<Format>((Object.keys(FORMAT_INFO) as Format[]).map((f) => ({ value: f, label: FORMAT_INFO[f].label })), o.format, (v) => {

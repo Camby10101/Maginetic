@@ -649,7 +649,7 @@ export async function gifDialog(d: Doc) {
 
 /** Animation › Import Sprite Sheet: cuts a sheet into frames of a new document. */
 export async function importSheetDialog() {
-  const files = await platform.openFiles({ multi: false, title: 'Import Sprite Sheet', filters: [{ name: 'Images', extensions: ['png', 'gif', 'bmp', 'webp', 'jpg', 'jpeg'] }] });
+  const files = await platform.openFiles({ multi: false, title: 'Import Sprite Sheet', filters: [{ name: 'Images', extensions: ['png', 'gif', 'bmp', 'webp', 'jpg', 'jpeg', 'qoi'] }] });
   const f = files[0];
   if (!f) return;
   let img: HTMLCanvasElement;

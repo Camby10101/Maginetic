@@ -23,7 +23,7 @@ import { pathToFileURL } from 'node:url';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const DIST = path.join(__dirname, '..', 'dist');
 const SUPPORTED_EXT = new Set([
-  '.png', '.apng', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.avif', '.psd', '.mgn', '.aseprite', '.ase',
+  '.png', '.apng', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.avif', '.qoi', '.psd', '.mgn', '.aseprite', '.ase',
 ]);
 // Formats the app saves in place, so opening one approves writing back to it.
 const SAVES_IN_PLACE = new Set(['.mgn', '.psd', '.aseprite', '.ase']);

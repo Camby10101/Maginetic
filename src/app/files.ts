@@ -4,7 +4,7 @@ import type { RGB } from '../core/color';
 import { recovery, type RecoveryRecord } from '../io/autosave';
 import { importAnimation } from '../io/animimport';
 import { exportAseprite, importAseprite } from '../io/asedoc';
-import { decodeImage, docFromImage, exportPSD, importPSD, loadMGN, saveMGN, sniff, UNREADABLE } from '../io/formats';
+import { decodeImage, decodeQOIToCanvas, docFromImage, exportPSD, importPSD, loadMGN, qoiColorspace, saveMGN, sniff, UNREADABLE } from '../io/formats';
 import { baseName, extOf, isElectron, platform, stripExt, type OpenedFile } from '../platform';
 import { confirmDialog } from '../ui/dialog';
 import { toast } from '../ui/feedback';
@@ -60,6 +60,10 @@ export async function openFile(f: OpenedFile): Promise<Doc | null> {
       const notes = [...r.warnings];
       if (doc.palette) notes.push(`To paint with its ${doc.palette.length}-color palette, choose Use This File's Palette in the Swatches menu.`);
       if (notes.length) toast(notes.join(' '), 'info', 7000);
+    } else if (kind === 'qoi') {
+      const q = decodeQOIToCanvas(f.data);
+      doc = docFromImage(f.name, q.canvas);
+      qoiColorspace.set(doc, q.colorspace);
     } else {
       // an animated GIF or PNG (by its content: a .png can be animated, a .gif can be a still) opens with its frames
       const anim = await importAnimation(f.data, f.name);
