@@ -1,5 +1,7 @@
 // Bugs found in the 0.7.0 colour ramps bug hunt, kept from coming back.
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { currentRamps, replaceSwatch, setRamps } from '../../src/app/ramps';
+import { settings } from '../../src/app/settings';
 import { parseHex, type RGB } from '../../src/core/color';
 import type { Doc } from '../../src/core/doc';
 import { RampLookup } from '../../src/core/ramp';
@@ -8,10 +10,10 @@ import { image, setPixel } from './helpers';
 const rgb = (hex: string): RGB => parseHex(hex)!;
 const INDIGOS = ['#323353', '#484a77', '#4d65b4', '#4d9be6', '#8fd3ff'];
 
-// the painting tools load UI modules that listen on the window when they load
+// the painting tools load UI modules that listen on the window when they load; settings save through window.setTimeout
 let paint: typeof import('../../src/tools/paint');
 beforeAll(async () => {
-  vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {} });
+  vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {}, setTimeout: () => 0 });
   paint = await import('../../src/tools/paint');
 });
 afterAll(() => vi.unstubAllGlobals());
@@ -62,5 +64,38 @@ describe('ramp colours of half see-through pixels', () => {
     p.point(1, 0);
     expect(styles.get('0,0')).toBe('#484a77');
     expect(styles.has('1,0')).toBe(false);
+  });
+});
+
+describe('Replace with Foreground in My Swatches', () => {
+  beforeEach(() => {
+    settings.ramps = {};
+    settings.palette = 'custom';
+    settings.swatches = ['#202020', '#606060', '#a0a0a0', '#401010', '#902020', '#e04040'];
+  });
+
+  it('keeps each colour once: one already there moves to the replaced place', () => {
+    replaceSwatch(1, '#E04040');
+    expect(settings.swatches).toEqual(['#202020', '#e04040', '#a0a0a0', '#401010', '#902020']);
+    // from before the place, too
+    replaceSwatch(4, '#202020');
+    expect(settings.swatches).toEqual(['#e04040', '#a0a0a0', '#401010', '#202020']);
+  });
+
+  it('puts the colour in the replaced one\'s place in its ramp', () => {
+    setRamps('custom', [
+      { name: 'Grays', colors: ['#202020', '#606060', '#a0a0a0'] },
+      { name: 'Reds', colors: ['#401010', '#902020', '#e04040'] },
+    ]);
+    replaceSwatch(1, '#e04040');
+    expect(currentRamps().map((r) => r.colors)).toEqual([
+      ['#202020', '#e04040', '#a0a0a0'],
+      ['#401010', '#902020'],
+    ]);
+  });
+
+  it('replaces with a new colour as before', () => {
+    replaceSwatch(2, '#123456');
+    expect(settings.swatches).toEqual(['#202020', '#606060', '#123456', '#401010', '#902020', '#e04040']);
   });
 });

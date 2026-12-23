@@ -1,7 +1,7 @@
 // Color panel (HSV picker for the foreground/background colour) and Swatches panel (palettes).
 import type { App } from '../../app/app';
 import { chipMenu, copyHexCode, pasteHexSwatches } from '../../app/colorcodes';
-import { currentRamps, fitRamps, newRampName, rampsArranged, resetRamps, setRamps, swatchChanged, swatchesReplaced, swatchRemoved } from '../../app/ramps';
+import { currentRamps, fitRamps, newRampName, rampsArranged, replaceSwatch, resetRamps, setRamps, swatchesReplaced, swatchRemoved } from '../../app/ramps';
 import { currentSwatches, saveSettings, settings } from '../../app/settings';
 import { flattenToCanvas } from '../../core/doc';
 import { parseHex, rgbToHsv, sameColor, toHex, type RGB } from '../../core/color';
@@ -400,11 +400,7 @@ export class SwatchesPanel implements PanelContent {
   }
 
   private replaceAt(i: number, c: RGB) {
-    const list = [...settings.swatches];
-    const old = list[i];
-    list[i] = toHex(c);
-    settings.swatches = list;
-    if (old) swatchChanged(old, list[i]);
+    replaceSwatch(i, toHex(c));
     saveSettings();
     this.render();
   }
