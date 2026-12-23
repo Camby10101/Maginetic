@@ -36,8 +36,10 @@
 //      and an animated brush defined from frames and stamped across frames, all kept after a restart.
 //   14. Rulers and guides: Ctrl+R, guides dragged out of the rulers, moved, removed and undone, Ctrl-drag in another
 //      tool, Lock and Show Guides, New Guide and Clear Guides, a layer move and a marquee snapping to guides (and not
-//      with Snap off), and guides through .mgn and PSD round trips; Free Transform's skew by a Ctrl-dragged side and by
-//      the Skew fields with Pixel art (clean), distort and perspective by corners, and Edit › Transform › Perspective.
+//      with Snap off), and guides kept through .mgn and PSD round trips and by autosave through a crash; Free
+//      Transform's skew by a Ctrl-dragged side and by the Skew fields with Pixel art (clean), distort and perspective
+//      by corners, and Edit › Transform › Perspective, on a selection, a masked layer, another frame, a 2 x 2 canvas
+//      and a 3000 x 2000 photo.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes` or `... guides` runs
@@ -4423,6 +4425,8 @@ async function brushes() {
 async function guides() {
   console.log('\nrulers, guides and transforms');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  // a second profile, for the crash at the end
+  let spare = null;
   let { app, page } = await launch(profile);
   const part = async (what, fn) => {
     try {
@@ -5031,11 +5035,77 @@ async function guides() {
       check(edge.soft > 1000, `with Smooth its slanted sides are smooth (${edge.soft} soft pixels)`);
       check((await lastStep()) === 'Free Transform', 'in one step');
     });
+
+    await part('guides kept by autosave', async () => {
+      // A crash, as in the recovery scenario, in a profile of its own (so no earlier work is offered back): autosave
+      // every 3 seconds, guides added, the app killed and started again.
+      await shutdown(app);
+      spare = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+      ({ app, page } = await launch(spare));
+      await page.waitForSelector('.welcome', { timeout: 20000 });
+      await page.addInitScript(() => {
+        const key = 'maginetic.settings';
+        const s = JSON.parse(localStorage.getItem(key) || '{}');
+        s.autosaveMinutes = 0.05;
+        localStorage.setItem(key, JSON.stringify(s));
+      });
+      await page.reload();
+      await page.waitForSelector('.welcome', { timeout: 20000 });
+      await page.locator('.welcome .btn.preset').first().click();
+      await until(page, () => docInfo(page));
+      for (const [dir, pos] of [['Vertical', '9'], ['Horizontal', '14']]) {
+        await menu('View', 'New Guide…');
+        await page.waitForSelector('.dialog');
+        await page.locator('.dialog').getByRole('radio', { name: dir, exact: true }).click();
+        await page.locator('.dialog input.num').first().fill(pos);
+        await page.locator('.dialog input.num').first().press('Tab');
+        await dialogButton('OK').click();
+        await page.waitForSelector('.dialog', { state: 'detached' });
+      }
+      const want = await guidesNow('v9 h14');
+      // autosave has caught up once its snapshot of the document is newer than the last guide
+      const since = await page.evaluate(() => Date.now());
+      const saved = await until(
+        page,
+        () =>
+          page.evaluate(async (since) => {
+            const id = window.__maginetic.doc.id;
+            const db = await new Promise((res, rej) => {
+              const r = indexedDB.open('maginetic', 1);
+              r.onsuccess = () => res(r.result);
+              r.onerror = () => rej(r.error);
+            });
+            try {
+              return await new Promise((res, rej) => {
+                const r = db.transaction('recovery').objectStore('recovery').get(id);
+                r.onsuccess = () => res(!!r.result && r.result.time >= since);
+                r.onerror = () => rej(r.error);
+              });
+            } finally {
+              db.close();
+            }
+          }, since),
+        15000,
+      );
+      check(!!saved, `autosave takes a snapshot of a document with guides (${want})`);
+      const gone = app.waitForEvent('close', { timeout: 10000 }).catch(() => {});
+      killTree(app);
+      await gone;
+      // Let Windows release the profile's files, or the new instance finds them locked.
+      await new Promise((r) => setTimeout(r, 1500));
+      ({ app, page } = await launch(spare));
+      await page.getByText('Recover Unsaved Work').first().waitFor({ timeout: 20000 });
+      await page.getByRole('button', { name: 'Recover All' }).click();
+      await page.waitForFunction(() => window.__maginetic.docs.length === 1);
+      const g = await guidesNow(want);
+      check(g === want, `and after a crash the recovered document has them (${g})`);
+    });
   } catch (err) {
     check(false, `guides stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
     fs.rmSync(profile, { recursive: true, force: true });
+    if (spare) fs.rmSync(spare, { recursive: true, force: true });
   }
 }
 
