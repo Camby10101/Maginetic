@@ -10,6 +10,7 @@ import { decodeImage } from '../io/formats';
 import { readNumber } from '../core/numexpr';
 import { baseName, extOf, isElectron, platform } from '../platform';
 import { CanvasView } from '../view/view';
+import { Rulers } from '../view/rulers';
 import { DOC_PRESETS, createFromPreset, createFromTemplate } from './dialogs/document';
 import { templateById } from '../app/templates';
 import { LESSONS } from '../learn/lessons';
@@ -418,7 +419,9 @@ export function buildShell(app: App, root: HTMLElement) {
   ];
   const dock = h('div', { class: 'dock' }, ...groups.map((g) => g.el));
   const timeline = new Timeline(app);
-  const center = h('div', { class: 'center' }, tabs.el, view.el, timeline.el);
+  // the canvas view with its rulers
+  const rulers = new Rulers(app, view);
+  const center = h('div', { class: 'center' }, tabs.el, rulers.el, timeline.el);
   const status = new StatusBar(app);
   const shell = h('div', { class: 'shell' }, menubar.el, options.el, h('div', { class: 'main' }, toolbox.el, center, dock), status.el);
   root.replaceChildren(shell);

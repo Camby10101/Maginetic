@@ -24,7 +24,15 @@ export async function newGuideDialog(doc: Doc) {
       { value: 'v', label: 'Vertical', tip: 'A line up and down the canvas, at a distance from the left' },
     ],
     dir,
-    (v) => (dir = v),
+    (v) => {
+      // the middle offered for one way round becomes the middle the other way, unless a position was typed
+      const middle = pos === Math.round(size() / 2);
+      dir = v;
+      if (middle) {
+        pos = Math.round(size() / 2);
+        field.set(pos);
+      }
+    },
   );
   dlg.add(row('Orientation', pick.el), row('Position', field.el, h('span', { class: 'unit' }, 'px')));
   dlg.button('Cancel', false);

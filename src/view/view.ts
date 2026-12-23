@@ -18,6 +18,7 @@ import { cssVar, h } from '../ui/dom';
 import { toast } from '../ui/feedback';
 import { icon } from '../ui/icons';
 import { closeMenus } from '../ui/menu';
+import { GuideController } from './guides';
 import { drawSlices } from './sliceoverlay';
 import { drawTilemapGrid } from './tilegrid';
 
@@ -102,6 +103,8 @@ export class CanvasView {
   private labelText: string | null = null;
   /** The composite as the value or silhouette check shows it, redone where the composite changes. */
   private checked: { canvas: HTMLCanvasElement; ctx: Ctx; src: HTMLCanvasElement; mode: 'value' | 'silhouette'; version: number; stale: Rect | null } | null = null;
+  /** The guides on the canvas: drawing them, picking them up and bringing new ones out of the rulers. */
+  readonly guideCtl: GuideController;
 
   constructor(private app: App) {
     this.main = h('canvas', { class: 'view-main' });
@@ -113,6 +116,7 @@ export class CanvasView {
     this.el = h('div', { class: 'viewport' }, this.main, this.over, this.layerHost, this.hud, this.chips, this.label);
     this.mctx = this.main.getContext('2d', { alpha: false })!;
     this.octx = this.over.getContext('2d')!;
+    this.guideCtl = new GuideController(app, this);
 
     new ResizeObserver(() => this.resize()).observe(this.el);
     this.watchDpr();
@@ -155,6 +159,7 @@ export class CanvasView {
     // slice boxes: when they change, and on each frame (their keys follow the frames)
     app.onDoc('slices', () => this.requestOverlay());
     app.onDoc('frame', () => this.requestOverlay());
+    app.onDoc('guides', () => this.requestOverlay());
     app.onDoc('resize', () => {
       this.clampPan();
       this.requestAll();
@@ -162,6 +167,9 @@ export class CanvasView {
     });
     app.events.on('doc', (d) => this.setDoc(d));
     app.events.on('tool', () => {
+      // the Move tool picks guides up; others only with Ctrl, which a tool change means is no longer down
+      const lp = this.lastPointer;
+      this.guideCtl.hover(this.pointer.inside && lp ? { ...lp, ctrl: false } : null);
       this.updateCursor();
       this.requestOverlay();
     });
@@ -806,6 +814,7 @@ export class CanvasView {
     this.drawSymmetry(ctx, d);
     // (names would read backwards on a flipped view, so they are left off there)
     if (settings.showSlices) drawSlices(ctx, d, this, !this.checks.flip);
+    this.guideCtl.draw(ctx, d);
     try {
       tool.overlay(ctx, this);
     } catch (err) {
@@ -947,6 +956,7 @@ export class CanvasView {
     let c = t.cursor;
     if (this.pan) c = 'grabbing';
     else if (this.spaceDown) c = 'grab';
+    else if (this.guideCtl.cursor) c = this.guideCtl.cursor;
     else if (t.brushCursor) c = 'none';
     if (!this.doc) c = 'default';
     this.over.style.cursor = c;
@@ -956,10 +966,17 @@ export class CanvasView {
    * Viewport coordinates of a mouse event. A flipped view is mirrored on screen, so this maps the point
    * back through the mirror: tools and overlays always work on the unflipped canvas.
    */
-  private viewPoint(e: MouseEvent): { sx: number; sy: number } {
+  private viewPoint(e: { clientX: number; clientY: number }): { sx: number; sy: number } {
     const r = this.over.getBoundingClientRect();
     const sx = e.clientX - r.left;
     return { sx: this.checks.flip ? r.width - sx : sx, sy: e.clientY - r.top };
+  }
+
+  /** Viewport and document coordinates of a place on screen (client coordinates), through a flipped view's mirror. */
+  clientPoint(clientX: number, clientY: number): { sx: number; sy: number; x: number; y: number } {
+    const { sx, sy } = this.viewPoint({ clientX, clientY });
+    const d = this.toDoc(sx, sy);
+    return { sx, sy, x: d.x, y: d.y };
   }
 
   private toPointer(e: PointerEvent | MouseEvent): ToolPointer {
@@ -987,7 +1004,7 @@ export class CanvasView {
     closeMenus();
     const ae = document.activeElement as HTMLElement | null;
     if (ae && ae !== document.body && !ae.classList.contains('text-editor')) ae.blur();
-    if (this.activePointer !== null || this.pan) return;
+    if (this.activePointer !== null || this.pan || this.guideCtl.dragging) return;
     e.preventDefault();
     const p = this.toPointer(e);
     this.lastPointer = p;
@@ -1003,6 +1020,8 @@ export class CanvasView {
       return;
     }
     if (e.button !== 0) return;
+    // a guide under the pointer (Move tool, or Ctrl held) is picked up instead of the tool starting
+    if (this.guideCtl.grab(e, p)) return;
     this.activePointer = e.pointerId;
     this.over.setPointerCapture(e.pointerId);
     const tool = this.app.tool;
@@ -1024,6 +1043,8 @@ export class CanvasView {
     this.lastPointer = p;
     if (!this.doc) return;
     this.app.events.emit('cursor', { x: p.x, y: p.y });
+    // a guide being dragged follows the pointer by itself (see GuideController)
+    if (this.guideCtl.dragging) return;
     if (this.pan && e.pointerId === this.pan.id) {
       // on a flipped view the picture follows the hand on screen, so it pans the other way on the canvas
       this.doc.view.panX = this.pan.px + (e.clientX - this.pan.sx) * (this.checks.flip ? -1 : 1);
@@ -1039,6 +1060,7 @@ export class CanvasView {
       else tool.move(p);
     } else if (this.activePointer === null) {
       tool.hover(p);
+      this.guideCtl.hover(p);
     }
     this.requestOverlay();
   }

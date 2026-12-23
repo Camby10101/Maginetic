@@ -1,0 +1,53 @@
+/* The rulers around the canvas view (View › Rulers). The view keeps the whole of the space they leave it, so the
+   picture never hides under them; they are drawn by src/view/rulers.ts. */
+
+.view-frame {
+  --ruler: 16px;
+  position: relative;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.view-frame.with-rulers {
+  padding: var(--ruler) 0 0 var(--ruler);
+}
+
+.view-frame > .ruler,
+.view-frame > .ruler-corner {
+  display: none;
+  position: absolute;
+}
+
+.view-frame.with-rulers > .ruler,
+.view-frame.with-rulers > .ruler-corner {
+  display: block;
+}
+
+.view-frame > .ruler-top {
+  left: var(--ruler);
+  right: 0;
+  top: 0;
+  width: calc(100% - var(--ruler));
+  height: var(--ruler);
+}
+
+.view-frame > .ruler-left {
+  left: 0;
+  top: var(--ruler);
+  bottom: 0;
+  width: var(--ruler);
+  height: calc(100% - var(--ruler));
+}
+
+.view-frame > .ruler-corner {
+  left: 0;
+  top: 0;
+  width: var(--ruler);
+  height: var(--ruler);
+  box-sizing: border-box;
+  background: var(--c-bar);
+  border-right: 1px solid var(--c-line-dark);
+  border-bottom: 1px solid var(--c-line-dark);
+}
