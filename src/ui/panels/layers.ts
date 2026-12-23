@@ -282,7 +282,7 @@ export class LayersPanel implements PanelContent {
     // clicks on the thumbnail and mask are handled in onRowDown: the row captures the pointer
     thumb.addEventListener('dblclick', (e) => {
       e.stopPropagation();
-      if (!isRaster(l)) void editAdjustmentLayer(l);
+      if (l.kind === 'adjustment') void editAdjustmentLayer(l);
     });
     let maskEl: HTMLElement | null = null;
     if (l.mask) {
@@ -320,7 +320,7 @@ export class LayersPanel implements PanelContent {
       contextMenu(e, this.rowMenu(l));
     });
     row.addEventListener('dblclick', () => {
-      if (!isRaster(l)) void editAdjustmentLayer(l);
+      if (l.kind === 'adjustment') void editAdjustmentLayer(l);
       else this.rename(doc, l, name);
     });
     return row;

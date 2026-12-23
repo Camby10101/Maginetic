@@ -6,10 +6,12 @@ import type { RGB } from './color';
 import type { Doc } from './doc';
 import { FnEntry } from './history';
 import { apply, boundsOfPoints, inflate, intersect, multiply, snapOut, union, type Mat, type Point, type Rect } from './geom';
+import { blockOf, clipBase, clippedOn, duplicateBlock, hasTree, hiddenBy, isShown, landsInClip, lockedBy, rendersIn, siblingBelow } from './groups';
 import {
   blendOp,
   createMask,
   duplicateLayer,
+  isGroup,
   isRaster,
   maskOrigin,
   RasterLayer,
@@ -54,7 +56,7 @@ function smoothing(ctx: CanvasRenderingContext2D, interp: Interp | boolean) {
 }
 
 /** Draws `src` through matrix `m` (src pixels to doc coords) into a new canvas covering `r`. */
-function renderThrough(src: CanvasImageSource, m: Mat, r: Rect, interp: Interp | boolean): HTMLCanvasElement {
+export function renderThrough(src: CanvasImageSource, m: Mat, r: Rect, interp: Interp | boolean): HTMLCanvasElement {
   const c = createCanvas(r.w, r.h);
   smoothing(c.ctx, interp);
   c.ctx.setTransform(m[0], m[1], m[2], m[3], m[4] - r.x, m[5] - r.y);
@@ -103,7 +105,7 @@ export function pixelMaskThrough(art: PixelArtSource, mask: HTMLCanvasElement, m
  * Transforms a layer mask the same way as its layer. Areas the old mask did not cover reveal. `through` draws a
  * mask-sized canvas through the transform, when that isn't plain resampling (Pixel art (clean)).
  */
-function transformMask(mask: LayerMask, m: Mat, r: Rect, interp: Interp | boolean, through?: (c: HTMLCanvasElement) => HTMLCanvasElement): LayerMask {
+export function transformMask(mask: LayerMask, m: Mat, r: Rect, interp: Interp | boolean, through?: (c: HTMLCanvasElement) => HTMLCanvasElement): LayerMask {
   const draw = through ?? ((src: HTMLCanvasElement) => renderThrough(src, m, r, interp));
   const c = createCanvas(r.w, r.h);
   c.ctx.fillStyle = '#000';
@@ -119,7 +121,7 @@ function transformMask(mask: LayerMask, m: Mat, r: Rect, interp: Interp | boolea
 }
 
 /** A doc-size mask (adjustment layers) moved by (dx, dy) onto a new w x h canvas; new areas reveal. */
-function shiftDocMask(mask: LayerMask, w: number, h: number, dx: number, dy: number): LayerMask {
+export function shiftDocMask(mask: LayerMask, w: number, h: number, dx: number, dy: number): LayerMask {
   const c = createCanvas(w, h);
   c.ctx.fillStyle = '#000';
   c.ctx.fillRect(0, 0, w, h);
@@ -488,7 +490,8 @@ function trimBounds(doc: Doc, flat: HTMLCanvasElement, basis: 'transparent' | 't
  * (doc coords to doc coords). Used by free transform, flip and rotate.
  */
 export function transformLayer(doc: Doc, layer: RasterLayer, m: Mat, interp: Interp | boolean, label: string, icon = 'transform') {
-  if (layer.locked) fail(`"${layer.name}" is locked.`);
+  const lock = lockedBy(layer);
+  if (lock) fail(`"${lock.name}" is locked.`);
   const sel = doc.selection;
   if (sel.active && layer.kind === 'raster') {
     const b = intersect(sel.bounds, layer.bounds());
@@ -689,7 +692,10 @@ export function renderFrameMoved(doc: Doc, i: number, layers: RasterLayer[], by:
 export function moveFrameContent(doc: Doc, offsets: Map<number, Point>, layers: RasterLayer[], label = 'Align Frames'): boolean {
   const moving = layers.filter((l) => l.animated && doc.layers.includes(l));
   if (!moving.length || ![...offsets.values()].some((o) => o.x || o.y)) return false;
-  for (const l of moving) if (l.locked) fail(`"${l.name}" is locked.`);
+  for (const l of moving) {
+    const lock = lockedBy(l);
+    if (lock) fail(`"${lock.name}" is locked.`);
+  }
   doc.structural(
     label,
     () => {
@@ -721,6 +727,21 @@ export function newLayer(doc: Doc, name?: string): RasterLayer {
 export function duplicateActive(doc: Doc) {
   const l = doc.active;
   if (!l) fail('Select a layer first.');
+  if (isGroup(l)) {
+    // a group comes with copies of everything inside it, right above the original
+    const copies = duplicateBlock(doc.layers, l);
+    const bytes = copies.reduce((n, c) => n + (isRaster(c) ? c.canvas.width * c.canvas.height * 4 : 0), 0);
+    doc.rearrange(
+      'Duplicate Group',
+      () => {
+        doc.layers.splice(doc.indexOf(l) + 1, 0, ...copies);
+        doc.activeId = copies[copies.length - 1].id;
+      },
+      'layer-add',
+      bytes,
+    );
+    return;
+  }
   const d = duplicateLayer(l!);
   doc.addLayer(d, doc.indexOf(l!) + 1, 'Duplicate Layer');
 }
@@ -728,8 +749,8 @@ export function duplicateActive(doc: Doc) {
 export function deleteActive(doc: Doc) {
   const l = doc.active;
   if (!l) fail('Select a layer first.');
-  if (doc.layers.length <= 1) fail('A document needs at least one layer.');
-  doc.removeLayer(l!);
+  if (blockOf(doc.layers, l!).length >= doc.layers.length) fail('A document needs at least one layer.');
+  doc.removeLayer(l!, isGroup(l) ? 'Delete Group' : 'Delete Layer');
 }
 
 /** Pixels of a raster layer with its mask applied (a new canvas the size of the layer). */
@@ -745,15 +766,24 @@ export function pixelsWithMask(l: RasterLayer): HTMLCanvasElement {
 export function mergeDown(doc: Doc) {
   const upper = doc.active;
   if (!upper) fail('Select a layer first.');
-  const i = doc.indexOf(upper!);
-  const lower = doc.layers[i - 1];
-  if (i <= 0 || !lower) fail('There is no layer below to merge into.');
+  if (isGroup(upper)) fail('Use Layer › Merge Group to merge a group.');
+  // a clipping mask's base takes in the layers clipped onto it, as Photoshop's Merge Clipping Mask does
+  const clipped = clippedOn(doc.layers, upper!).filter((l) => l.visible && !l.reference);
+  if (clipped.length && isRaster(upper)) return mergeClipped(doc, upper, clipped);
+  // the layer below in the same group
+  const lower = siblingBelow(doc.layers, upper!);
+  if (!lower) fail('There is no layer below to merge into.');
+  if (isGroup(lower)) fail(`The layer below, "${lower!.name}", is a group. Drag this layer into it, or merge the group first.`);
   if (!isRaster(lower)) fail('The layer below is an adjustment layer, which has no pixels to merge into.');
   const lo = lower as RasterLayer;
+  // onto its base a clipped layer keeps to the base's shape; anything else merged into a clipped layer would be clipped too
+  const atop = clipBase(doc.layers, upper!) === lo;
+  if (lo.clip && !upper!.clip) fail(`The layer below, "${lo.name}", is clipped to the layer under it, so this layer would be clipped too. Release the clipping mask first.`);
   // a reference layer never exports: merging into or out of one would hide art from exports, or bake a sketch in
   if (upper!.reference) fail(`"${upper!.name}" is a reference layer, so it doesn't merge. Turn off Layer › Reference Layer first to merge it.`);
   if (lo.reference) fail(`The layer below, "${lo.name}", is a reference layer, which never exports. Move this layer under it, or turn off Layer › Reference Layer, to merge.`);
-  if (lo.locked) fail(`"${lo.name}" is locked.`);
+  const lock = lockedBy(lo);
+  if (lock) fail(`"${lock.name}" is locked.`);
   if (!upper!.visible) fail('The layer is hidden. Show it before merging.');
   if (!lo.visible) fail('The layer below is hidden. Show it before merging.');
   const up = upper!;
@@ -762,8 +792,8 @@ export function mergeDown(doc: Doc) {
     () => {
       // the result differs per frame when either layer does
       if (isRaster(up) && up.animated && !lo.animated && doc.frames.length > 1) doc.makeAnimated(lo, true);
-      if (lo.animated) doc.eachFrame(() => mergeInto(doc, up, lo));
-      else mergeInto(doc, up, lo);
+      if (lo.animated) doc.eachFrame(() => mergeInto(doc, up, lo, atop));
+      else mergeInto(doc, up, lo, atop);
       // merging gives ordinary pixels, as with type layers
       changeTilemap(lo, null);
       doc.layers.splice(doc.layers.indexOf(up), 1);
@@ -774,8 +804,39 @@ export function mergeDown(doc: Doc) {
   );
 }
 
-/** Draws `up` (with its mask, opacity and blend, or its adjustment) into `lo`. */
-function mergeInto(doc: Doc, up: Layer, lo: RasterLayer) {
+/**
+ * Merge Down on a clipping mask's base (Merge Clipping Mask): the visible layers clipped onto it go into its pixels,
+ * keeping its shape. Hidden and reference ones stay, clipped onto the result.
+ */
+function mergeClipped(doc: Doc, base: RasterLayer, clipped: Layer[]) {
+  const lock = lockedBy(base);
+  if (lock) fail(`"${lock.name}" is locked.`);
+  if (!base.visible) fail('The layer is hidden. Show it before merging.');
+  const group = clipped.find(isGroup);
+  if (group) fail(`"${group.name}" is a group clipped onto this layer. Merge the group first (Layer › Merge Group).`);
+  doc.structural(
+    'Merge Clipping Mask',
+    () => {
+      if (!base.animated && doc.frames.length > 1 && clipped.some((l) => isRaster(l) && l.animated)) doc.makeAnimated(base, true);
+      const all = () => {
+        for (const up of clipped) mergeInto(doc, up, base, true);
+      };
+      if (base.animated) doc.eachFrame(all);
+      else all();
+      changeTilemap(base, null);
+      doc.layers = doc.layers.filter((l) => !clipped.includes(l));
+      doc.activeId = base.id;
+      doc.editMask = false;
+    },
+    'merge',
+  );
+}
+
+/**
+ * Draws `up` (with its mask, opacity and blend, or its adjustment) into `lo`. `atop`: up is clipped onto lo, so it
+ * keeps to lo's pixels, the way the compositor draws a clipping mask.
+ */
+function mergeInto(doc: Doc, up: Layer, lo: RasterLayer, atop = false) {
   const lb = lo.bounds();
   const ub = isRaster(up) ? intersect(up.bounds(), inflate(doc.rect, Math.max(doc.width, doc.height))) : null;
   const nb = ub ? union(lb, ub)! : lb;
@@ -785,13 +846,27 @@ function mergeInto(doc: Doc, up: Layer, lo: RasterLayer) {
   c.ctx.drawImage(pixelsWithMask(lo), lb.x - nb.x, lb.y - nb.y);
   c.ctx.globalAlpha = 1;
   lo.celOpacity = 1;
-  if (isRaster(up)) {
+  if (isRaster(up) && atop) {
+    // blend onto a copy, then put that back atop the lower pixels (a normal layer goes atop directly)
+    const op = blendOp(up.blend);
+    const s = op === 'source-over' ? c : cloneCanvas(c.canvas);
+    s.ctx.globalAlpha = up.opacity * up.celOpacity;
+    s.ctx.globalCompositeOperation = op === 'source-over' ? 'source-atop' : op;
+    s.ctx.drawImage(pixelsWithMask(up), up.x - nb.x, up.y - nb.y);
+    s.ctx.globalAlpha = 1;
+    s.ctx.globalCompositeOperation = 'source-over';
+    if (s !== c) {
+      c.ctx.globalCompositeOperation = 'source-atop';
+      c.ctx.drawImage(s.canvas, 0, 0);
+      c.ctx.globalCompositeOperation = 'source-over';
+    }
+  } else if (isRaster(up)) {
     c.ctx.globalAlpha = up.opacity * up.celOpacity;
     c.ctx.globalCompositeOperation = blendOp(up.blend);
     c.ctx.drawImage(pixelsWithMask(up), up.x - nb.x, up.y - nb.y);
     c.ctx.globalAlpha = 1;
     c.ctx.globalCompositeOperation = 'source-over';
-  } else {
+  } else if (up.kind === 'adjustment') {
     const mask = up.mask && up.mask.enabled ? { source: up.mask.canvas, x: -nb.x, y: -nb.y } : null;
     const out = adjustRegion(c.canvas, { x: 0, y: 0, w: nb.w, h: nb.h }, up, mask);
     c.ctx.globalCompositeOperation = 'copy';
@@ -825,6 +900,7 @@ function flattenedLayer(doc: Doc, layers: Layer[], name: string): RasterLayer {
 export function mergeVisible(doc: Doc) {
   // reference layers never export, so they stay as they are (the merged picture leaves them out too)
   const vis = doc.layers.filter((l) => l.visible && !l.reference);
+  if (hasTree(doc.layers)) return mergeVisibleTree(doc);
   if (vis.length < 2) fail('Merging needs at least two visible layers.');
   const merged = flattenedLayer(doc, vis, isRaster(vis[0]) ? vis[0].name : 'Merged');
   doc.structural(
@@ -844,8 +920,43 @@ export function mergeVisible(doc: Doc) {
   );
 }
 
+/**
+ * Merge Visible with groups or clipping: every shown layer (visible, in visible groups, on a visible base, not a reference layer) goes into one
+ * picture at the top level, where the lowest of them was, and groups left with nothing in them go. Hidden layers
+ * and reference layers stay in their groups; those groups go over the picture, or under it when they hold a
+ * reference layer, as single layers do.
+ */
+function mergeVisibleTree(doc: Doc) {
+  const merges = new Set(doc.layers.filter((l) => !isGroup(l) && rendersIn(doc.layers, l) && !l.reference));
+  if (merges.size < 2) fail('Merging needs at least two visible layers.');
+  // groups whose layers all merge go too
+  for (const l of doc.layers) if (isGroup(l) && isShown(l) && blockOf(doc.layers, l).slice(0, -1).every((x) => merges.has(x))) merges.add(l);
+  const leaves = doc.layers.filter((l) => merges.has(l) && !isGroup(l));
+  const merged = flattenedLayer(doc, leaves, isRaster(leaves[0]) ? leaves[0].name : 'Merged');
+  doc.structural(
+    'Merge Visible',
+    () => {
+      const blocks: Layer[][] = [];
+      for (const l of doc.layers) if (!l.parent) blocks.push(blockOf(doc.layers, l));
+      const touched = blocks.map((b) => b.some((x) => merges.has(x)));
+      const lo = touched.indexOf(true);
+      const hi = touched.lastIndexOf(true);
+      const under: Layer[] = [];
+      const over: Layer[] = [];
+      for (let i = lo; i <= hi; i++) {
+        const rest = blocks[i].filter((x) => !merges.has(x));
+        if (rest.length) (rest.some((x) => x.reference) ? under : over).push(...rest);
+      }
+      doc.layers = [...blocks.slice(0, lo).flat(), ...under, merged, ...over, ...blocks.slice(hi + 1).flat()];
+      doc.activeId = merged.id;
+      doc.editMask = false;
+    },
+    'merge',
+  );
+}
+
 export function flattenImage(doc: Doc) {
-  const flat = doc.layers.filter((x) => x.visible && !x.reference);
+  const flat = doc.layers.filter((x) => !isGroup(x) && rendersIn(doc.layers, x) && !x.reference);
   const l = flattenedLayer(doc, flat, 'Background');
   doc.structural(
     'Flatten Image',
@@ -853,8 +964,13 @@ export function flattenImage(doc: Doc) {
       // reference layers stay (they never export): those above the top flattened layer stay above the picture,
       // the rest go under it, where they can't cover the art
       const top = flat.length ? Math.max(...flat.map((x) => doc.indexOf(x))) : doc.layers.length - 1;
-      const refs = (from: number, to: number) => doc.layers.slice(from, to).filter((x) => x.reference);
+      const refs = (from: number, to: number) => doc.layers.slice(from, to).filter((x) => x.reference && !isGroup(x));
       doc.layers = [...refs(0, top), l, ...refs(top + 1, doc.layers.length)];
+      // groups go, so the reference layers that were in them stand on their own
+      for (const x of doc.layers) {
+        x.parent = null;
+        x.clip = false;
+      }
       doc.activeId = l.id;
       doc.editMask = false;
     },
@@ -871,9 +987,11 @@ export function layerVia(doc: Doc, cut: boolean) {
     duplicateActive(doc);
     return;
   }
+  if (isGroup(l)) fail(`"${l!.name}" is a group. Pick a layer inside it to copy pixels from.`);
   if (!isRaster(l)) fail('Adjustment layers have no pixels to copy.');
   const src = l as RasterLayer;
-  if (cut && src.locked) fail(`"${src.name}" is locked.`);
+  const lock = cut ? lockedBy(src) : null;
+  if (lock) fail(`"${lock.name}" is locked.`);
   const sel = doc.selection;
   const b = intersect(sel.bounds, src.bounds());
   if (!b) fail('The selected area of this layer is empty.');
@@ -897,7 +1015,10 @@ export function layerVia(doc: Doc, cut: boolean) {
       nl.setCanvas(c.canvas, r.x, r.y, null);
       // shared layers give shared copies; from an animated layer only this frame's pixels come
       nl.animated = src.animated;
-      doc.layers.splice(doc.indexOf(src) + 1, 0, nl);
+      const at = doc.indexOf(src) + 1;
+      nl.parent = src.parent;
+      nl.clip = landsInClip(doc.layers, at, src.parent);
+      doc.layers.splice(at, 0, nl);
       doc.activeId = nl.id;
       doc.editMask = false;
     },
@@ -1043,6 +1164,12 @@ export function selectionFromLayer(doc: Doc, layer: Layer, useMask: boolean) {
     s.ctx.drawImage(layer.mask.canvas, o.x, o.y);
   } else if (isRaster(layer)) {
     s.ctx.drawImage(layer.canvas, layer.x, layer.y);
+  } else if (isGroup(layer)) {
+    // a group's pixels: everything showing inside it, each layer with its mask
+    for (const l of blockOf(doc.layers, layer)) {
+      if (!isRaster(l) || !isShown(l)) continue;
+      s.ctx.drawImage(pixelsWithMask(l), l.x, l.y);
+    }
   } else fail('Adjustment layers have no pixels.');
   doc.changeSelection('Load Selection', (sel) => sel.combineCanvas(s.canvas, 'replace', null));
 }
@@ -1088,11 +1215,14 @@ export class RegionEdit {
     const l = doc.active;
     if (!l) fail('Select a layer first.');
     const layer = l!;
-    if (layer.locked) fail(`"${layer.name}" is locked.`);
-    if (!layer.visible) fail(`"${layer.name}" is hidden. Show it first.`);
+    const lock = lockedBy(layer);
+    if (lock) fail(`"${lock.name}" is locked.`);
+    const hid = hiddenBy(layer);
+    if (hid) fail(`"${hid.name}" is hidden. Show it first.`);
     const which: 'layer' | 'mask' = o.which ?? (doc.editMask && layer.mask ? 'mask' : 'layer');
     if (which === 'mask' && !layer.mask) fail(`"${layer.name}" has no mask here.`);
     if (which === 'layer') {
+      if (isGroup(layer)) fail(`"${layer.name}" is a group. Pick a layer inside it${layer.mask ? ', or its mask' : ''}.`);
       if (!isRaster(layer)) fail('Adjustment layers have no pixels. Select its mask, or a pixel layer.');
       if ((layer as RasterLayer).kind === 'text' && !o.allowText) fail('This is a type layer. Rasterize it first (Layer › Rasterize Type).');
     }
@@ -1294,7 +1424,10 @@ export class RegionEdit {
           const c = e.changes(e.compute(fn, pad));
           if (c) nl.setCanvas(c, e.rect.x, e.rect.y, null);
         };
-        doc.layers.splice(doc.indexOf(src) + 1, 0, nl);
+        const at = doc.indexOf(src) + 1;
+        nl.parent = src.parent;
+        nl.clip = landsInClip(doc.layers, at, src.parent);
+        doc.layers.splice(at, 0, nl);
         if (all && this.spansFrames)
           doc.eachFrame(() => {
             let e: RegionEdit;

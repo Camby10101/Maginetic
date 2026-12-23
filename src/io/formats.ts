@@ -6,11 +6,14 @@ import { ADJ_DEFS } from '../core/adjust';
 import { canvasToBlob, cloneCanvas, createCanvas } from '../core/canvas';
 import { Doc, flattenToCanvas, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc';
 import { uid } from '../core/events';
+import { normalizeTree } from '../core/groups';
 import {
   AdjustmentLayer,
   applyCel,
   celOf,
   emptyCel,
+  GroupLayer,
+  isGroup,
   isRaster,
   RasterLayer,
   type AdjustmentSpec,
@@ -104,7 +107,8 @@ interface MgnCel {
 
 interface MgnLayer {
   name: string;
-  kind: 'raster' | 'text' | 'adjustment';
+  /** 'group' (0.8): a layer group; its layers are the entries before it whose `parent` points at it. */
+  kind: 'raster' | 'text' | 'adjustment' | 'group';
   visible: boolean;
   locked: boolean;
   opacity: number;
@@ -127,6 +131,12 @@ interface MgnLayer {
   celOpacity?: number;
   /** A tilemap layer's tiles (0.6). */
   tilemap?: MgnTilemap;
+  /** The index (in `layers`) of the group it's in (0.8); missing: the top level. */
+  parent?: number;
+  /** Clipped onto the layer below it (0.8). */
+  clip?: boolean;
+  /** A group folded shut in the Layers panel and the timeline (0.8). */
+  collapsed?: boolean;
 }
 
 interface MgnDoc {
@@ -186,6 +196,8 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
   for (const l of doc.layers) {
     const e: MgnLayer = { name: l.name, kind: l.kind, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend };
     if (l.reference) e.reference = true;
+    if (l.parent) e.parent = doc.layers.indexOf(l.parent);
+    if (l.clip) e.clip = true;
     let mask = l.mask;
     if (isRaster(l)) {
       const c0 = l.animated ? (l.cels.get(doc.frames[0].id) ?? celOf(l)) : celOf(l);
@@ -214,8 +226,10 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
         }
       }
       if (l.tilemap) e.tilemap = await saveMgnTiles(doc, l, i, files, encodePNG);
-    } else {
+    } else if (l.kind === 'adjustment') {
       e.adj = l.adj;
+    } else if (l.collapsed) {
+      e.collapsed = true;
     }
     if (mask) e.mask = { file: await put(mask.canvas, `masks/${i}.png`), enabled: mask.enabled };
     layers.push(e);
@@ -310,6 +324,11 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     if (e.kind === 'adjustment' && e.adj && ADJ_DEFS[e.adj.type]) {
       layer = new AdjustmentLayer(e.name, { type: e.adj.type, params: { ...ADJ_DEFS[e.adj.type].defaults(), ...e.adj.params } });
       layer.mask = await maskOf(e.mask);
+    } else if (e.kind === 'group') {
+      const g = new GroupLayer(e.name);
+      g.collapsed = e.collapsed === true;
+      g.mask = await maskOf(e.mask);
+      layer = g;
     } else {
       const r = new RasterLayer(e.name, 1, 1);
       r.alphaLocked = !!e.alphaLocked;
@@ -338,13 +357,22 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     layer.visible = e.visible !== false;
     layer.locked = !!e.locked;
     layer.opacity = typeof e.opacity === 'number' ? e.opacity : 1;
-    layer.blend = e.blend ?? 'normal';
+    layer.blend = e.blend ?? (isGroup(layer) ? 'pass-through' : 'normal');
+    if (layer.blend === 'pass-through' && !isGroup(layer)) layer.blend = 'normal';
     layer.reference = e.reference === true;
+    layer.clip = e.clip === true;
     doc.layers.push(layer);
     doc.layerCounter++;
   }
+  // groups: each layer points at the group's entry; normalizeTree drops anything that doesn't add up
+  const loaded = [...doc.layers];
+  meta.layers.forEach((e, k) => {
+    const g = typeof e.parent === 'number' ? loaded[e.parent] : null;
+    if (g && isGroup(g) && loaded[k]) loaded[k].parent = g;
+  });
+  doc.layers = normalizeTree(loaded);
   if (!doc.layers.length) doc.layers.push(new RasterLayer('Layer 1', meta.width, meta.height));
-  doc.activeId = (doc.layers[meta.active] ?? doc.layers[doc.layers.length - 1]).id;
+  doc.activeId = (loaded[meta.active] ?? doc.layers[doc.layers.length - 1]).id;
   doc.history.clear('Open');
   doc.isNew = false;
   doc.markSaved();
@@ -372,6 +400,7 @@ const TO_PSD: Partial<Record<BlendMode, PsdLayer['blendMode']>> = {
   saturation: 'saturation',
   color: 'color',
   luminosity: 'luminosity',
+  'pass-through': 'pass through',
 };
 
 const FROM_PSD: Record<string, BlendMode> = Object.fromEntries(Object.entries(TO_PSD).map(([k, v]) => [v, k as BlendMode]));
@@ -454,15 +483,17 @@ export function importPSD(bytes: Uint8Array, name: string): { doc: Doc; warnings
   }
   if ((psd.bitsPerChannel ?? 8) !== 8) warnings.add('16 and 32-bit images are converted to 8 bits per channel.');
   const doc = new Doc(name, psd.width, psd.height);
-  const add = (list: PsdLayer[], hidden: boolean, opacity: number) => {
+  const add = (list: PsdLayer[], parent: GroupLayer | null) => {
     for (const l of list) {
-      if (l.children) {
-        add(l.children, hidden || !!l.hidden, opacity * (l.opacity ?? 1));
-        warnings.add('Layer groups were flattened into separate layers.');
-        continue;
-      }
       let layer: Layer;
-      if (l.adjustment) {
+      if (l.children) {
+        // a group's layers go in first: they sit below the group's own entry
+        const g = new GroupLayer(l.name ?? 'Group');
+        g.collapsed = l.opened === false;
+        g.parent = parent;
+        add(l.children, g);
+        layer = g;
+      } else if (l.adjustment) {
         const a = adjFromPsd(l.adjustment);
         if (!a) {
           warnings.add(`The "${l.adjustment.type}" adjustment layer type is not supported and was left out.`);
@@ -478,11 +509,15 @@ export function importPSD(bytes: Uint8Array, name: string): { doc: Doc; warnings
         if (l.text) warnings.add('Type layers were converted to pixels.');
         layer = r;
       }
-      layer.visible = !hidden && !l.hidden;
-      layer.opacity = (l.opacity ?? 1) * opacity;
+      layer.parent = parent;
+      layer.clip = !!l.clipping;
+      layer.visible = !l.hidden;
+      layer.opacity = l.opacity ?? 1;
       const bm = l.blendMode ? FROM_PSD[l.blendMode] : 'normal';
       if (l.blendMode && !bm) warnings.add(`The "${l.blendMode}" blend mode is not supported; Normal was used.`);
       layer.blend = bm ?? 'normal';
+      // Pass Through is for groups only
+      if (layer.blend === 'pass-through' && !isGroup(layer)) layer.blend = 'normal';
       if (l.mask?.imageData) {
         const m = l.mask;
         const mc = grayToMask(m.imageData!);
@@ -503,7 +538,7 @@ export function importPSD(bytes: Uint8Array, name: string): { doc: Doc; warnings
       doc.layers.push(layer);
     }
   };
-  add(psd.children ?? [], false, 1);
+  add(psd.children ?? [], null);
   if (!doc.layers.length) {
     // flat PSD: use the composite image
     const r = new RasterLayer('Background', psd.width, psd.height);
@@ -526,7 +561,24 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
   }
   if (doc.layers.some((l) => isRaster(l) && l.tilemap)) warnings.push('PSD files have no tilemaps, so tilemap layers were saved as ordinary pixel layers. Keep a .mgn copy for the tiles.');
   const children: PsdLayer[] = [];
+  // groups become PSD folders: each layer goes in its group's list (a group's layers come before the group itself)
+  const lists = new Map<GroupLayer | null, PsdLayer[]>([[null, children]]);
+  const listOf = (g: GroupLayer | null) => lists.get(g) ?? lists.set(g, []).get(g)!;
   for (const l of doc.layers) {
+    if (isGroup(l)) {
+      const pg: PsdLayer = {
+        name: l.name,
+        opacity: l.opacity,
+        hidden: !l.visible || l.reference,
+        blendMode: TO_PSD[l.blend] ?? 'pass through',
+        opened: !l.collapsed,
+        clipping: l.clip,
+        children: listOf(l),
+      };
+      if (l.mask) pg.mask = { left: 0, top: 0, defaultColor: 255, disabled: !l.mask.enabled, imageData: maskToGray(l.mask.canvas) };
+      listOf(l.parent).push(pg);
+      continue;
+    }
     if (!isRaster(l)) {
       warnings.push('Adjustment layers were left out of the PSD (the flattened image still includes them).');
       continue;
@@ -543,12 +595,13 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
       blendMode: TO_PSD[l.blend] ?? 'normal',
       transparencyProtected: l.alphaLocked,
       imageData: img,
+      clipping: l.clip,
     };
     if (l.mask) {
       pl.mask = { left: l.x, top: l.y, defaultColor: 255, disabled: !l.mask.enabled, imageData: maskToGray(l.mask.canvas) };
     }
     if (l.kind === 'text') warnings.push('Type layers were saved as pixels.');
-    children.push(pl);
+    listOf(l.parent).push(pl);
   }
   const flat = flattenToCanvas(doc);
   const psd: Psd = {
