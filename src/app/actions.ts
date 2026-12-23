@@ -73,6 +73,7 @@ import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
 import { tilemapCommands, tilemapItems, tilemapWhyOff } from './tilemaps';
+import { lightCommands, lightItems } from './lighting';
 
 /** Filled in by the shell so commands can reach the panels. */
 export const shellHooks = {
@@ -89,6 +90,7 @@ export const PANELS: { id: string; label: string }[] = [
   { id: 'tileset', label: 'Tileset' },
   { id: 'navigator', label: 'Navigator' },
   { id: 'preview', label: 'Animation Preview' },
+  { id: 'light', label: 'Light Preview' },
   { id: 'histogram', label: 'Histogram' },
   { id: 'layers', label: 'Layers' },
   { id: 'history', label: 'History' },
@@ -818,6 +820,7 @@ export function registerCommands() {
   for (const f of FILTERS) list.push({ id: `filter.${f.id}`, label: filterLabel(f), key: f.key, enabled: hasDoc, run: () => runFilter(f) });
   for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
   list.push(...tilemapCommands(() => shellHooks.showPanel('tileset')));
+  list.push(...lightCommands());
 
   defineCommands(list);
 }
@@ -1085,6 +1088,8 @@ export const MENUS: MenuDef[] = [
       sep,
       ...filterGroup('Pixel Art'),
       item('filter.mosaic'),
+      sep,
+      ...lightItems(),
       sep,
       item('pixel.scale2'),
       item('pixel.scale3'),

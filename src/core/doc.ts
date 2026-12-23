@@ -3,6 +3,7 @@ import type { RGB } from './color';
 import { Compositor } from './compositor';
 import { Emitter, uid } from './events';
 import { intersect, type Mat, type Rect } from './geom';
+import type { Lighting } from './lighting';
 import { mirrorSliceFrames, remapSlices, slicesAfterDelete, slicesAfterInsert, type Slice } from './slices';
 import {
   capturePixels,
@@ -217,6 +218,11 @@ export class Doc {
   ppi = 72;
   /** The palette the opened file carried (Aseprite), saved back with the document. */
   palette: string[] | null = null;
+  /**
+   * The Light Preview panel's lights and settings, saved with the document (never exported). Null until they are first
+   * changed: until then the panel shows the default lighting (app/lighting.ts lightingOf).
+   */
+  lighting: Lighting | null = null;
   /** View state. `timeline` overrides whether the timeline shows (undefined: automatic). */
   view: { zoom: number; panX: number; panY: number; initialized: boolean; timeline?: boolean; tilePreview?: boolean } = { zoom: 1, panX: 0, panY: 0, initialized: false };
   layerCounter = 0;

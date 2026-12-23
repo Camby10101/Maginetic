@@ -64,6 +64,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - **Duplicate Slice** copies a slice with its boxes on every frame, and **Copy Slice Box** / **Paste Slice Box** carry a slice's box from one frame to another (the Slices dialog has both too). Slices move with the sprite when you change its image or canvas size, crop, trim, rotate or flip it.
 - **Reference layers** (**Layer → Reference Layer**) hold a sketch, a photo or a size guide that shows while you draw but is left out of exports, sprite sheets and flattening. Merging leaves them as they are, under the merged art.
 - The **Animation Preview** panel plays the animation at its real speed and size while you draw: the current tag, all frames or one tag, at 1–8× or fitted. With Tile Preview on, it shows the tile repeated.
+- The **Light Preview** panel (**Window → Light Preview**) shows the current frame lit by up to eight coloured point lights, as 2D lights in a game engine would light it, and keeps up as you draw and as the animation plays. The light falls on a normal map from a layer (one with "normal" in its name is picked for you) or on one worked out from the sprite. Drag the lights on the picture and set each one's colour, intensity, radius and height, with ambient light, specular shine, **Bands** for stepped pixel-art light and **Snap to palette**. The lights never change your pixels: **Pixel → Bake Light to New Layer** puts the lit frame, or every frame, on a new layer as one undo step. The lights are saved in `.mgn` files.
 - **Godot**: sprite sheets can come with a SpriteFrames resource (`.tres`), with one animation per tag, ready for AnimatedSprite2D.
 - **Phaser and other engines**: sprite sheets come with a JSON file in the Aseprite format, with each frame's place and duration and the tags. Phaser reads it directly, and importers for LÖVE, GameMaker, Unity and others understand it.
 - **Aseprite**: open and save `.aseprite` / `.ase` files, with their layers, frames, durations, tags, cel positions and palette. Unity's Aseprite Importer package reads them directly.
@@ -106,7 +107,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 
 **Interface**
 - Four themes: Studio (dark, default), Retro, Mono and Neon.
-- Dockable panels: Color, Swatches, Navigator, Animation Preview, Histogram, Layers and History.
+- Dockable panels: Color, Swatches, Navigator, Animation Preview, Histogram, Layers, History and Light Preview.
 - **Command Palette** (`Ctrl+Shift+P`) runs any menu command by typing part of its name.
 - The Command Palette also finds commands by their shortcut: type `ctrl+shift+s`, `shift f1` or `alt+n`, or just `ctrl+shift` to see every shortcut with those keys.
 - Number fields, the zoom box included, take sums: type `32*2`, `100/3` or `(8+8)*2`, or `+8` and `-8` to add to or take from the value. Enter or leaving the field applies it, rounded as the field shows numbers; Escape, or anything that isn't a number, puts the value back. Curves has Input and Output fields for the selected point.

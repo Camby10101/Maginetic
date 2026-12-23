@@ -34,9 +34,15 @@
 //   13. Brushes: 0.6.0 brushes moving into the brush library, the Brushes panel and a starter set, importing pictures
 //      (shapes, a "~" random set) and a folder, a set exported as a zip and imported back, Set Options and Delete Set,
 //      and an animated brush defined from frames and stamped across frames, all kept after a restart.
+//   14. Light Preview: a sprite lit by coloured lights through normals made from it (options shown live, one undo step),
+//      lights added, dragged, undone and redone while the document's pixels stay as they were, the picture following
+//      painting, frames and playback, Bake Light to New Layer (a frame and all frames, one undo step each), light bands
+//      and snapping to the Swatches panel's colours, a .mgn round trip, a normal map on a layer, switching documents,
+//      the panel closed and opened again, and a big photo.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading` or `... brushes` runs one scenario.
+// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes` or `... light` runs one
+// scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -4413,6 +4419,558 @@ async function brushes() {
   }
 }
 
+// ---------- 14. light preview ----------
+
+/** A hash of the Light Preview panel's picture as drawn (the lights' handles and ring are elements over it). */
+const litKey = (page) =>
+  page.evaluate(() => {
+    const c = document.querySelector('.lp-canvas');
+    if (!c?.isConnected || !c.width || !c.height) return '';
+    const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let h = 0;
+    for (let i = 0; i < px.length; i++) h = (Math.imul(h, 31) + px[i]) | 0;
+    return `${c.width}x${c.height}:${h >>> 0}`;
+  });
+
+/**
+ * The Light Preview panel's picture of a small document: an [r, g, b] for each of its pixels (read at the pixel's
+ * middle), and how many canvas pixels a document pixel takes; null while the panel shows no picture.
+ */
+const litPicture = (page) =>
+  page.evaluate(() => {
+    const d = window.__maginetic.doc;
+    const c = document.querySelector('.lp-canvas');
+    if (!d || !c?.isConnected || !c.width || !c.height) return null;
+    const { width: W, height: H } = c;
+    const px = c.getContext('2d').getImageData(0, 0, W, H).data;
+    // the picture is wherever the panel's background isn't (a checkerboard fills it under the sprite)
+    const at = (x, y) => (y * W + x) * 4;
+    const isBg = (i) => px[i] === px[0] && px[i + 1] === px[1] && px[i + 2] === px[2];
+    let x0 = W;
+    let y0 = H;
+    let x1 = -1;
+    let y1 = -1;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        if (isBg(at(x, y))) continue;
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y);
+        y1 = Math.max(y1, y);
+      }
+    }
+    if (x1 < 0) return null;
+    const s = (x1 - x0 + 1) / d.width;
+    const out = [];
+    for (let y = 0; y < d.height; y++) {
+      for (let x = 0; x < d.width; x++) {
+        const i = at(Math.floor(x0 + (x + 0.5) * s), Math.floor(y0 + (y + 0.5) * s));
+        out.push([px[i], px[i + 1], px[i + 2]]);
+      }
+    }
+    return { w: d.width, h: d.height, s, dpr: devicePixelRatio, px: out };
+  });
+
+async function lightPreview() {
+  console.log('\nlight preview');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  // each part reports on its own, so one failure doesn't hide the rest
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu').count()); i++) await page.keyboard.press('Escape');
+  };
+  /** A menu item by the start of its name (items with a shortcut show it after the name). */
+  const menuItem = (name) => page.getByRole('menuitem', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`) }).first();
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const nums = (scope = '.dialog') => page.locator(`${scope} input.num`);
+  const history = () =>
+    page.evaluate(() => {
+      const h = window.__maginetic.doc.history;
+      return { index: h.index, label: h.entries[h.index - 1]?.label ?? '' };
+    });
+  /** The document's lights as it keeps them (none until its lighting is first changed). */
+  const lights = () =>
+    page.evaluate(() => (window.__maginetic.doc?.lighting?.lights ?? []).map(({ x, y, height, radius, color, intensity, on }) => ({ x, y, height, radius, color, intensity, on })));
+  const chips = () => page.locator('.lp-chip').count();
+  const source = () => page.locator('.lp-source .dd-label').textContent();
+  /** Every frame of the document flattened, with its layer names: what the lights must never change. */
+  const artKey = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      let h = 0;
+      for (let i = 0; i < d.frames.length; i++) {
+        const px = d.renderFrame(i).getContext('2d').getImageData(0, 0, d.width, d.height).data;
+        for (let k = 0; k < px.length; k++) h = (Math.imul(h, 31) + px[k]) | 0;
+      }
+      return `${d.layers.map((l) => l.name).join(',')}:${h >>> 0}`;
+    });
+  /** The panel's picture once it has stayed the same for a moment (drawn after the last change). */
+  const settled = async () => {
+    let last = '';
+    for (let i = 0; i < 100; i++) {
+      const k = await litKey(page);
+      if (k && k === last) return k;
+      last = k;
+      await page.waitForTimeout(120);
+    }
+    return last;
+  };
+  /** Waits for the panel's picture to differ from `key`: the new one, or null after 15 s. */
+  const changedFrom = (key) =>
+    until(
+      page,
+      async () => {
+        const k = await litKey(page);
+        return k && k !== key ? k : null;
+      },
+      15000,
+    );
+  /** The mean of fn([r, g, b]) over the panel picture's pixels from (x0, y0) to (x1, y1). */
+  const mean = (pic, x0, y0, x1, y1, fn) => {
+    let sum = 0;
+    let n = 0;
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        sum += fn(pic.px[y * pic.w + x]);
+        n++;
+      }
+    }
+    return sum / n;
+  };
+  const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  /** Drags light n (from 1) over the panel's picture by (dx, dy) document pixels. */
+  const dragLight = async (n, dx, dy) => {
+    const pic = await litPicture(page);
+    const k = pic.s / pic.dpr;
+    const b = await page.locator('.lp-light').nth(n - 1).boundingBox();
+    const x = b.x + b.width / 2;
+    const y = b.y + b.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx * k, y + dy * k, { steps: 8 });
+    await page.mouse.up();
+  };
+  /** A filled ball on frame i of layer `name` (or the active layer), as one undo step. */
+  const ball = (i, cx, cy, r, color, name) =>
+    page.evaluate(
+      ([i, cx, cy, r, color, name]) => {
+        const d = window.__maginetic.doc;
+        const l = name ? d.layers.find((x) => x.name === name) : d.activeRaster;
+        d.setActive(l.id);
+        d.gotoFrame(i);
+        const tx = d.beginPixels(l, 'layer', { x: 0, y: 0, w: d.width, h: d.height }, 'Test ball');
+        l.ctx.fillStyle = color;
+        l.ctx.beginPath();
+        l.ctx.arc(cx - l.x, cy - l.y, r, 0, Math.PI * 2);
+        l.ctx.fill();
+        tx.commit();
+      },
+      [i, cx, cy, r, color, name],
+    );
+  /** File › New, w × h, on a background chosen by name (or the one last used). */
+  const newDoc = async (name, w, h, background) => {
+    await page.keyboard.press('Control+n');
+    await page.waitForSelector('.new-dialog');
+    await page.locator('.new-dialog .input.wide').fill(name);
+    for (const [k, v] of [[0, w], [1, h]]) {
+      await nums('.new-dialog').nth(k).fill(String(v));
+      await nums('.new-dialog').nth(k).press('Tab');
+    }
+    if (background) {
+      await page.locator('.new-form .dropdown').click();
+      await page.getByRole('menuitem', { name: background, exact: true }).click();
+    }
+    await dialogButton('Create').click();
+    await page.waitForSelector('.dialog', { state: 'detached' });
+    await until(page, async () => (await docInfo(page))?.name === name);
+  };
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+
+    let art = '';
+    await part('a sprite to light', async () => {
+      await page.locator('.welcome .btn.preset', { hasText: 'Platformer hero' }).click();
+      await until(page, () => docInfo(page));
+      await ball(1, 20, 18, 8, '#c86440', 'Body');
+      await ball(0, 12, 18, 8, '#c86440', 'Body');
+      const f = await frameState(page);
+      check(f.index === 0 && f.pixels[0] > 150 && f.pixels[1] > 150, `a ball on each of the first two frames of a sprite (${f.pixels.slice(0, 2).join(', ')} px)`);
+      art = await artKey();
+    });
+
+    let first = '';
+    await part('the Light Preview panel', async () => {
+      await menu('Window', 'Light Preview');
+      await page.waitForSelector('.lp-panel');
+      const tab = await page.locator('.panel-tab.active', { hasText: 'Light' }).count();
+      const pic = await until(page, () => litPicture(page), 15000);
+      first = await settled();
+      check(tab === 1 && !!pic && (await chips()) === 1 && (await page.locator('.lp-light').count()) === 1, 'Window › Light Preview shows the sprite lit by a light');
+      const stored = await page.evaluate(() => window.__maginetic.doc.lighting);
+      check((await source()) === 'Generate from sprite' && stored === null, `with normals made from the sprite, and nothing kept in the document until a light changes (${await source()})`);
+      // the light stands at the top left: that side of the ball is lit, the other in shadow
+      const lit = await litPicture(page);
+      const near = mean(lit, 8, 14, 10, 16, lum);
+      const far = mean(lit, 14, 20, 16, 22, lum);
+      check(near > far + 20, `the side of the ball facing the light is the lit one (${Math.round(near)} against ${Math.round(far)})`);
+    });
+
+    await part('normal map options', async () => {
+      const h0 = await history();
+      await page.locator('.lp-bar .icon-btn').click();
+      await page.waitForSelector('.dialog');
+      // the first number is the bevel
+      await nums().first().fill('8');
+      await nums().first().press('Tab');
+      check(!!(await changedFrom(first)), 'the normal map options show on the panel as they change');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const h = await history();
+      const bevel = await page.evaluate(() => window.__maginetic.doc.lighting?.normals.gen.bevel);
+      check(h.index === h0.index + 1 && h.label === 'Normal Map Options' && bevel === 8, `OK keeps them as one undo step (${h.label}, a bevel of ${bevel})`);
+    });
+
+    let three = '';
+    await part('adding lights', async () => {
+      const before = await settled();
+      const h0 = await history();
+      await page.locator('.lp-add').click();
+      await page.locator('.lp-add').click();
+      const ls = await until(page, async () => {
+        const l = await lights();
+        return l.length === 3 ? l : null;
+      });
+      const h = await history();
+      const colors = ls?.map((l) => l.color) ?? [];
+      check(same(colors, ['#ffe6bf', '#6fa8ff', '#ff6a55']) && (await chips()) === 3 && (await page.locator('.lp-light').count()) === 3, `+ adds two more lights, each in a color of its own (${colors.join(', ')})`);
+      check(h.index === h0.index + 2 && h.label === 'Add Light', `one undo step each (${h.index - h0.index}: ${h.label})`);
+      check(!!(await changedFrom(before)), 'and they light the sprite');
+      three = await settled();
+    });
+
+    let moved = '';
+    await part('moving a light', async () => {
+      const pic0 = await litPicture(page);
+      const h0 = await history();
+      // the red light, added last and so the one chosen, goes from the top right to the bottom left
+      await dragLight(3, -23, 22);
+      const p = await until(page, async () => {
+        const l = await lights();
+        return l[2] && l[2].x < 10 ? l[2] : null;
+      });
+      const h = await history();
+      check(p && Math.abs(p.x - 4) <= 1 && Math.abs(p.y - 28) <= 1 && h.index === h0.index + 1 && h.label === 'Move Light', `dragging a light moves it, as one undo step (to ${p?.x}, ${p?.y}: ${h.label})`);
+      check(!!(await changedFrom(three)), 'and the panel shows it lighting the sprite from there');
+      moved = await settled();
+      const pic1 = await litPicture(page);
+      const red = ([r, g]) => r - g;
+      const was = mean(pic0, 8, 19, 10, 22, red);
+      const now = mean(pic1, 8, 19, 10, 22, red);
+      check(now > was + 10, `the side of the ball it went to turns red (${Math.round(was)} → ${Math.round(now)})`);
+      check((await artKey()) === art, 'none of the lights changed a pixel of the document');
+    });
+
+    await part('undo and redo', async () => {
+      await page.keyboard.press('Control+z');
+      const back = await until(page, async () => {
+        const l = await lights();
+        return l[2]?.x === 27 ? l[2] : null;
+      });
+      const shown = await changedFrom(moved);
+      check(back?.y === 6 && shown === three, `Ctrl+Z puts the light back, and the panel shows what it showed before (${back?.x}, ${back?.y})`);
+      await page.keyboard.press('Control+y');
+      const again = await until(page, async () => {
+        const l = await lights();
+        return l[2]?.x < 10 ? l[2] : null;
+      });
+      check(!!again && (await changedFrom(three)) === moved, `Ctrl+Y moves it again (${again?.x}, ${again?.y})`);
+    });
+
+    await part('painting', async () => {
+      const before = await settled();
+      const pic0 = await litPicture(page);
+      await page.evaluate(() => {
+        window.__maginetic.setTool('pencil');
+        window.__maginetic.setFg({ r: 0, g: 0, b: 0 });
+      });
+      await strokeDoc(page, 7.5, 15.5, 17.5, 15.5);
+      check(!!(await changedFrom(before)), 'painting changes the lit picture');
+      await settled();
+      const pic1 = await litPicture(page);
+      const was = lum(pic0.px[15 * 32 + 12]);
+      const now = lum(pic1.px[15 * 32 + 12]);
+      check(was > 40 && now < 20, `with the black line just drawn across the ball (${Math.round(was)} → ${Math.round(now)})`);
+      art = await artKey();
+    });
+
+    await part('frames and playback', async () => {
+      const f0 = await settled();
+      const pic0 = await litPicture(page);
+      await menu('Animation', 'Next Frame');
+      const f1 = await changedFrom(f0);
+      await settled();
+      const pic1 = await litPicture(page);
+      // the ball stands further right on the second frame
+      const was = lum(pic0.px[18 * 32 + 25]);
+      const now = lum(pic1.px[18 * 32 + 25]);
+      check(!!f1 && was - now > 40, `the panel lights the frame shown (${Math.round(was)} → ${Math.round(now)} where the second frame's ball is)`);
+      await menu('Animation', 'Play');
+      const seen = new Set();
+      await until(
+        page,
+        async () => {
+          seen.add(await litKey(page));
+          return seen.size >= 3;
+        },
+        15000,
+      );
+      await menu('Animation', 'Stop');
+      check(seen.size >= 3, `and keeps up while the animation plays (${seen.size} pictures)`);
+      await menu('Animation', 'First Frame');
+      await until(page, async () => (await frameState(page)).index === 0);
+    });
+
+    await part('Bake Light to New Layer', async () => {
+      await settled();
+      const pic = await litPicture(page);
+      const h0 = await history();
+      const layers0 = (await docInfo(page)).layers;
+      const opaque0 = (await frameState(page)).pixels[0];
+      await page.locator('.lp-bake-btn').click();
+      const d = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.layers.includes('Baked Light') ? x : null;
+      });
+      const h = await history();
+      check(d && same(d.layers, [...layers0, 'Baked Light']) && h.index === h0.index + 1 && h.label === 'Bake Light', `Bake to New Layer puts the lit frame on a new layer at the top, as one undo step (${d?.layers.join(', ')}: ${h.label})`);
+      const baked = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.layers.find((x) => x.name === 'Baked Light');
+        const px = l.ctx.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+        let n = 0;
+        for (let i = 3; i < px.length; i += 4) if (px[i]) n++;
+        const at = (x, y) => Array.from(l.ctx.getImageData(x - l.x, y - l.y, 1, 1).data.slice(0, 3));
+        return { active: d.active === l, opaque: n, px: [at(9, 20), at(14, 22), at(12, 14)] };
+      });
+      const want = [pic.px[20 * 32 + 9], pic.px[22 * 32 + 14], pic.px[14 * 32 + 12]];
+      const off = Math.max(...baked.px.flatMap((c, k) => c.map((v, j) => Math.abs(v - want[k][j]))));
+      check(baked.active && baked.opaque === opaque0 && off <= 2, `its pixels are the lit sprite the panel showed (${baked.opaque} of ${opaque0} px, off by at most ${off})`);
+      check((await framePixels(page, 'Baked Light', 1)).length === 0, 'on this frame only');
+      await page.keyboard.press('Control+z');
+      const back = await until(page, async () => ((await docInfo(page)).layers.includes('Baked Light') ? null : true));
+      check(back && (await history()).index === h0.index && (await artKey()) === art, 'Ctrl+Z takes the new layer away again');
+
+      await page.locator('.lp-bake .dropdown').click();
+      await page.getByRole('menuitem', { name: 'All frames', exact: true }).click();
+      await page.locator('.lp-bake-btn').click();
+      await until(page, async () => (await docInfo(page)).layers.includes('Baked Light'));
+      const h2 = await history();
+      const counts = [];
+      for (let i = 0; i < 3; i++) counts.push((await framePixels(page, 'Baked Light', i)).length);
+      check(counts[0] > 150 && counts[1] > 150 && counts[2] === 0 && h2.index === h0.index + 1 && h2.label === 'Bake Light on All Frames', `All frames bakes every frame onto the layer, as one undo step (${counts.join(', ')} px: ${h2.label})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => ((await docInfo(page)).layers.includes('Baked Light') ? null : true));
+      check((await artKey()) === art, 'and Ctrl+Z takes that away too');
+    });
+
+    // (left on, so the .mgn round trip keeps them too)
+    await part('light bands and snapping to the palette', async () => {
+      const colorsIn = (pic) => new Set(pic.px.map((c) => c.join())).size;
+      const hex = (c) => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+      await settled();
+      const smooth = await litPicture(page);
+      const h0 = await history();
+      await page.locator('.lp-controls .dropdown', { hasText: 'Smooth' }).click();
+      await page.getByRole('menuitem', { name: '2 bands', exact: true }).click();
+      const banded = await until(page, async () => {
+        const p = await litPicture(page);
+        return p && colorsIn(p) < colorsIn(smooth) ? p : null;
+      });
+      const h1 = await history();
+      check(!!banded && h1.index === h0.index + 1 && h1.label === 'Light Bands', `2 bands light the sprite in steps, as one undo step (${colorsIn(smooth)} → ${banded ? colorsIn(banded) : '?'} colors: ${h1.label})`);
+
+      // the sprite has no palette of its own, so the light snaps to the Swatches panel's
+      const swatches = async (name) => {
+        await page.locator('.panel-tab', { hasText: 'Swatches' }).click();
+        await page.locator('.swatches-panel .sw-head .dropdown').click();
+        await page.getByRole('menuitem', { name, exact: true }).click();
+        return page.locator('.swatches-panel .swatch').evaluateAll((els) => els.map((e) => e.dataset.tip.toLowerCase()));
+      };
+      const opaque = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const px = d.renderFrame(d.frameIndex).getContext('2d').getImageData(0, 0, d.width, d.height).data;
+        return Array.from({ length: d.width * d.height }, (_, i) => px[i * 4 + 3] === 255);
+      });
+      const snappedTo = (colors) =>
+        until(
+          page,
+          async () => {
+            const p = await litPicture(page);
+            return p && p.px.every((c, i) => !opaque[i] || colors.includes(hex(c))) ? p : null;
+          },
+          5000,
+        );
+      const pico = await swatches('PICO-8');
+      await page.locator('.lp-controls .check', { hasText: 'Snap to palette' }).click();
+      const snapped = await snappedTo(pico);
+      const h2 = await history();
+      check(!!snapped && h2.index === h0.index + 2 && h2.label === 'Snap Light to Palette', `Snap to palette lights the sprite in the palette's colors only (${snapped ? colorsIn(snapped) : '?'} colors: ${h2.label})`);
+      // (the Swatches panel says nothing when its palette changes)
+      const sweetie = await swatches('Sweetie 16');
+      check(!!(await snappedTo(sweetie)), 'and follows the Swatches panel when it shows another palette');
+      check((await artKey()) === art, "neither changed the sprite's pixels");
+    });
+
+    await part('a .mgn round trip', async () => {
+      const want = await lights();
+      const scene = () =>
+        page.evaluate(() => {
+          const l = window.__maginetic.doc.lighting;
+          return l && { ambient: l.ambient, ambientLevel: l.ambientLevel, specular: l.specular, bands: l.bands, snap: l.snap, normals: l.normals };
+        });
+      const wantScene = await scene();
+      const file = path.join(profile, 'light.mgn');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+s');
+      // (the document counts as saved once the file is written whole)
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false, null, { timeout: 20000 });
+      check((await waitForFile(page, file))?.subarray(0, 2).toString() === 'PK', 'Ctrl+S saves the sprite as .mgn');
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'light.mgn');
+      const got = await lights();
+      check(got.length === 3 && same(got, want) && same(await scene(), wantScene), `it opens again with its lights where they were, in their colors, and its normal map options (${got.map((l) => `${l.color} at ${l.x},${l.y}`).join('; ')})`);
+      const shown = await until(page, async () => (await chips()) === 3 && (await litPicture(page)), 15000);
+      check(!!shown, 'and the panel shows them');
+    });
+
+    let orb = '';
+    await part('a normal map on a layer', async () => {
+      await newDoc('Orb', 32, 32, 'Transparent');
+      await ball(0, 16, 16, 10, '#5a8ad0');
+      await menu('Layer', 'Duplicate Layer');
+      await menu('Pixel', 'Normal Map for 2D Lights…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        d.updateProps(d.active, { name: 'Orb normals', visible: false }, 'Layer Properties');
+      });
+      const picked = await until(page, async () => (await source()) === 'Orb normals');
+      check(picked && (await chips()) === 1, `a layer named for a normal map is the one the lights use in a document never lit (${await source()})`);
+      const fromLayer = await settled();
+      const picLayer = await litPicture(page);
+      await page.locator('.lp-source').click();
+      await page.getByRole('menuitem', { name: 'Generate from sprite', exact: true }).click();
+      const h = await history();
+      await settled();
+      const picMade = await litPicture(page);
+      // (a layer keeps its colours premultiplied by alpha, so a see-through edge pixel's normal can round a level off)
+      const off = Math.max(...picMade.px.map((c, i) => Math.max(...c.map((v, j) => Math.abs(v - picLayer.px[i][j])))));
+      check(h.label === 'Light Normal Map' && off <= 2, `normals made from the sprite light it just as Normal Map for 2D Lights' layer does (${h.label}, off by at most ${off})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await source()) === 'Orb normals');
+      // shown, the layer is still left out of the sprite the lights fall on
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        d.updateProps(d.layers.find((l) => l.name === 'Orb normals'), { visible: true }, 'Show Layer');
+      });
+      await page.waitForFunction(() => window.__maginetic.doc.layers.find((l) => l.name === 'Orb normals').visible);
+      orb = await settled();
+      check(orb === fromLayer, 'the normal map layer is left out of the lit sprite, even when shown');
+      await page.locator('.lp-bar .icon-btn').click();
+      await page.locator('.dialog .check', { hasText: 'Green points down' }).click();
+      const flipped = await changedFrom(orb);
+      await dialogButton('Cancel').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const after = await changedFrom(flipped);
+      check(!!flipped && after === orb && (await history()).label === 'Show Layer', 'reading its green as pointing down turns the light round, and Cancel turns it back');
+    });
+
+    await part('switching documents', async () => {
+      await page.locator('.tabs .tab-name', { hasText: 'light.mgn' }).click();
+      const hero = await changedFrom(orb);
+      const heroChips = await chips();
+      await page.locator('.tabs .tab-name', { hasText: 'Orb' }).click();
+      const back = await changedFrom(hero);
+      check(!!hero && heroChips === 3 && back === orb && (await chips()) === 1, `each document has its own lights (${heroChips} in light.mgn, ${await chips()} in Orb)`);
+    });
+
+    await part('closing and opening the panel', async () => {
+      await page.locator('.panel-tab', { hasText: /^Layers$/ }).click();
+      await page.waitForSelector('.lp-panel', { state: 'detached' });
+      // painted while the panel is away: it shows when the panel comes back
+      await ball(0, 9, 9, 3, '#ffffff', 'Layer 1');
+      await page.locator('.panel-tab', { hasText: /^Light$/ }).click();
+      await page.waitForSelector('.lp-panel');
+      const shown = await changedFrom(orb);
+      check(!!shown && (await page.locator('.lp-light').count()) === 1, 'the panel picks up what changed while it was closed');
+    });
+
+    await part('a big photo', async () => {
+      const was = await settled();
+      await newDoc('Photo', 1200, 900, 'White');
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.activeRaster;
+        const tx = d.beginPixels(l, 'layer', { x: 0, y: 0, w: d.width, h: d.height }, 'Test photo');
+        const g = l.ctx.createLinearGradient(0, 0, d.width, d.height);
+        g.addColorStop(0, '#406080');
+        g.addColorStop(1, '#c0a060');
+        l.ctx.fillStyle = g;
+        l.ctx.fillRect(-l.x, -l.y, d.width, d.height);
+        tx.commit();
+      });
+      const shown = await changedFrom(was);
+      check(!!shown, 'a 1200 x 900 photo is lit in the panel');
+      const before = await settled();
+      const b = await page.locator('.lp-light').first().boundingBox();
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(b.x + 80, b.y + 50, { steps: 6 });
+      const t0 = Date.now();
+      await page.mouse.up();
+      const moved = await changedFrom(before);
+      const ms = Date.now() - t0;
+      check(!!moved && ms < 5000, `and keeps up as a light is dragged over it (${ms} ms)`);
+      await page.locator('.lp-bake-btn').click();
+      const baked = await until(
+        page,
+        () =>
+          page.evaluate(() => {
+            const d = window.__maginetic.doc;
+            const l = d.layers.find((x) => x.name === 'Baked Light');
+            if (!l) return null;
+            const px = l.ctx.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+            let n = 0;
+            for (let i = 3; i < px.length; i += 4) if (px[i] === 255) n++;
+            return { w: l.canvas.width, h: l.canvas.height, n };
+          }),
+        30000,
+      );
+      check(baked?.w === 1200 && baked.h === 900 && baked.n === 1200 * 900, `Bake Light lights the photo at its full size (${baked?.w} x ${baked?.h}, ${baked?.n} px)`);
+      await page.keyboard.press('Control+z');
+    });
+  } catch (err) {
+    check(false, `light preview stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -4426,6 +4984,7 @@ if (!only || only === 'tilemaps') await tilemaps();
 if (!only || only === 'ramps') await rampTools();
 if (!only || only === 'shading') await shading();
 if (!only || only === 'brushes') await brushes();
+if (!only || only === 'light') await lightPreview();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

@@ -1,0 +1,154 @@
+/* Light Preview panel: the lit sprite with handles to drag its lights by, and the lights' settings below it. */
+.lp-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.lp-view {
+  position: relative;
+  flex: 1 1 140px;
+  min-height: 96px;
+  overflow: hidden;
+  background: var(--c-bg0);
+  border-bottom: 1px solid var(--c-line-dark);
+}
+.lp-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.lp-handles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+/* where the chosen light's light ends */
+.lp-ring {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px dashed;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), inset 0 0 0 1px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+}
+/* a light: a small square in its colour, ringed so it shows on dark and light pictures alike */
+.lp-light {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  padding: 0;
+  border: 1px solid #000;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.85);
+  pointer-events: auto;
+  cursor: move;
+  touch-action: none;
+}
+.lp-light.sel {
+  z-index: 1;
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
+}
+.lp-light.off {
+  opacity: 0.45;
+}
+.lp-hint {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  bottom: 4px;
+  color: var(--c-text-faint);
+  font-size: 11px;
+  text-align: center;
+  pointer-events: none;
+}
+.lp-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.lp-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 3px 4px 3px 6px;
+  border-bottom: 1px solid var(--c-line-dark);
+}
+.lp-bar .dropdown {
+  min-width: 0;
+}
+.lp-bar .lp-source {
+  flex: 0 1 auto;
+}
+.lp-label {
+  flex: none;
+  color: var(--c-text-dim);
+  font-size: 11px;
+}
+.lp-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 5px 6px 6px;
+  overflow-y: auto;
+}
+.lp-lights {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.lp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px;
+}
+.lp-chip {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--c-line-dark);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+}
+.lp-chip.on {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 1px;
+}
+.lp-chip.off {
+  opacity: 0.45;
+}
+.lp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  align-items: center;
+  gap: 4px 10px;
+}
+/* no light chosen: its settings stay in place, greyed out */
+.lp-grid.off {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.lp-hex {
+  color: var(--c-text-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.lp-sep {
+  flex: none;
+  height: 1px;
+  background: var(--c-line-dark);
+  box-shadow: 0 1px 0 var(--c-bevel);
+}
+.lp-bake {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

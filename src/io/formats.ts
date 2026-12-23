@@ -21,6 +21,7 @@ import {
   type LayerMask,
   type TextStyle,
 } from '../core/layer';
+import { lightingFromJSON, lightingToJSON, type LightingJSON } from '../core/lighting';
 import { countColors, medianCut, quantize, type Dither } from '../core/palette';
 import { validSlices, type Slice } from '../core/slices';
 import { isAseprite } from './aseprite';
@@ -147,6 +148,8 @@ interface MgnDoc {
   palette?: string[];
   /** Hitboxes, pivots and other named boxes, with their keys by frame. */
   slices?: Omit<Slice, 'id'>[];
+  /** The Light Preview panel's lights and settings (0.8; never exported). */
+  lighting?: LightingJSON;
 }
 
 /** FNV-1a, to spot frames whose pixels are identical. */
@@ -236,6 +239,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
   };
   if (doc.palette?.length) meta.palette = doc.palette;
   if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
+  if (doc.lighting) meta.lighting = lightingToJSON(doc.lighting, doc.layers.map((l) => l.id));
   files['document.json'] = strToU8(JSON.stringify(meta, null, 1));
   // small preview for file browsers and the recovery list
   const flat = flattenToCanvas(doc);
@@ -345,6 +349,8 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
   }
   if (!doc.layers.length) doc.layers.push(new RasterLayer('Layer 1', meta.width, meta.height));
   doc.activeId = (doc.layers[meta.active] ?? doc.layers[doc.layers.length - 1]).id;
+  // (its normal map layer is saved by its place among the layers)
+  doc.lighting = lightingFromJSON(meta.lighting, doc.layers.map((l) => l.id), doc.width, doc.height);
   doc.history.clear('Open');
   doc.isNew = false;
   doc.markSaved();
