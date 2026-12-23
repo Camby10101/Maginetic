@@ -46,7 +46,8 @@ describe('file name pattern', () => {
     expect(defaultPattern('layers', true)).toBe('{layer}_{frame}');
     expect(defaultPattern('layers', false)).toBe('{layer}');
     expect(defaultPattern('tags', true)).toBe('{tag}_{frame}');
-    expect(defaultPattern('slices', true)).toBe('{slice}');
+    expect(defaultPattern('slices', true)).toBe('{slice}_{frame}');
+    expect(defaultPattern('slices', false)).toBe('{slice}');
     expect(defaultPattern('layers-tags', false)).toBe('{layer}_{tag}');
   });
 });

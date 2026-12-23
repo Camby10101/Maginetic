@@ -121,7 +121,7 @@ export function fillPattern(pattern: string, v: PatternValues): string {
 /** The pattern each split starts with: for PNGs of each frame, and for a sheet per part. */
 export function defaultPattern(split: PartSplit, perFrame: boolean): string {
   const base = split === 'layers' ? '{layer}' : split === 'tags' ? '{tag}' : split === 'slices' ? '{slice}' : '{layer}_{tag}';
-  return perFrame && split !== 'slices' ? `${base}_{frame}` : base;
+  return perFrame ? `${base}_{frame}` : base;
 }
 
 /** The files of one part: a PNG for each frame (or one sheet, `frame` null), and the name its data file would take. */
