@@ -10,12 +10,15 @@ import type { Ctx } from './canvas';
 import type { Doc } from './doc';
 import type { Rect } from './geom';
 import { CompoundEntry, PixelEntry, type HistoryEntry } from './history';
-import { PaletteIndex, paletteSet, snapToPalette, toGrayscale, type Pixels } from './indexed';
+import { grayColor, PaletteIndex, paletteSet, snapToPalette, toGrayscale, type Pixels } from './indexed';
 import { isRaster, type RasterLayer } from './layer';
 
-/** A colour mode as the settling sees it: how pixels are put in its colours, and Indexed Color's palette. */
-interface ModeState {
+/** A colour mode as the settling sees it: how pixels and colours are put in its colours, and Indexed Color's palette. */
+export interface ModeState {
+  /** Puts pixels in the mode's colours, in place. True when anything changed. */
   settle(img: Pixels): boolean;
+  /** A colour (0xRRGGBB) in the mode's colours: the nearest palette colour, or its grey. */
+  color(c: number): number;
   /** The palette's colours (0xRRGGBB); null for Grayscale. */
   colors: Set<number> | null;
 }
@@ -26,7 +29,7 @@ export interface PaletteState extends ModeState {
   index: PaletteIndex;
 }
 
-const GRAY: ModeState = { settle: toGrayscale, colors: null };
+const GRAY: ModeState = { settle: toGrayscale, color: grayColor, colors: null };
 
 const states = new WeakMap<Doc, { palette: string[]; state: PaletteState }>();
 
@@ -37,13 +40,13 @@ export function paletteState(doc: Doc): PaletteState | null {
   const had = states.get(doc);
   if (had?.palette === palette) return had.state;
   const index = PaletteIndex.of(palette);
-  const state: PaletteState = { colors: paletteSet(palette), index, settle: (img) => snapToPalette(img, index) };
+  const state: PaletteState = { colors: paletteSet(palette), index, settle: (img) => snapToPalette(img, index), color: (c) => index.nearest(c) };
   states.set(doc, { palette, state });
   return state;
 }
 
 /** How a document's pixels are kept: its palette (Indexed Color), grey (Grayscale), or not at all (RGB Color). */
-function modeState(doc: Doc): ModeState | null {
+export function modeState(doc: Doc): ModeState | null {
   return doc.colorMode === 'grayscale' ? GRAY : paletteState(doc);
 }
 
@@ -59,6 +62,15 @@ export function indexedExport(doc: Doc): { colors: string[]; hint: number | null
 /** The mode each canvas was last found (or made) to keep to. */
 const checked = new WeakMap<HTMLCanvasElement, ModeState>();
 const covering = new WeakMap<ModeState, WeakMap<ModeState, boolean>>();
+
+/**
+ * Notes a canvas a whole-document change just put in the document's colours (see docpalette.ts), so settling after
+ * the step need not look at its pixels again.
+ */
+export function keptToMode(doc: Doc, canvas: HTMLCanvasElement) {
+  const mode = modeState(doc);
+  if (mode) checked.set(canvas, mode);
+}
 
 /** Whether pixels kept to mode `was` keep to mode `now` too: the same mode, or a palette with all of its colours. */
 function covers(was: ModeState, now: ModeState): boolean {
@@ -143,6 +155,34 @@ export function settlePalette(doc: Doc, e: HistoryEntry) {
       }
     }
   }
+}
+
+/**
+ * Puts a document's pixels in its colour mode where no step has yet, outside history: for a document just opened or
+ * made (New Document from Selection), whose canvases belong to no step. Canvases already seen are left alone.
+ */
+export function settleDocument(doc: Doc) {
+  const mode = modeState(doc);
+  if (!mode) return;
+  let changed = false;
+  for (const l of doc.layers) {
+    if (!isRaster(l) || l.reference) continue;
+    // (the entry of the frame the layer holds may be stale: its own canvas is the truth)
+    const list = new Set([l.canvas]);
+    if (l.animated) for (const [id, c] of l.cels) if (id !== doc.loadedFrameId) list.add(c.canvas);
+    let touched = false;
+    for (const canvas of list) {
+      const was = checked.get(canvas);
+      if (was && covers(was, mode)) continue;
+      if (settleRect(canvas, { x: 0, y: 0, w: canvas.width, h: canvas.height }, mode)) touched = true;
+      checked.set(canvas, mode);
+    }
+    if (touched) l.touch();
+    changed ||= touched;
+  }
+  if (!changed) return;
+  doc.touchFrames();
+  doc.markPixels(null);
 }
 
 /**

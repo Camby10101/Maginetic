@@ -1,8 +1,9 @@
 // Color panel (HSV picker for the foreground/background colour) and Swatches panel (palettes).
 import type { App } from '../../app/app';
 import { chipMenu, copyHexCode, pasteHexSwatches } from '../../app/colorcodes';
-import { currentRamps, fitRamps, newRampName, rampsArranged, replaceSwatch, resetRamps, setRamps, swatchesReplaced, swatchRemoved } from '../../app/ramps';
-import { currentSwatches, saveSettings, settings } from '../../app/settings';
+import { addDocSwatch, deleteDocSwatches, docPaletteDoc, editSwatchColor, loadDocPalette } from '../../app/livepalette';
+import { currentRamps, fitRamps, newRampName, rampsArranged, resetRamps, setRamps, swatchesReplaced, swatchRemoved } from '../../app/ramps';
+import { currentPaletteKey, currentSwatches, saveSettings, settings } from '../../app/settings';
 import { flattenToCanvas } from '../../core/doc';
 import { parseHex, rgbToHsv, sameColor, toHex, type RGB } from '../../core/color';
 import { hexMatches } from '../../core/hexcode';
@@ -17,6 +18,7 @@ import { toast } from '../feedback';
 import { contextMenu, openMenu, type MenuItem } from '../menu';
 import { Dropdown, iconButton } from '../widgets';
 import { colorRampDialog, lospecDialog } from '../dialogs/palettes';
+import { docPaletteMenu, liveToggle, paletteMenuExtras, reorderDrag, swatchEditItems, type SwatchesHost } from './swatchedit';
 import '../../styles/colorcodes.css';
 import '../../styles/ramps.css';
 
@@ -71,7 +73,7 @@ const PALETTE_FILTERS = [{ name: 'Palettes', extensions: ['gpl', 'hex', 'txt', '
 /** Where a dragged swatch lands: at a place in a ramp, outside the ramps, or in a new ramp of its own. */
 type SwatchDrop = { kind: 'ramp'; ramp: number; at: number } | { kind: 'loose' } | { kind: 'new' };
 
-export class SwatchesPanel implements PanelContent {
+export class SwatchesPanel implements PanelContent, SwatchesHost {
   el: HTMLDivElement;
   tools: HTMLElement[];
   private grid: HTMLDivElement;
@@ -79,9 +81,20 @@ export class SwatchesPanel implements PanelContent {
   private info: HTMLDivElement;
   /** Shows only the swatches whose hex code fits (see hexMatches). */
   private filter: HTMLInputElement;
+  private live: ReturnType<typeof liveToggle>;
+  /** Swatches selected by place (Shift+click, Select Used / Unused Colors). */
+  selected = new Set<number>();
+  /** The palette the selection belongs to. */
+  private selectedOf = '';
 
   constructor(private app: App) {
-    this.picker = new Dropdown<string>(this.choices(), settings.palette, (v) => {
+    this.picker = new Dropdown<string>(this.choices(), currentPaletteKey(), (v) => {
+      // an Indexed Color document's own palette is only replaced on purpose (see loadDocPalette)
+      if (docPaletteDoc(this.app)) {
+        if (v !== 'document') void this.loadIntoDoc(v);
+        this.render();
+        return;
+      }
       settings.palette = v;
       saveSettings();
       this.render();
@@ -93,6 +106,7 @@ export class SwatchesPanel implements PanelContent {
       openMenu(this.menu(), r.left, r.bottom + 2, { minWidth: 230 });
     });
     const add = iconButton('plus', 'Add the foreground color to My Swatches', () => this.addColor(this.app.fg));
+    this.live = liveToggle(app);
     this.filter = h('input', { class: 'input sw-filter', type: 'text', spellcheck: false, autocomplete: 'off', placeholder: 'Filter by hex', 'aria-label': 'Filter swatches by hex code', dataset: { tip: 'Shows the swatches whose hex code has these digits (#1a: codes that start with them)' } });
     this.filter.addEventListener('input', () => this.render());
     this.filter.addEventListener('keydown', (e) => {
@@ -104,7 +118,7 @@ export class SwatchesPanel implements PanelContent {
       }
     });
     this.tools = [];
-    this.el = h('div', { class: 'swatches-panel panel-pad' }, h('div', { class: 'sw-head' }, this.picker.el, this.info, add, more), this.filter, this.grid);
+    this.el = h('div', { class: 'swatches-panel panel-pad' }, h('div', { class: 'sw-head' }, this.picker.el, this.info, this.live.el, add, more), this.filter, this.grid);
     app.events.on('colors', () => this.markCurrent());
     // palettes and ramps changed elsewhere (Lospec, Color Ramp, templates) show at once
     let shown = '';
@@ -113,33 +127,52 @@ export class SwatchesPanel implements PanelContent {
       if (now !== shown) this.render();
       shown = now;
     });
+    // an Indexed Color document's own palette shows while it is active, and changes with its history
+    let shownDoc = '';
+    const docChanged = () => {
+      this.live.sync();
+      const d = docPaletteDoc(app);
+      const now = d ? `${d.id}|${d.palette.join()}` : '';
+      if (now !== shownDoc) this.render();
+      shownDoc = now;
+    };
+    app.events.on('doc', docChanged);
+    app.onDoc('history', docChanged);
     this.render();
   }
 
   private choices() {
+    const own = !!docPaletteDoc(this.app);
     return [
-      { value: 'custom', label: 'My Swatches' },
+      ...(own ? [{ value: 'document', label: 'Document Palette' }] : []),
+      { value: 'custom', label: 'My Swatches', sep: own },
       ...PRESET_PALETTES.map((p) => ({ value: p.id, label: p.name, sep: PRESET_GROUP_STARTS.has(p.id) })),
     ];
   }
 
-  private colors(): string[] {
+  colors(): string[] {
     return currentSwatches();
   }
 
   private get editable() {
-    return settings.palette === 'custom';
+    return settings.palette === 'custom' || !!docPaletteDoc(this.app);
   }
 
   render() {
-    this.picker.set(settings.palette);
+    this.picker.setChoices(this.choices());
+    this.picker.set(currentPaletteKey());
     const colors = this.colors();
+    if (colors.join() !== this.selectedOf) {
+      this.selectedOf = colors.join();
+      this.selected.clear();
+    }
     const q = this.filter.value.trim();
     const fits = colors.map((c) => !q || hexMatches(c, q));
     const n = fits.filter(Boolean).length;
     this.info.textContent = q ? `${n}/${colors.length}` : `${colors.length}`;
     this.info.dataset.tip = q ? `${n} of ${colors.length} colors` : `${colors.length} colors`;
-    const ramps = settings.rampRows !== false && colors.length ? currentRamps() : [];
+    // (an Indexed Color document's palette shows in its order, its places being what files keep)
+    const ramps = settings.rampRows !== false && colors.length && !docPaletteDoc(this.app) ? currentRamps() : [];
     this.grid.classList.toggle('as-ramps', ramps.length > 0);
     const cells: HTMLElement[] = [];
     if (ramps.length) {
@@ -178,18 +211,25 @@ export class SwatchesPanel implements PanelContent {
   /** A swatch: palette colour c at place i, in ramp `ramp` (null: shown outside the ramps). */
   private cell(c: string, i: number, ramp: number | null): HTMLElement {
     const rows = this.grid.classList.contains('as-ramps');
-    const tipSub = `Click: foreground · Ctrl+click: background${rows ? ' · Drag: to another ramp or place' : ''}`;
+    const own = !!docPaletteDoc(this.app);
+    const tipSub = `${own ? `Index ${i} · ` : ''}Click: foreground · Ctrl+click: background · Shift+click: select${rows ? ' · Drag: to another ramp or place' : own ? ' · Drag: to another place' : ''}`;
     const s = h('div', { class: 'swatch', dataset: { tip: c.toUpperCase(), tipSub, i: String(i) } });
     s.style.background = c;
     s.addEventListener('click', (e) => {
       // the click that ends a drag doesn't pick the colour
       if (this.dragged) return;
+      if (e.shiftKey) {
+        this.select(this.selected.has(i) ? [...this.selected].filter((k) => k !== i) : [...this.selected, i]);
+        return;
+      }
       const rgb = parseHex(c);
       if (!rgb) return;
       if (e.ctrlKey || e.metaKey) this.app.setBg(rgb);
       else this.app.setFg(rgb);
     });
     if (rows) s.addEventListener('pointerdown', (e) => this.swatchDown(e, c, s));
+    if (own) s.addEventListener('pointerdown', (e) => reorderDrag(this.app, e, i, s, this.grid, { start: () => (this.dragged = true), end: () => (this.dragged = false) }));
+    if (this.editable) s.addEventListener('dblclick', () => void editSwatchColor(this.app, i));
     s.addEventListener('contextmenu', (e) => {
       const rgb = parseHex(c)!;
       const items: MenuItem[] = [
@@ -199,11 +239,7 @@ export class SwatchesPanel implements PanelContent {
       ];
       if (ramp !== null) items.push({ sep: true }, { label: 'Take Out of Ramp', action: () => this.moveColor(c, { kind: 'loose' }) });
       if (this.editable) {
-        items.push(
-          { sep: true },
-          { label: 'Replace with Foreground', action: () => this.replaceAt(i, this.app.fg) },
-          { label: 'Delete Swatch', icon: 'trash', action: () => this.removeAt(i) },
-        );
+        items.push({ sep: true }, ...swatchEditItems(this.app, this, i, () => this.removeAt(i)));
       } else items.push({ sep: true }, { label: 'Add to My Swatches', icon: 'plus', action: () => this.addColor(rgb) });
       contextMenu(e, items);
     });
@@ -378,10 +414,32 @@ export class SwatchesPanel implements PanelContent {
 
   private markCurrent() {
     const fg = this.app.fg;
+    // in Indexed Color the colours are always swatches, so the background colour's shows too
+    const bg = docPaletteDoc(this.app) ? this.app.bg : null;
     for (const s of this.grid.querySelectorAll<HTMLElement>('.swatch')) {
       const c = parseHex(s.dataset.tip ?? '');
       s.classList.toggle('current', !!c && sameColor(c, fg));
+      s.classList.toggle('current-bg', !!c && !!bg && sameColor(c, bg));
+      s.classList.toggle('selected', this.selected.has(Number(s.dataset.i)));
     }
+  }
+
+  /** Selects swatches by place (Shift+click, Select Used / Unused Colors). */
+  select(places: Iterable<number>) {
+    this.selected = new Set(places);
+    this.markCurrent();
+  }
+
+  copyToMySwatches() {
+    this.setCustom(this.colors(), 'Copied to My Swatches');
+  }
+
+  /** Another palette picked while an Indexed Color document's own shows: it may become the document's. */
+  private async loadIntoDoc(v: string) {
+    const colors = v === 'custom' ? settings.swatches : paletteById(v)?.colors;
+    if (colors?.length) await loadDocPalette(this.app, colors, v === 'custom' ? 'My Swatches' : paletteById(v)?.name ?? 'the palette');
+    else toast('That palette has no colors yet.');
+    this.render();
   }
 
   private ensureCustom() {
@@ -392,6 +450,7 @@ export class SwatchesPanel implements PanelContent {
   }
 
   private addColor(c: RGB) {
+    if (docPaletteDoc(this.app)) return addDocSwatch(this.app, c);
     const hex = toHex(c);
     this.ensureCustom();
     if (!settings.swatches.includes(hex)) settings.swatches = [...settings.swatches, hex];
@@ -399,13 +458,8 @@ export class SwatchesPanel implements PanelContent {
     this.render();
   }
 
-  private replaceAt(i: number, c: RGB) {
-    replaceSwatch(i, toHex(c));
-    saveSettings();
-    this.render();
-  }
-
   private removeAt(i: number) {
+    if (docPaletteDoc(this.app)) return void deleteDocSwatches(this.app, [i]);
     const old = settings.swatches[i];
     settings.swatches = settings.swatches.filter((_, k) => k !== i);
     if (old) swatchRemoved(old);
@@ -424,6 +478,7 @@ export class SwatchesPanel implements PanelContent {
 
   private menu(): MenuItem[] {
     const doc = this.app.doc;
+    if (docPaletteDoc(this.app)) return docPaletteMenu(this.app, this);
     return [
       { label: 'Get Palette from Lospec…', icon: 'palette', action: () => void lospecDialog() },
       { label: 'Color Ramp…', icon: 'color', action: () => void colorRampDialog() },
@@ -456,6 +511,7 @@ export class SwatchesPanel implements PanelContent {
       { sep: true },
       { label: 'Show Ramps as Rows', checked: settings.rampRows !== false, action: () => this.toggleRows() },
       { label: 'Find Ramps Again', disabled: !rampsArranged(), action: () => this.findRampsAgain() },
+      ...paletteMenuExtras(this.app, this, this.editable),
     ];
   }
 
@@ -510,9 +566,10 @@ export class SwatchesPanel implements PanelContent {
     }
   }
 
-  private async exportPalette(kind: 'gpl' | 'hex') {
+  async exportPalette(kind: 'gpl' | 'hex') {
     const colors = this.colors();
-    const name = settings.palette === 'custom' ? 'My Swatches' : paletteById(settings.palette)?.name ?? 'Palette';
+    const own = docPaletteDoc(this.app);
+    const name = own ? `${own.name.replace(/\.[^.]+$/, '')} palette` : settings.palette === 'custom' ? 'My Swatches' : paletteById(settings.palette)?.name ?? 'Palette';
     const text = kind === 'gpl' ? toGPL(name, colors) : toHexList(colors);
     const t = await platform.pickSavePath({ name: `${name}.${kind}`, filters: [{ name: kind === 'gpl' ? 'GIMP palette' : 'Hex list', extensions: [kind] }], title: 'Export Palette' });
     if (!t) return;

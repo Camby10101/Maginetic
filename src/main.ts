@@ -8,6 +8,7 @@ import { registerCommands } from './app/actions';
 import { app } from './app/app';
 import { applyAppearance, applyScale, trackTitlebar } from './app/appearance';
 import { loadBrushLibrary } from './app/brushes';
+import { installColorModes } from './app/colormode';
 import { closeAll, openPath, pendingRecovery, startAutosave } from './app/files';
 import { saveSettingsNow } from './app/settings';
 import { installShortcuts } from './app/shortcuts';
@@ -30,6 +31,7 @@ async function boot() {
   trackTitlebar();
   installTooltips();
   installAdjustHook();
+  installColorModes(app);
   app.registerTools(createTools(app));
   registerCommands();
   buildShell(app, document.getElementById('app')!);
