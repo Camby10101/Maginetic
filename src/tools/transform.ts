@@ -237,7 +237,7 @@ export class TransformTool extends Tool {
     if (!doc || !this.live) return;
     if (userChange) this.modified = true;
     this.live.matrix = multiply(this.matrix(), [1, 0, 0, 1, -this.cox, -this.coy]);
-    this.live.smooth = this.opts.interp === 'bicubic';
+    this.live.smooth = this.interp === 'bicubic';
     this.cleanPreview();
     doc.markPixels(null);
     this.opts.w = Math.round(this.st.sx * 1000) / 10;
