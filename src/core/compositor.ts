@@ -27,7 +27,7 @@ export function applyStroke(ctx: Ctx, live: StrokeLive, r: Rect, selection: Sele
     c.ctx.clearRect(0, 0, r.w, r.h);
     c.ctx.drawImage(live.buffer, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
     c.ctx.globalCompositeOperation = 'destination-in';
-    c.ctx.drawImage(selection.canvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+    c.ctx.drawImage(live.clipCanvas ?? selection.canvas, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
     c.ctx.globalCompositeOperation = 'source-over';
     src = c.canvas;
     sx = 0;

@@ -44,6 +44,11 @@ export interface StrokeLive {
   /** For mask painting: the gray level being painted (0 = hide, 1 = reveal). */
   maskValue: number;
   clip: boolean;
+  /**
+   * Clips with this instead of the selection's own canvas: the selection cut at 50% (Selection.crisp), for strokes that
+   * put down whole palette colours (the shading inks, ramp gradients), so a soft edge doesn't blend them.
+   */
+  clipCanvas?: HTMLCanvasElement;
 }
 
 /** Replaces the target pixels with a preview canvas (filter previews). Same size as the target. */

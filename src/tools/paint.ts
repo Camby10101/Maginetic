@@ -264,7 +264,11 @@ export abstract class BufferTool extends Tool {
   protected bounds: Rect | null = null;
   protected lastEnd: { x: number; y: number } | null = null;
 
-  protected begin(mode: StrokeLive['mode'], opacity: number, maskValue = 1, needPixels = false): boolean {
+  /**
+   * Starts a stroke. `crisp`: it puts down whole palette colours (the shading inks, ramp gradients), so a soft selection
+   * edge cuts it at 50% (Selection.crisp) instead of blending it into in-between colours.
+   */
+  protected begin(mode: StrokeLive['mode'], opacity: number, maskValue = 1, needPixels = false, crisp = false): boolean {
     const doc = this.doc;
     if (!doc) return false;
     const t = this.app.paintTarget({ needPixels });
@@ -280,7 +284,9 @@ export abstract class BufferTool extends Tool {
       toast('Transparency is locked on this layer.');
       return false;
     }
-    this.live = { kind: 'stroke', layer, target: t.which, buffer: this.buf.canvas, mode: m, opacity, maskValue, clip: doc.selection.active };
+    const clip = doc.selection.active;
+    const clipCanvas = clip && crisp ? doc.selection.crisp()?.canvas : undefined;
+    this.live = { kind: 'stroke', layer, target: t.which, buffer: this.buf.canvas, mode: m, opacity, maskValue, clip, ...(clipCanvas ? { clipCanvas } : {}) };
     doc.live = this.live;
     return true;
   }
@@ -1156,7 +1162,8 @@ export class PencilTool extends BufferTool {
       this.stampFrames(p, across);
       return;
     }
-    if (!this.begin(this.mode(), this.opts.opacity / 100, luma(color) / 255)) return;
+    // the shading inks put down whole shades: a soft selection edge cuts them rather than blending them
+    if (!this.begin(this.mode(), this.opts.opacity / 100, luma(color) / 255, false, shading)) return;
     let shade: { data: ImageData; x: number; y: number } | null = null;
     const layer = this.tgt!.layer;
     if ((this.opts.ink === 'lighten' || this.opts.ink === 'darken') && this.tgt!.which === 'layer' && isRaster(layer)) {
