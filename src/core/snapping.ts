@@ -83,14 +83,12 @@ export function snapBoxMove(box: Rect, dx: number, dy: number, t: SnapTargets, t
 }
 
 /**
- * A pixel-mode shape's corner pixels, which cover from..to inclusive along one axis: a line pulls the shape's near
- * edge onto itself, so a pixel just after a line moves onto it, and its far edge stops against it, so a pixel just
- * before a line moves up to it. Returns the pixel to use for `p`, which is the low end (start) or the high end.
+ * The pixel a pixel-mode shape's corner goes in, for a pointer at v along one axis: the pixel under it, or, with a
+ * line within tol of the pointer, the pixel just after the line for the shape's low end (its near edge goes onto the
+ * line) or the one just before it for its high end (its far edge stops against the line).
  */
-export function snapPixelEdge(p: number, lines: SnapLines, tol: number, end: 'low' | 'high'): number {
-  // the pixel's edge that would meet the line: its left/top for the low end, its right/bottom for the high end
-  const edge = end === 'low' ? p : p + 1;
-  const a = nearestLine(edge, lines, tol);
-  if (a === null || Math.abs(a - Math.round(a)) > 1e-6) return p;
+export function snapPixelEdge(v: number, lines: SnapLines, tol: number, end: 'low' | 'high'): number {
+  const a = nearestLine(v, lines, tol);
+  if (a === null || Math.abs(a - Math.round(a)) > 1e-6) return Math.floor(v);
   return end === 'low' ? Math.round(a) : Math.round(a) - 1;
 }

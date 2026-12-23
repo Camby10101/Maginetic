@@ -60,14 +60,21 @@ describe('snapShift and snapBoxMove', () => {
 });
 
 describe('snapPixelEdge', () => {
-  it('pulls a shape\'s first pixel onto a line and stops its last pixel against one', () => {
+  it('pulls a shape\'s first pixel onto a line near the pointer and stops its last pixel against one', () => {
     const l = lines([10]);
-    // the pixel just after the line, or just before it, starts at the line
-    expect(snapPixelEdge(11, l, 2, 'low')).toBe(10);
-    expect(snapPixelEdge(9, l, 2, 'low')).toBe(10);
+    // the first pixel is the one just after the line, from either side of it
+    expect(snapPixelEdge(11.5, l, 2, 'low')).toBe(10);
+    expect(snapPixelEdge(8.5, l, 2, 'low')).toBe(10);
     // the last pixel ends at the line: pixel 9 covers 9..10
-    expect(snapPixelEdge(10, l, 2, 'high')).toBe(9);
-    expect(snapPixelEdge(8, l, 2, 'high')).toBe(9);
-    expect(snapPixelEdge(20, l, 2, 'high')).toBe(20);
+    expect(snapPixelEdge(10.4, l, 2, 'high')).toBe(9);
+    expect(snapPixelEdge(8.2, l, 2, 'high')).toBe(9);
+  });
+
+  it('takes the pixel under the pointer when no line is near', () => {
+    const l = lines([10]);
+    expect(snapPixelEdge(20.7, l, 2, 'high')).toBe(20);
+    expect(snapPixelEdge(3.2, l, 2, 'low')).toBe(3);
+    // a line between pixels only: the middle of an odd canvas is left alone
+    expect(snapPixelEdge(5.2, lines([5.5]), 2, 'low')).toBe(5);
   });
 });

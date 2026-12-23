@@ -15,7 +15,7 @@ import { toast } from '../ui/feedback';
 import { button } from '../ui/widgets';
 import type { CanvasView } from '../view/view';
 import { liftSelection } from './move';
-import { snapper } from './snapto';
+import { snapAt, snapMove, snapper } from './snapto';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 /** Square white handle with a dark outline, centred on a viewport point. */
@@ -1031,18 +1031,23 @@ export class CropTool extends Tool {
     if (!this.doc) return;
     if (!this.box) this.reset();
     const t = this.hit(p);
+    // a new box starts on a guide or the rest within reach (View › Snap)
+    if (t.kind === 'new') p = { ...p, ...snapAt(this.doc, this.view.zoom, p) };
     this.drag = { ...t, start: { ...this.box! }, p0: { x: Math.round(p.x), y: Math.round(p.y) } };
   }
 
   move(p: ToolPointer) {
     const d = this.drag;
     if (!d || !this.doc) return;
+    // an edge or a new box's corner snaps where the pointer is; a moved box snaps by its edges and middle
+    if (d.kind !== 'move') p = { ...p, ...snapAt(this.doc, this.view.zoom, p) };
     const x = Math.round(p.x);
     const y = Math.round(p.y);
     const s = d.start;
     const ratio = this.ratio();
     if (d.kind === 'move') {
-      this.box = { ...s, x: s.x + (x - d.p0.x), y: s.y + (y - d.p0.y) };
+      const m = snapMove(this.doc, this.view.zoom, s, x - d.p0.x, y - d.p0.y);
+      this.box = { ...s, x: s.x + m.x, y: s.y + m.y };
     } else if (d.kind === 'new') {
       let w = x - d.p0.x;
       let h = y - d.p0.y;
