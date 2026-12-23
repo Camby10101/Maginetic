@@ -34,9 +34,15 @@
 //   13. Brushes: 0.6.0 brushes moving into the brush library, the Brushes panel and a starter set, importing pictures
 //      (shapes, a "~" random set) and a folder, a set exported as a zip and imported back, Set Options and Delete Set,
 //      and an animated brush defined from frames and stamped across frames, all kept after a restart.
+//   14. Linked cels: three frames linked from the timeline, a pixel painted on one showing on all (undo, redo), Unlink
+//      Cel, a linked cel growing past its edge, Link New Frames, frames deleted, reversed, inserted and moved inside a
+//      link, Free Transform, a filter on all frames and cel opacity on a linked cel, frames and cels copied and pasted
+//      in the timeline (and pixels outside it), cels dragged to other frames and layers, frames copied by Alt+drag,
+//      images dropped on the timeline, the onion skin options, and Aseprite and .mgn round trips.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading` or `... brushes` runs one scenario.
+// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes` or `... linked` runs
+// one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -4413,6 +4419,639 @@ async function brushes() {
   }
 }
 
+// ---------- 14. linked cels ----------
+
+/** The cel chunks of an Aseprite file: [frame, layer, cel type, and for a linked cel (type 1) the frame it shows]. */
+function aseCels(bytes) {
+  const out = [];
+  let at = 128;
+  for (let f = 0; f < bytes.readUInt16LE(6) && at + 16 <= bytes.length; f++) {
+    const frame = bytes.subarray(at, at + bytes.readUInt32LE(at));
+    for (let o = 16; o + 6 <= frame.length; ) {
+      const size = frame.readUInt32LE(o);
+      if (frame.readUInt16LE(o + 4) === 0x2005) {
+        const type = frame.readUInt16LE(o + 6 + 7);
+        out.push([f, frame.readUInt16LE(o + 6), type, type === 1 ? frame.readUInt16LE(o + 6 + 16) : null]);
+      }
+      if (size < 6) break;
+      o += size;
+    }
+    at += frame.length;
+  }
+  return out;
+}
+
+/** The files of a zip (a .mgn project), by name. */
+function unzip(buf) {
+  const files = {};
+  let end = buf.length - 22;
+  while (end > 0 && buf.readUInt32LE(end) !== 0x06054b50) end--;
+  let at = buf.readUInt32LE(end + 16);
+  for (let n = buf.readUInt16LE(end + 10); n > 0; n--) {
+    const method = buf.readUInt16LE(at + 10);
+    const size = buf.readUInt32LE(at + 20);
+    const nameLength = buf.readUInt16LE(at + 28);
+    const name = buf.subarray(at + 46, at + 46 + nameLength).toString();
+    const local = buf.readUInt32LE(at + 42);
+    const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+    const data = buf.subarray(start, start + size);
+    files[name] = method === 8 ? zlib.inflateRawSync(data) : data;
+    at += 46 + nameLength + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32);
+  }
+  return files;
+}
+
+async function linkedCels() {
+  console.log('\nlinked cels');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  // The test copies an image, so the user's clipboard is saved first and put back at the end.
+  let savedClipboard = null;
+  let clipboardUsed = false;
+  try {
+    savedClipboard = await app.evaluate(async ({ clipboard }) => {
+      const out = [];
+      for (const it of await clipboard.read()) {
+        const entry = {};
+        for (const t of it.types) entry[t] = Buffer.from(await (await it.getType(t)).arrayBuffer()).toString('base64');
+        out.push(entry);
+      }
+      return out;
+    });
+  } catch {
+    // unreadable now (as when the screen is locked): then there is nothing to put back
+  }
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  const show = (v) => JSON.stringify(v);
+  /** An item of the open menus, by its whole label. */
+  const menuItem = (name) => page.locator('.menu .menu-item', { has: page.locator('.mi-label', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) });
+  /** Clicks a menu of the menu bar, then each item in turn (a submenu opens on its click). */
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
+  const cell = (i) => page.locator(`.timeline .tl-cell[data-i="${i}"]`);
+  const chip = (i) => page.locator(`.timeline .tl-cel[data-i="${i}"]`);
+  const frameIndex = () => page.evaluate(() => window.__maginetic.doc.frameIndex);
+  const toFrame = async (i) => {
+    await cell(i).click();
+    await until(page, async () => (await frameIndex()) === i);
+  };
+  /** The layer the test paints on, by name. */
+  let base = '';
+  const layerRow = async (name) => page.locator(`.layer-row[data-id="${await page.evaluate((n) => window.__maginetic.doc.layers.find((l) => l.name === n)?.id, name)}"]`);
+  /**
+   * A layer (the base layer by default) frame by frame: for each frame the first frame its cel is linked with (itself
+   * when it is the first, null for a cel of its own), the first frame showing the very same picture, and the cel's box.
+   */
+  const cels = (name = base) =>
+    page.evaluate((name) => {
+      const d = window.__maginetic.doc;
+      const l = d.layers.find((x) => x.name === name);
+      if (!l || !l.ctx) return null;
+      const per = d.frames.map((_, i) => d.withFrame(i, () => ({ link: l.animated ? l.celLink : null, canvas: l.canvas, box: [l.x, l.y, l.canvas.width, l.canvas.height] })));
+      return {
+        frames: d.frames.length,
+        index: d.frameIndex,
+        continuous: !!l.continuous,
+        links: per.map((p) => (p.link ? per.findIndex((q) => q.link === p.link) : null)),
+        same: per.map((p) => per.findIndex((q) => q.canvas === p.canvas)),
+        boxes: per.map((p) => p.box),
+      };
+    }, name);
+  /** Pixel (x, y) of every frame, all layers: [r, g, b, a]. */
+  const colorsAt = (x, y) =>
+    page.evaluate(([x, y]) => {
+      const d = window.__maginetic.doc;
+      return d.frames.map((_, i) => [...d.renderFrame(i).getContext('2d').getImageData(x, y, 1, 1).data]);
+    }, [x, y]);
+  /** Whether pixel (x, y) is painted on each frame. */
+  const paintedAt = async (x, y) => (await colorsAt(x, y)).map((p) => p[3] > 0);
+  /** Whether layer `name` has pixel (x, y) painted on each frame. */
+  const layerPainted = (name, x, y) =>
+    page.evaluate(([name, x, y]) => {
+      const d = window.__maginetic.doc;
+      const l = d.layers.find((q) => q.name === name);
+      return l
+        ? d.frames.map((_, i) =>
+            d.withFrame(i, () => {
+              const u = x - l.x;
+              const v = y - l.y;
+              return u >= 0 && v >= 0 && u < l.canvas.width && v < l.canvas.height && l.canvas.getContext('2d').getImageData(u, v, 1, 1).data[3] > 0;
+            }),
+          )
+        : null;
+    }, [name, x, y]);
+  /** Every frame's painted pixels, as text. */
+  const framePixels = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      return d.frames.map((_, i) => {
+        const c = d.renderFrame(i);
+        const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        const out = [];
+        for (let k = 0; k < c.width * c.height; k++) if (px[k * 4 + 3]) out.push(`${k % c.width},${Math.floor(k / c.width)}:${px.slice(k * 4, k * 4 + 4).join(',')}`);
+        return out.join(' ');
+      });
+    });
+  /** How the timeline marks each cel of the active layer. */
+  const chipMarks = () => page.locator('.timeline .tl-cel').evaluateAll((els) => els.map((e) => ['link', 'join-l', 'join-r', 'partner'].filter((c) => e.classList.contains(c)).join(' ')));
+  const opacities = () =>
+    page.evaluate((name) => {
+      const d = window.__maginetic.doc;
+      const l = d.layers.find((x) => x.name === name);
+      return d.frames.map((_, i) => Math.round(d.celOpacityAt(l, i) * 100) / 100);
+    }, base);
+  /** The tool, and the last undo step, to say what a click on the canvas did. */
+  const lastStep = () =>
+    page.evaluate(() => {
+      const a = window.__maginetic;
+      const h = a.doc.history;
+      return `${a.tool.id}: ${h.entries[h.index - 1]?.label ?? '-'}`;
+    });
+  /** Clicks a document pixel once the view has stopped moving (the same for three looks in a row). */
+  const clickDoc = async (x, y) => {
+    const where = () =>
+      page.evaluate(() => {
+        const r = document.querySelector('.viewport').getBoundingClientRect();
+        const v = window.__maginetic.view;
+        return JSON.stringify([r.x, r.y, r.width, r.height, v.toScreen(0, 0), v.toScreen(1, 1)]);
+      });
+    for (let i = 0, last = '', still = 0; i < 40; i++) {
+      const now = await where();
+      still = now === last ? still + 1 : 0;
+      if (still >= 2) break;
+      last = now;
+      await page.waitForTimeout(60);
+    }
+    const box = await page.locator('.viewport').boundingBox();
+    const p = await page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x + 0.5, y + 0.5]);
+    await page.mouse.click(box.x + p.x, box.y + p.y);
+  };
+  /** Drags from the middle of one element to the middle of another (moved dx to the right), holding Alt when asked. */
+  const dragTo = async (from, to, { alt = false, dx = 0 } = {}) => {
+    // (the timeline draws its cels again a frame after a change, so an element can be gone for a moment)
+    const a = await until(page, () => from.boundingBox());
+    const b = await until(page, () => to.boundingBox());
+    await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await page.mouse.down();
+    if (alt) await page.keyboard.down('Alt');
+    await page.mouse.move(b.x + b.width / 2 + dx, b.y + b.height / 2, { steps: 12 });
+    await page.mouse.up();
+    if (alt) await page.keyboard.up('Alt');
+  };
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+
+    await part('three frames linked from the timeline', async () => {
+      await page.locator('.welcome .btn.preset').first().click();
+      await page.waitForSelector('.timeline:not(.hidden)');
+      base = (await docInfo(page)).layers[0];
+      // the pointer off the canvas, so Alt picks no colours there
+      const t = await page.locator('.timeline').boundingBox();
+      await page.mouse.move(t.x + t.width - 8, t.y + 8);
+      // three frames whose cels are empty, so the cel can grow as it is painted
+      for (let k = 0; k < 3; k++) await page.keyboard.press('Alt+Shift+n');
+      await toFrame(0);
+      await page.keyboard.press('Alt+c');
+      let s = await until(page, async () => {
+        const x = await cels();
+        return x?.frames === 3 && x;
+      });
+      check(s && s.boxes.every((b) => b[2] === 1 && b[3] === 1), `three frames with empty cels (${show(s?.boxes)})`);
+      await cell(0).click();
+      await cell(2).click({ modifiers: ['Shift'] });
+      await chip(1).click({ button: 'right' });
+      await menuItem('Link Cels on Frames 1–3').click();
+      s = await until(page, async () => {
+        const x = await cels();
+        return same(x.links, [0, 0, 0]) && x;
+      });
+      check(s && same(s.same, [0, 0, 0]), `Link Cels on Frames 1–3, from a cel's menu in the timeline, makes them one cel (${show(s?.links)})`);
+      const marks = await until(page, async () => {
+        const m = await chipMarks();
+        return m[0]?.startsWith('link') && m;
+      });
+      check(same(marks?.map((m) => m.replace(/ ?partner/, '')), ['link join-r', 'link join-l join-r', 'link join-l']), `the timeline draws the linked cels joined (${marks?.join(' | ')})`);
+    });
+
+    await part('painting a linked cel', async () => {
+      await toFrame(1);
+      const marks = await chipMarks();
+      check(marks[0].includes('partner') && marks[2].includes('partner') && !marks[1].includes('partner'), `going to frame 2 lights up its cel's partners on frames 1 and 3 (${marks.join(' | ')})`);
+      await clickDoc(10, 10);
+      const all = await until(page, async () => (await paintedAt(10, 10)).every(Boolean));
+      const s = await cels();
+      check(all && same(s.same, [0, 0, 0]) && s.boxes.every((b) => same(b, s.boxes[0])) && s.boxes[0][2] > 1, `a pixel painted on frame 2 shows on frames 1 and 3, and the cel grew on all three (${show(s.boxes[0])}, ${await lastStep()})`);
+      await page.keyboard.press('Control+z');
+      const none = await until(page, async () => (await paintedAt(10, 10)).every((v) => !v));
+      check(none && same((await cels()).same, [0, 0, 0]), 'Ctrl+Z takes it off every frame');
+      await page.keyboard.press('Control+Shift+z');
+      check(await until(page, async () => (await paintedAt(10, 10)).every(Boolean)), 'Ctrl+Shift+Z puts it back on every frame');
+    });
+
+    await part('Unlink Cel', async () => {
+      await toFrame(2);
+      await menu('Animation', 'Unlink Cel');
+      const s = await until(page, async () => {
+        const x = await cels();
+        return same(x.links, [0, 0, null]) && x;
+      });
+      check(s && same(s.same, [0, 0, 2]), `Animation › Unlink Cel gives frame 3 a copy of its own (${show(s?.links)})`);
+      await clickDoc(20, 10);
+      const p = await until(page, async () => {
+        const x = await paintedAt(20, 10);
+        return x[2] && x;
+      });
+      check(same(p, [false, false, true]) && same(await paintedAt(10, 10), [true, true, true]), `painting it then changes frame 3 only (${show(p)}, ${await lastStep()})`);
+    });
+
+    await part('painting past a linked cel\'s edge', async () => {
+      await toFrame(0);
+      const before = (await cels()).boxes;
+      await clickDoc(25, 20);
+      const s = await until(page, async () => {
+        const x = await cels();
+        return x.boxes[0][2] > before[0][2] && x;
+      });
+      check(s && same(s.boxes[1], s.boxes[0]) && s.boxes[0][2] >= 26 && s.boxes[0][3] >= 21 && same(s.boxes[2], before[2]), `the cel grows on frames 1 and 2, which it is linked across, and not on frame 3 (${show(s?.boxes)}, ${await lastStep()})`);
+      check(same(await paintedAt(25, 20), [true, true, false]), 'and the pixel shows on both');
+    });
+
+    await part('Link New Frames', async () => {
+      await menu('Animation', 'Link New Frames');
+      await until(page, async () => (await cels()).continuous);
+      await page.keyboard.press('Alt+n');
+      const s = await until(page, async () => {
+        const x = await cels();
+        return x.frames === 4 && x;
+      });
+      check(s && s.continuous && same(s.links, [0, 0, 0, null]) && s.index === 1, `with Link New Frames on, Alt+N links the new frame's cel to the one it copies (${show(s?.links)})`);
+    });
+
+    await part('deleting a linked frame', async () => {
+      await toFrame(1);
+      await page.keyboard.press('Alt+c');
+      const s = await until(page, async () => {
+        const x = await cels();
+        return x.frames === 3 && x;
+      });
+      check(s && same(s.links, [0, 0, null]) && same(await paintedAt(25, 20), [true, true, false]), `deleting a frame of the link leaves the others linked (${show(s?.links)})`);
+    });
+
+    await part('frames reversed, inserted and moved inside a link', async () => {
+      await cell(0).click();
+      await cell(2).click({ modifiers: ['Shift'] });
+      await menu('Animation', 'Reverse Frames');
+      let s = await until(page, async () => {
+        const x = await cels();
+        return same(x.links, [null, 1, 1]) && x;
+      });
+      check(s && same(await paintedAt(20, 10), [true, false, false]), `Reverse Frames takes the link with the cels (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => same((await cels()).links, [0, 0, null]));
+      await toFrame(0);
+      await page.keyboard.press('Alt+Shift+n');
+      s = await until(page, async () => {
+        const x = await cels();
+        return x.frames === 4 && x;
+      });
+      check(s && same(s.links, [0, null, 0, null]), `an empty frame inserted inside the link is a frame of its own (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await cels()).frames === 3);
+      await dragTo(cell(2), cell(0));
+      s = await until(page, async () => {
+        const x = await cels();
+        return same(x.links, [null, 1, 1]) && x;
+      });
+      check(s && same(await paintedAt(20, 10), [true, false, false]), `dragging frame 3 to the front keeps the link (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => same((await cels()).links, [0, 0, null]));
+    });
+
+    await part('Free Transform on a linked cel', async () => {
+      await toFrame(0);
+      await page.keyboard.press('Control+t');
+      await until(page, async () => (await toolId()) === 'transform');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('Enter');
+      await until(page, async () => (await toolId()) !== 'transform');
+      const moved = await until(page, async () => {
+        const x = await paintedAt(11, 10);
+        return x[0] && x;
+      });
+      check(same(moved, [true, true, false]) && same(await paintedAt(10, 10), [false, false, true]), `Free Transform moves the linked cel on frames 1 and 2 and leaves frame 3 (${show(moved)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => same(await paintedAt(10, 10), [true, true, true]));
+    });
+
+    await part('a filter on all frames', async () => {
+      await menu('Animation', 'Filters on All Frames');
+      await page.keyboard.press('Control+i');
+      const c = await until(page, async () => {
+        const x = await colorsAt(10, 10);
+        return x.every((p) => p[0] === 255) && x;
+      });
+      check(!!c, `Invert on all frames inverts the linked cel once (white on every frame, not black again: ${show(c)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await colorsAt(10, 10)).every((p) => p[0] === 0));
+      await menu('Animation', 'Filters on All Frames');
+    });
+
+    await part('cel opacity on a linked cel', async () => {
+      await toFrame(1);
+      await menu('Animation', 'Cel Properties…');
+      await page.waitForSelector('.dialog input.num');
+      const hint = await page.locator('.dialog .form-hint').textContent();
+      await page.locator('.dialog input.num').fill('50');
+      await page.locator('.dialog input.num').press('Enter');
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const o = await until(page, async () => {
+        const x = await opacities();
+        return x[1] === 0.5 && x;
+      });
+      check(same(o, [0.5, 0.5, 1]) && /frame 1 changes too/.test(hint), `Cel Properties on frame 2 gives linked frame 1 the same opacity, and says so first (${o?.join(', ')}; "${hint}")`);
+      check(same(await page.locator('.timeline .tl-cel').allTextContents(), ['50%', '50%', '']), 'the timeline shows it on both cels');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => same(await opacities(), [1, 1, 1]));
+    });
+
+    await part('frames and cels copied and pasted in the timeline', async () => {
+      await toFrame(0);
+      await page.keyboard.press('Control+c');
+      await toFrame(2);
+      await page.keyboard.press('Control+v');
+      let s = await until(page, async () => {
+        const x = await cels();
+        return x.frames === 4 && x;
+      });
+      check(s && s.index === 3 && same(s.links, [0, 0, null, null]) && same(await paintedAt(25, 20), [true, true, false, true]), `with a frame clicked, Ctrl+C and Ctrl+V copy frame 1 after frame 3, as a frame of its own (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await cels()).frames === 3);
+      await chip(2).click();
+      await page.keyboard.press('Control+c');
+      await chip(0).click();
+      await page.keyboard.press('Control+v');
+      s = await until(page, async () => {
+        const x = await cels();
+        return x.links[0] === null && x;
+      });
+      check(s && same(s.links, [null, null, null]) && same(await paintedAt(20, 10), [true, false, true]) && same(await paintedAt(25, 20), [false, true, false]), `with a cel clicked, they copy frame 3's cel over frame 1's, which leaves its link (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => same((await cels()).links, [0, 0, null]));
+    });
+
+    await part('the image clipboard away from the timeline', async () => {
+      // a click outside the timeline gives the keyboard back
+      await (await layerRow(base)).click();
+      const layers = (await docInfo(page)).layers.length;
+      clipboardUsed = true;
+      await page.keyboard.press('Control+c');
+      await until(page, () => page.evaluate(() => !!window.__maginetic.clipboard));
+      await page.keyboard.press('Control+v');
+      const d = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.layers.length === layers + 1 && x;
+      });
+      check(d && d.frames === 3, `Ctrl+C and Ctrl+V still copy and paste pixels, as a new layer (${d?.layers.join(', ')})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await docInfo(page)).layers.length === layers);
+      // the last copy wins: with an image copied since, Ctrl+V in the timeline pastes it too
+      await toFrame(0);
+      await page.keyboard.press('Control+v');
+      const again = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.layers.length === layers + 1 && x;
+      });
+      check(again && again.frames === 3, 'an image copied after the frames is what Ctrl+V in the timeline pastes');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await docInfo(page)).layers.length === layers);
+    });
+
+    await part('cels dragged in the timeline', async () => {
+      await dragTo(chip(1), chip(2));
+      let s = await until(page, async () => {
+        const x = await cels();
+        return same(x.links, [0, null, 0]) && x;
+      });
+      check(s && same(await paintedAt(25, 20), [true, false, true]), `dragging frame 2's cel to frame 3 moves it there, still linked with frame 1 (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => same((await cels()).links, [0, 0, null]));
+      await dragTo(chip(2), chip(1), { alt: true });
+      s = await until(page, async () => {
+        const x = await cels();
+        return same(x.links, [null, 1, 1]) && x;
+      });
+      check(s && same(await paintedAt(20, 10), [false, true, true]), `Alt+dragging frame 3's cel to frame 2 copies it, linked as the layer links new cels (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => same((await cels()).links, [0, 0, null]));
+      // onto another layer in the Layers panel
+      await page.keyboard.press('Control+Shift+n');
+      const other = await until(page, async () => (await docInfo(page)).layers.find((n) => n !== base));
+      await (await layerRow(base)).click();
+      await until(page, () => page.evaluate((n) => window.__maginetic.doc.active?.name === n, base));
+      await chip(2).click();
+      await dragTo(chip(2), await layerRow(other));
+      const moved = await until(page, async () => {
+        const x = await layerPainted(other, 20, 10);
+        return x?.[2] && x;
+      });
+      check(same(moved, [false, false, true]) && same(await layerPainted(base, 20, 10), [false, false, false]), `dragging frame 3's cel onto "${other}" in the Layers panel moves it to that layer (${show(moved)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await layerPainted(base, 20, 10))?.[2]);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await docInfo(page)).layers.length === 1);
+    });
+
+    await part('frames copied by Alt+drag', async () => {
+      await dragTo(cell(0), cell(2), { alt: true, dx: 24 });
+      const s = await until(page, async () => {
+        const x = await cels();
+        return x.frames === 4 && x;
+      });
+      check(s && same(s.links, [0, 0, null, 0]) && s.index === 3, `Alt+dragging frame 1 past the last frame copies it there, linked as the layer links new frames (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await cels()).frames === 3);
+    });
+
+    await part('images dropped on the timeline', async () => {
+      /** Drops PNG files ([name, colour]) on the frame strip, x pixels from its left. */
+      const drop = (files, x) =>
+        page.evaluate(async ([files, x]) => {
+          const png = async (color) => {
+            const c = document.createElement('canvas');
+            c.width = c.height = 4;
+            const g = c.getContext('2d');
+            g.fillStyle = color;
+            g.fillRect(0, 0, 4, 4);
+            return new Uint8Array(await (await new Promise((done) => c.toBlob(done))).arrayBuffer());
+          };
+          const dt = new DataTransfer();
+          for (const [name, color] of files) dt.items.add(new File([await png(color)], name, { type: 'image/png' }));
+          const r = document.querySelector('.timeline .tl-cells').getBoundingClientRect();
+          const init = { clientX: r.left + x, clientY: r.top + 20, bubbles: true, cancelable: true, dataTransfer: dt };
+          const target = document.elementFromPoint(init.clientX, init.clientY);
+          target.dispatchEvent(new DragEvent('dragover', init));
+          target.dispatchEvent(new DragEvent('drop', init));
+        }, [files, x]);
+      const layers = (await docInfo(page)).layers.length;
+      await drop([['walk_02.png', '#ff0000'], ['walk_01.png', '#0000ff']], 56 + 3);
+      const d = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.frames === 5 && x;
+      });
+      const c = (await colorsAt(15, 15)).map((p) => p.join(','));
+      check(d && same(d.layers, [base, 'walk']) && same(c, ['0,0,0,0', '0,0,255,255', '255,0,0,255', '0,0,0,0', '0,0,0,0']), `two images dropped between frames 1 and 2 go in there as frames, in name order, on a new layer "walk" (${d?.layers.join(', ')}; ${c.join(' ')})`);
+      check(same((await cels()).links, [0, null, null, 0, null]), 'and the linked frames around them stay linked');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await docInfo(page)).frames === 3);
+      await drop([['coin.png', '#ffcc00']], 56 + 28);
+      const one = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.layers.includes('coin') && x;
+      });
+      const on = await layerPainted('coin', 15, 15);
+      check(one && one.frames === 3 && same(on, [false, true, false]), `one image dropped on frame 2 is a new layer, "coin", with the image on that frame (${show(on)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await docInfo(page)).layers.length === layers);
+    });
+
+    await part('Onion Skin Settings', async () => {
+      /** Opens Onion Skin Settings, clicks the named checkboxes and presses OK. */
+      const onionDialog = async (...names) => {
+        await menu('Animation', 'Onion Skin Settings…');
+        await page.waitForSelector('.dialog');
+        for (const name of names) await page.locator('.dialog label.check', { hasText: name }).click();
+        await dialogButton('OK').click();
+        await page.waitForSelector('.dialog', { state: 'detached' });
+      };
+      /** The onion skin over the canvas: its alpha at (x, y), and how many frames it shows. */
+      const onion = (x, y) =>
+        page.evaluate(([x, y]) => {
+          const v = window.__maginetic.view;
+          v.requestMain();
+          const c = v.onion?.canvas;
+          return { alpha: c ? c.getContext('2d').getImageData(x, y, 1, 1).data[3] : -1, ghosts: v.ghosts?.size ?? 0 };
+        }, [x, y]);
+      await toFrame(1);
+      await onionDialog('Show onion skin', 'In front of this frame');
+      const front = await until(page, async () => {
+        const o = await onion(10, 10);
+        return o.alpha > 0 && o;
+      });
+      check(!!front, `In front of this frame draws the onion skin over the frame's own pixels (alpha ${front?.alpha} where frame 2 is painted)`);
+      await onionDialog('In front of this frame');
+      const behind = await until(page, async () => (await onion(10, 10)).alpha === 0 && (await onion(20, 10)).alpha > 0);
+      check(behind, 'behind it, as before, the onion skin is cut away where the frame is painted');
+      await cell(0).click();
+      await cell(1).click({ modifiers: ['Shift'] });
+      await page.keyboard.press('Alt+t');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog input.input:not(.num)').fill('idle');
+      await page.locator('.dialog input.input:not(.num)').press('Enter');
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      await toFrame(0);
+      const plain = await until(page, async () => (await onion(0, 0)).ghosts === 1);
+      await onionDialog('Loop through the current tag');
+      const looped = await until(page, async () => (await onion(0, 0)).ghosts === 2);
+      check(plain && looped, `Loop through the current tag shows the tag's last frame before its first one (${plain ? 1 : '?'} frame shown, then ${looped ? 2 : '?'})`);
+      const kept = await until(page, () =>
+        page.evaluate(() => {
+          const o = JSON.parse(localStorage.getItem('maginetic.settings') ?? '{}').onion;
+          return o?.loopTag === true && o.front === false && o;
+        }),
+      );
+      check(!!kept, `the onion skin settings are kept (${show(kept)})`);
+      await onionDialog('Show onion skin', 'Loop through the current tag');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => !(await docInfo(page)).tags.length);
+    });
+
+    await part('the Animation Preview', async () => {
+      await menu('Window', 'Animation Preview');
+      await page.waitForSelector('.pv-frame');
+      const first = await page.locator('.pv-frame').textContent();
+      const moved = await until(page, async () => (await page.locator('.pv-frame').textContent()) !== first, 3000);
+      check(moved, `the Animation Preview plays the frames (${first} → ${await page.locator('.pv-frame').textContent()})`);
+    });
+
+    await part('an Aseprite round trip', async () => {
+      const before = await cels();
+      const pixels = await framePixels();
+      const file = path.join(profile, 'linked.aseprite');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+Shift+s');
+      const bytes = await waitForFile(page, file);
+      const list = bytes ? aseCels(bytes) : [];
+      check(same(list.filter((c) => c[2] === 1), [[1, 0, 1, 0]]), `Save As writes frame 2's cel as an Aseprite linked cel showing frame 1's (${show(list)})`);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'linked.aseprite');
+      const back = await cels();
+      check(back && same(back.links, before.links) && same(back.same, before.same), `it opens with frames 1 and 2 linked (${show(back?.links)})`);
+      check(same(await framePixels(), pixels), 'and every frame looks the same');
+    });
+
+    await part('a .mgn round trip', async () => {
+      // Aseprite files don't keep Link New Frames (see the report), so it is turned on again for the .mgn
+      await menu('Animation', 'Link New Frames');
+      await until(page, async () => (await cels()).continuous);
+      const before = await cels();
+      const pixels = await framePixels();
+      const file = path.join(profile, 'linked.mgn');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+Shift+s');
+      const bytes = await waitForFile(page, file);
+      let layer = null;
+      try {
+        layer = JSON.parse(unzip(bytes)['document.json'].toString()).layers.find((l) => l.name === base);
+      } catch {
+        // checked below
+      }
+      const c = layer?.cels ?? [];
+      check(c.length === 3 && c[0]?.link === 0 && c[1]?.link === 0 && c[2]?.link === undefined && c[0].file === c[1].file && c[2]?.file !== c[0].file && layer.continuous === true, `the .mgn stores the linked cel once, with its link (${show(c.map((x) => x && [x.file, x.link]))})`);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'linked.mgn');
+      const back = await cels();
+      check(back && same(back.links, before.links) && same(back.same, before.same) && back.continuous, `it opens with the link and Link New Frames (${show(back?.links)})`);
+      check(same(await framePixels(), pixels), 'and every frame looks the same');
+    });
+
+  } catch (err) {
+    check(false, `linked cels stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    if (clipboardUsed && savedClipboard) {
+      await app
+        .evaluate(async ({ clipboard, ClipboardItem }, items) => {
+          // what was there may hold nothing readable (a format Electron has no type for): that part can't come back
+          const readable = items.filter((entry) => Object.keys(entry).length);
+          if (!readable.length) return clipboard.clear();
+          const toBlob = ([t, b64]) => [t, new Blob([Buffer.from(b64, 'base64')], { type: t })];
+          await clipboard.write(readable.map((entry) => new ClipboardItem(Object.fromEntries(Object.entries(entry).map(toBlob)))));
+        }, savedClipboard)
+        .catch((e) => console.error('could not restore the clipboard:', e.message));
+    }
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -4426,6 +5065,7 @@ if (!only || only === 'tilemaps') await tilemaps();
 if (!only || only === 'ramps') await rampTools();
 if (!only || only === 'shading') await shading();
 if (!only || only === 'brushes') await brushes();
+if (!only || only === 'linked') await linkedCels();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');
