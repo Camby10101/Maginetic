@@ -1,4 +1,4 @@
-/* Exports repeated on save (ui/dialogs/reexport.ts). */
+/* Exports repeated on save (ui/dialogs/reexport.ts) and Export Layers, Tags and Slices (ui/dialogs/parts.ts). */
 
 .rx-list {
   display: flex;
@@ -42,4 +42,31 @@
 .rx-state {
   flex: none;
   font-size: 11px;
+}
+
+.parts-names {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 96px;
+  margin: 2px 0 4px;
+  padding: 6px 8px;
+  background: var(--c-input);
+  border: 1px solid var(--c-line-dark);
+  color: var(--c-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.parts-names .clash {
+  color: var(--c-danger);
+}
+
+.parts-names .more {
+  color: var(--c-text-off);
+}
+
+.parts-pattern {
+  width: 250px;
+  font-family: var(--font-mono);
 }

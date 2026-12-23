@@ -1,4 +1,6 @@
-// File › Export: the export commands in one place, and the list of exports a document repeats each time it is saved.
+// File › Export: the export commands in one place, Export Layers, Tags and Slices, and the list of exports a document
+// repeats each time it is saved.
+import { exportPartsDialog } from '../ui/dialogs/parts';
 import { repeatedExportsDialog } from '../ui/dialogs/reexport';
 import type { MenuItem } from '../ui/menu';
 import { app } from './app';
@@ -8,6 +10,13 @@ import { canRepeatExports } from './reexport';
 export function exportCommands(): Command[] {
   const hasDoc = () => !!app.doc;
   return [
+    {
+      id: 'file.exportParts',
+      label: 'Export Layers, Tags and Slices…',
+      icon: 'export-parts',
+      enabled: hasDoc,
+      run: () => app.doc && exportPartsDialog(app.doc),
+    },
     {
       id: 'file.repeatedExports',
       label: 'Exports Repeated on Save…',
@@ -23,6 +32,8 @@ const sep: MenuItem = { sep: true };
 /** The File › Export submenu. */
 export function exportItems(): MenuItem[] {
   return [
+    item('file.exportParts'),
+    sep,
     item('anim.exportSheet'),
     item('anim.exportFrames'),
     item('anim.exportGif'),

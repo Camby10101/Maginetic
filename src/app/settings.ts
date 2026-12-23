@@ -82,6 +82,8 @@ export interface Settings {
   font: { cellW: number; cellH: number; chars: string; mono: boolean; spacing: number; spaceWidth: number; format: 'text' | 'xml'; sample: string };
   /** Last used New Character options: view, sprite size, extra layers and guides. */
   character: { view: CharacterView; w: number; h: number; weapon: boolean; shadow: boolean; guides: boolean; baseBody: boolean };
+  /** Last used Export Layers, Tags and Slices options; pattern '' is the split's own (io/exportparts.ts defaultPattern). */
+  parts: { split: 'layers' | 'tags' | 'slices' | 'layers-tags'; output: 'frames' | 'sheet'; layout: 'horizontal' | 'grid'; scale: number; trim: boolean; hidden: boolean; pattern: string; start: number };
 }
 
 const KEY = 'maginetic.settings';
@@ -133,6 +135,7 @@ export const DEFAULT_SETTINGS: Settings = {
   tiled: { flips: true, layers: 'merged' },
   font: { cellW: 8, cellH: 8, chars: ASCII, mono: false, spacing: 1, spaceWidth: 4, format: 'text', sample: 'The quick brown fox jumps over the lazy dog!' },
   character: { view: 'side', w: 32, h: 32, weapon: false, shadow: true, guides: true, baseBody: false },
+  parts: { split: 'layers', output: 'frames', layout: 'horizontal', scale: 1, trim: false, hidden: false, pattern: '', start: 0 },
 };
 
 function load(): Settings {
@@ -143,7 +146,7 @@ function load(): Settings {
     const base = structuredClone(DEFAULT_SETTINGS);
     const out = { ...base, ...s };
     // nested option groups keep defaults for keys added in later versions
-    for (const k of ['onion', 'sheet', 'gif', 'lastNew', 'preview', 'seq', 'tiled', 'font', 'character'] as const) {
+    for (const k of ['onion', 'sheet', 'gif', 'lastNew', 'preview', 'seq', 'tiled', 'font', 'character', 'parts'] as const) {
       const v = s[k];
       if (v && typeof v === 'object') (out as Record<string, unknown>)[k] = { ...base[k], ...v };
     }
