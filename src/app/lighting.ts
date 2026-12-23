@@ -34,9 +34,14 @@ export function normalLayerOf(d: Doc, l: Lighting): RasterLayer | null {
   return isRaster(layer) ? layer : null;
 }
 
-/** The palette lit colours snap to: the one the file came with, or else the Swatches panel's (as Aseprite export uses). */
+/** The colours lit pixels snap to: the palette the file came with, or else the Swatches panel's (as Aseprite export uses). */
+export function lightColors(d: Doc): string[] {
+  return d.palette ?? currentSwatches();
+}
+
+/** lightColors as RGB. */
 export function lightPalette(d: Doc): RGB[] {
-  return toRGBs(d.palette ?? currentSwatches());
+  return toRGBs(lightColors(d));
 }
 
 /**

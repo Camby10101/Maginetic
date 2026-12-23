@@ -4,13 +4,14 @@
 import '../../styles/light.css';
 import type { App } from '../../app/app';
 import { runCommand } from '../../app/commands';
-import { commitLighting, lightingOf, lightPalette, normalLayerOf, previewSize, spriteImage, spriteNormals } from '../../app/lighting';
+import { commitLighting, lightColors, lightingOf, normalLayerOf, previewSize, spriteImage, spriteNormals } from '../../app/lighting';
 import { saveSettings, settings } from '../../app/settings';
 import { checkerPattern, createCanvas, type CanvasPair } from '../../core/canvas';
 import { luma, parseHex, toHex, type RGB } from '../../core/color';
 import type { Doc } from '../../core/doc';
 import { isRaster } from '../../core/layer';
 import { cloneLighting, lightImage, MAX_LIGHTS, nextLight, type Lighting, type PointLight } from '../../core/lighting';
+import { toRGBs } from '../../core/palette';
 import { pickColor } from '../colorpicker';
 import { Dialog } from '../dialog';
 import { panelVisible, type PanelContent } from '../dock';
@@ -82,6 +83,8 @@ export class LightPanel implements PanelContent {
   /** How long the last picture took to light, and when it was done: a slow one leaves as much time again to drawing. */
   private cost = 0;
   private done = 0;
+  /** The colours the picture's light last snapped to, joined (null when it didn't snap). */
+  private snapKey: string | null = null;
   /** A change being made (a slider being dragged): one undo step from `before` when it ends. */
   private gesture: { doc: Doc; before: Lighting | null; label: string; key?: string } | null = null;
   /** The controls for the chosen light and the scene, built for the document's size. */
@@ -143,6 +146,12 @@ export class LightPanel implements PanelContent {
     app.onDoc('resize', () => this.sync());
     // the palette lit colours snap to may have changed
     app.events.on('settings', () => this.queue());
+    // The Swatches panel changes its colours without an event, so while the light snaps to them the panel looks twice
+    // a second for a change.
+    window.setInterval(() => {
+      const d = this.doc;
+      if (this.snapKey !== null && d && panelVisible('light') && lightColors(d).join() !== this.snapKey) this.queue();
+    }, 500);
   }
 
   shown() {
@@ -537,7 +546,9 @@ export class LightPanel implements PanelContent {
     const l = lightingOf(d);
     const { sprite, normals } = this.inputs(d, l);
     const { width: w, height: h } = sprite;
-    const img = lightImage(sprite, normals, l, { kx: w / d.width, ky: h / d.height, palette: l.snap ? lightPalette(d) : null });
+    const colors = l.snap ? lightColors(d) : null;
+    this.snapKey = colors ? colors.join() : null;
+    const img = lightImage(sprite, normals, l, { kx: w / d.width, ky: h / d.height, palette: colors ? toRGBs(colors) : null });
     if (!this.lit || this.lit.canvas.width !== w || this.lit.canvas.height !== h) this.lit = createCanvas(w, h);
     this.lit.ctx.putImageData(new ImageData(img.data as Uint8ClampedArray<ArrayBuffer>, w, h), 0, 0);
     this.paint(d, l);
