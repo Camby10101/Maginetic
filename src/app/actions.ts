@@ -80,10 +80,10 @@ export const shellHooks = {
 export const PANELS: { id: string; label: string }[] = [
   { id: 'color', label: 'Color' },
   { id: 'swatches', label: 'Swatches' },
+  { id: 'tileset', label: 'Tileset' },
   { id: 'navigator', label: 'Navigator' },
   { id: 'preview', label: 'Animation Preview' },
   { id: 'histogram', label: 'Histogram' },
-  { id: 'tileset', label: 'Tileset' },
   { id: 'layers', label: 'Layers' },
   { id: 'history', label: 'History' },
 ];

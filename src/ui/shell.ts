@@ -390,6 +390,7 @@ export function buildShell(app: App, root: HTMLElement) {
       [
         { id: 'color', title: 'Color', create: () => new ColorPanel(app) },
         { id: 'swatches', title: 'Swatches', create: () => new SwatchesPanel(app) },
+        { id: 'tileset', title: 'Tileset', create: () => new TilesetPanel(app) },
       ],
       { height: 136 },
     ),
@@ -399,7 +400,6 @@ export function buildShell(app: App, root: HTMLElement) {
         { id: 'navigator', title: 'Navigator', create: () => new NavigatorPanel(app) },
         { id: 'preview', title: 'Preview', create: () => new PreviewPanel(app) },
         { id: 'histogram', title: 'Histogram', create: () => new HistogramPanel(app) },
-        { id: 'tileset', title: 'Tileset', create: () => new TilesetPanel(app) },
       ],
       { height: 150 },
     ),

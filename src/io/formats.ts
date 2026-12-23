@@ -503,6 +503,7 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
   if (doc.frames.length > 1) {
     warnings.push(`PSD files have no frames, so only frame ${doc.frameIndex + 1} of ${doc.frames.length} was saved. Keep a .mgn copy for the animation.`);
   }
+  if (doc.layers.some((l) => isRaster(l) && l.tilemap)) warnings.push('PSD files have no tilemaps, so tilemap layers were saved as ordinary pixel layers. Keep a .mgn copy for the tiles.');
   const children: PsdLayer[] = [];
   for (const l of doc.layers) {
     if (!isRaster(l)) {
