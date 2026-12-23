@@ -74,6 +74,8 @@ export interface Settings {
   brush: { id: string; orient: number };
   /** The Preview panel: zoom (0 = fit) and whether it plays. */
   preview: { zoom: number; playing: boolean };
+  /** The Light Preview panel's zoom (0 = fit). */
+  lightZoom: number;
   /** Last used PNG sequence options: scale, file names by tag or numbered, first number. */
   seq: { scale: number; names: 'tag' | 'number'; start: number };
   /** Last used Export for Tiled options. */
@@ -129,6 +131,7 @@ export const DEFAULT_SETTINGS: Settings = {
   brushes: [],
   brush: { id: '', orient: 0 },
   preview: { zoom: 0, playing: true },
+  lightZoom: 0,
   seq: { scale: 1, names: 'tag', start: 0 },
   tiled: { flips: true, layers: 'merged' },
   font: { cellW: 8, cellH: 8, chars: ASCII, mono: false, spacing: 1, spaceWidth: 4, format: 'text', sample: 'The quick brown fox jumps over the lazy dog!' },

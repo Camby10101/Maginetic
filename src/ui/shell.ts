@@ -25,6 +25,7 @@ import { OptionsBar } from './optionsbar';
 import { ColorPanel, SwatchesPanel } from './panels/color';
 import { HistoryPanel } from './panels/history';
 import { LayersPanel } from './panels/layers';
+import { LightPanel } from './panels/light';
 import { HistogramPanel, NavigatorPanel } from './panels/navigator';
 import { PreviewPanel } from './panels/preview';
 import { BrushesPanel } from './panels/brushes';
@@ -412,6 +413,8 @@ export function buildShell(app: App, root: HTMLElement) {
       [
         { id: 'layers', title: 'Layers', create: () => new LayersPanel(app) },
         { id: 'history', title: 'History', create: () => new HistoryPanel(app) },
+        // (here rather than beside Preview: the lit picture and its lights' settings need the room this group has)
+        { id: 'light', title: 'Light', create: () => new LightPanel(app) },
       ],
       { grow: true },
     ),
