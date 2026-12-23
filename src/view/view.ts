@@ -18,6 +18,7 @@ import { toast } from '../ui/feedback';
 import { icon } from '../ui/icons';
 import { closeMenus } from '../ui/menu';
 import { drawSlices } from './sliceoverlay';
+import { drawTilemapGrid } from './tilegrid';
 
 /**
  * Readability checks, on screen only: `value` shows the canvas in greyscale (light and dark contrast),
@@ -679,6 +680,9 @@ export class CanvasView {
       }
       ctx.globalAlpha = 1;
     }
+
+    // the active tilemap layer's cells
+    drawTilemapGrid(ctx, d, { ox, oy, x1, y1, z, s, vx0, vy0, vx1, vy1, W, H, color: this.colors.accent });
 
     // document border
     ctx.strokeStyle = this.colors.border;

@@ -12,6 +12,8 @@ import { cssVar, drag, h, reveal } from '../dom';
 import { icon } from '../icons';
 import { contextMenu, openMenu, type MenuItem } from '../menu';
 import { Dropdown, iconButton, numberControl } from '../widgets';
+import { tilemapItems } from '../../app/tilemaps';
+import { tilemapBadge } from './tileset';
 
 const TW = 36;
 const TH = 28;
@@ -279,6 +281,7 @@ export class LayersPanel implements PanelContent {
     });
     const flags = h('div', { class: 'lr-flags' });
     if (l.kind === 'text') flags.append(icon('text'));
+    if (isRaster(l) && l.tilemap) flags.append(tilemapBadge(l));
     if (isRaster(l) && !l.animated && doc.frames.length > 1) {
       const pin = icon('pin');
       pin.classList.add('shared');
@@ -435,6 +438,7 @@ export class LayersPanel implements PanelContent {
     items.push({ sep: true }, item('layer.selectPixels'));
     if (raster && l.kind === 'text') items.push(item('layer.rasterize'));
     if (raster) items.push(item('anim.shared'), item('layer.reference'));
+    if (raster) items.push(...tilemapItems());
     items.push({ sep: true }, item('layer.mergeDown'), item('layer.mergeVisible'), item('image.flatten'));
     return items;
   }
