@@ -5,7 +5,7 @@
   "stroke": {
     "spacing": 4,
     "scatter": 3,
-    "turn": "any"
+    "turn": "flip"
   },
   "palette": {
     "a": "#173a30",
@@ -19,68 +19,70 @@
     {
       "name": "Leaf",
       "rows": [
-        "...dde..",
-        "..deeed.",
-        "abccccce",
-        "..bcccb.",
-        "...bbb.."
+        "...dddd..",
+        "..dfeddd.",
+        "abddddddd",
+        "..cccccb.",
+        "...bbbb.."
       ]
     },
     {
       "name": "Round Leaf",
       "rows": [
-        ".dee.",
-        "ddeed",
-        "cdddc",
-        "bccb.",
-        ".ab.."
+        "..dc..",
+        ".dedc.",
+        "deedcc",
+        "dddccb",
+        ".dccb.",
+        "..a..."
       ]
     },
     {
       "name": "Slanted Leaf",
       "rows": [
-        "....dde",
-        "...deed",
-        "..dedc.",
-        ".cddcb.",
-        ".cccb..",
-        ".bbb...",
-        "a......"
+        "......dd",
+        ".....ddc",
+        "...ddddc",
+        "..deddc.",
+        ".dedcc..",
+        ".ddcb...",
+        ".bcb....",
+        "a......."
       ]
     },
     {
       "name": "Leaf Pair",
       "rows": [
-        ".de...ed.",
-        "dedc.cded",
-        "cdcb.bcdc",
-        ".bcbabcb.",
-        "...bab...",
-        "....a...."
+        ".dd.....",
+        "deed..dd",
+        "dded.ddc",
+        ".dcb.ccb",
+        "...bcbb.",
+        "....a..."
       ]
     },
     {
       "name": "Cluster",
       "rows": [
-        "...ef....",
-        "..dee.ef.",
-        ".cdddcdee",
-        "dcdccbddd",
-        "cdccbbccc",
-        ".cbbabbb.",
-        "..ba..a.."
+        "..dd.....",
+        ".dfed.dd.",
+        ".ddeddddc",
+        "ddddccdcc",
+        "cdccbcccb",
+        ".ccbbcbb.",
+        "..bb.a..."
       ]
     },
     {
       "name": "Sprig",
       "rows": [
-        "..e.....",
-        ".ded.ed.",
-        ".cdc.dc.",
-        "..bc.cb.",
-        "...bcb..",
-        "....b...",
-        "....a..."
+        "dd.......",
+        "edd...dd.",
+        "dedc.dddc",
+        ".ccbcdccb",
+        "....bcb..",
+        "....b....",
+        "....a...."
       ]
     }
   ]

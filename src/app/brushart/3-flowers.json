@@ -31,18 +31,19 @@
       "name": "Daisy",
       "rows": [
         ".w.w.",
-        "wvwvw",
-        ".wyw.",
-        "wvwvw",
-        ".w.w.",
+        "wwyww",
+        ".vwv.",
         "..g..",
+        "..gh.",
         ".hg..",
+        "..g..",
         "..k.."
       ]
     },
     {
       "name": "Poppy",
       "rows": [
+        ".....",
         ".rRr.",
         "rRRrr",
         "rrmrr",
@@ -55,19 +56,21 @@
     {
       "name": "Forget-me-not",
       "rows": [
-        ".U.U.",
-        "UuUuU",
-        ".uyu.",
-        "UuUun",
-        ".n.n.",
-        "..g..",
-        ".hg..",
-        "..k.."
+        ".U....",
+        "Uyu...",
+        ".n..U.",
+        ".g.Uyu",
+        ".g..n.",
+        "..gg..",
+        ".hg...",
+        "..k..."
       ]
     },
     {
       "name": "Buttercup",
       "rows": [
+        "...",
+        "...",
         ".y.",
         "yoy",
         ".y.",
@@ -79,9 +82,10 @@
     {
       "name": "Pink",
       "rows": [
+        ".....",
         "..P..",
         ".PpP.",
-        "PpypP",
+        "Ppypp",
         ".qpq.",
         "..g..",
         ".hgh.",
@@ -91,6 +95,8 @@
     {
       "name": "Tiny Blooms",
       "rows": [
+        ".......",
+        ".......",
         ".w...y.",
         "wyw.yoy",
         ".w...y.",

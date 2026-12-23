@@ -4,7 +4,7 @@
   "pick": "random",
   "stroke": {
     "spacing": 5,
-    "scatter": 2,
+    "scatter": 1,
     "turn": "flip"
   },
   "palette": {
@@ -18,72 +18,97 @@
     {
       "name": "Tuft",
       "rows": [
-        "....e....",
-        ".e..d....",
-        ".d..d..e.",
-        "..c.c.d..",
-        "d.c.c.c.d",
-        ".c.bbb.c.",
-        "..baaab.."
+        "........",
+        "........",
+        "........",
+        "....e...",
+        ".e..e...",
+        ".d..dd.d",
+        ".dc.dc.c",
+        "ddc.dccc",
+        ".ccbccbc",
+        ".bbbcbbb",
+        "..aaaaa."
       ]
     },
     {
       "name": "Small Tuft",
       "rows": [
-        "...e...",
-        ".e.d...",
-        ".d.c.e.",
-        "d.cbcd.",
-        ".cbabc."
+        "......",
+        "......",
+        "......",
+        "......",
+        "......",
+        "......",
+        "..e...",
+        "e.dd..",
+        "dcdc.d",
+        "ccbcc.",
+        ".aaaa."
       ]
     },
     {
       "name": "Tall Grass",
       "rows": [
+        "......e..",
         ".....e...",
         ".e...d...",
-        ".d...d...",
-        "..d.d..e.",
-        "..c.c..d.",
-        "e.c.c.d..",
-        "d..cc.c..",
-        ".c.cb.c.e",
-        ".c.bbc.d.",
-        "..bbabc..",
-        "...aaa..."
+        ".d...d..d",
+        "..d.d..c.",
+        "..d.d..c.",
+        "d.c.dc.c.",
+        ".ddcdcdc.",
+        ".dccdccc.",
+        ".cbbcbbc.",
+        "..aaaaa.."
       ]
     },
     {
       "name": "Sprout",
       "rows": [
-        "...e.",
-        ".e.d.",
-        ".dc..",
-        "..b.."
+        "...",
+        "...",
+        "...",
+        "...",
+        "...",
+        "...",
+        "..e",
+        "e.d",
+        "dc.",
+        ".b.",
+        "bab"
       ]
     },
     {
       "name": "Windswept",
       "rows": [
-        ".......e....",
-        "...e..d.....",
-        "...d..d..e..",
-        "...c.c.d....",
-        ".d.c.c.c.d..",
-        ".c.bbb.c....",
-        "..baaab....."
+        ".........",
+        ".........",
+        ".........",
+        "....ee...",
+        "...dd.ee.",
+        "..dd.dd.e",
+        ".ddcdd.d.",
+        ".dcdcc...",
+        "dccbcc...",
+        "cbbcbc...",
+        ".aaaaa..."
       ]
     },
     {
       "name": "Clump",
       "rows": [
+        ".............",
+        ".............",
+        ".............",
+        "....e........",
         "....e.....e..",
-        ".e..d..e..d..",
-        ".d.d..dd.d..e",
-        "..cc.d.c.c.d.",
-        "e.cb.cbc.bc..",
-        ".cbabbabbab..",
-        "..aa.aa.aa..."
+        ".e..dd....d..",
+        ".d.ddc.e.dd..",
+        "ddc.dc.dcdc.e",
+        ".ccbccbccbcd.",
+        ".bbbcbbbbbcb.",
+        "..aaaaaaaaa.."
       ]
     }
   ]

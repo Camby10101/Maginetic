@@ -5,7 +5,7 @@
   "stroke": {
     "spacing": 6,
     "scatter": 3,
-    "turn": "flip",
+    "turn": "off",
     "density": 70
   },
   "palette": {
@@ -19,52 +19,53 @@
     {
       "name": "Pebble",
       "rows": [
-        "..bbb..",
-        ".bedcc.",
-        "bddddca",
-        "acccbba",
-        ".aaaaa."
+        "..bbbb..",
+        ".beeddb.",
+        "beddddca",
+        "bddddcca",
+        ".bcccba.",
+        "..aaaa.."
       ]
     },
     {
       "name": "Small Pebble",
       "rows": [
         ".bb.",
-        "bedb",
-        "acba",
+        "beda",
+        "bdca",
         ".aa."
       ]
     },
     {
       "name": "Stone",
       "rows": [
-        "...bbbb...",
-        "..beeddc..",
-        ".bdedddcca",
-        "bddddcccba",
-        "acccccbbba",
+        "....bbb...",
+        "..bbeedb..",
+        ".bedddddb.",
+        "beddddccca",
+        "bdddcccbba",
         ".aaaaaaaa."
       ]
     },
     {
       "name": "Flat Stone",
       "rows": [
-        ".bbbbbb..",
-        "beedddccb",
-        "acccccbba",
+        ".bbbbbbb.",
+        "beeddddcb",
+        "bdddcccba",
         ".aaaaaaa."
       ]
     },
     {
       "name": "Gravel",
       "rows": [
-        ".bb.....",
-        "beca.bb.",
-        ".aa.bdca",
-        ".....aa.",
-        "..bb....",
-        ".bdca...",
-        "..aa...."
+        ".bbb.....",
+        "bedca....",
+        ".aaa...bb",
+        "......bda",
+        "..bb...aa",
+        ".bdca....",
+        "..aa....."
       ]
     }
   ]
