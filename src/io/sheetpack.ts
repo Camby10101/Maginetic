@@ -103,6 +103,16 @@ export interface PackOptions {
   extrude: number;
   /** Whole-number upscale. */
   scale: number;
+  /** Pick the packing that needs the smallest power-of-two sheet (the size given back is still the packed size). */
+  pow2?: boolean;
+}
+
+/** The smallest power of two at or above `n` (1, 2, 4, 8…); 0 stays 0. */
+export function nextPowerOfTwo(n: number): number {
+  if (n <= 0) return 0;
+  let p = 1;
+  while (p < n) p *= 2;
+  return p;
 }
 
 export interface PackedFrame {
@@ -180,7 +190,8 @@ function skyline(rects: Rect[], width: number): { at: Map<number, { x: number; y
 
 /**
  * Places frames on the smallest sheet that holds them: pieces sorted tallest first and packed along a
- * skyline, trying a range of sheet widths and keeping the smallest (and squarest) result.
+ * skyline, trying a range of sheet widths and keeping the smallest (and squarest) result. With `pow2`,
+ * the smallest once padded to power-of-two sides.
  */
 export function packFrames(items: PackItem[], o: PackOptions): PackResult {
   const scale = Math.max(1, Math.round(o.scale));
@@ -217,6 +228,10 @@ export function packFrames(items: PackItem[], o: PackOptions): PackResult {
     const widthOf = new Map(rects.map((r) => [r.id, r.w]));
     const tries = new Set<number>([widest, sum]);
     for (let k = 0.6; k <= 2.01; k += 0.1) tries.add(Math.max(widest, Math.round(side * k)));
+    // for a power-of-two sheet, also the widest packing that fits each power of two
+    if (o.pow2) for (let p = nextPowerOfTwo(widest - pad + border * 2); p <= nextPowerOfTwo(sum + border * 2); p *= 2) tries.add(Math.max(widest, p - border * 2 + pad));
+    const pot = (w: number, h: number) => nextPowerOfTwo(w + border * 2) * nextPowerOfTwo(h + border * 2);
+    const cost = (w: number, h: number) => w * h + Math.abs(w - h) * 0.01;
     for (const tw of tries) {
       const r = skyline(rects, tw);
       if (!r) continue;
@@ -225,8 +240,8 @@ export function packFrames(items: PackItem[], o: PackOptions): PackResult {
       for (const [id, p] of r.at) used = Math.max(used, p.x + widthOf.get(id)!);
       used -= pad;
       const usedH = r.height - pad;
-      const score = used * usedH + Math.abs(used - usedH) * 0.01;
-      if (!best || score < best.w * best.h + Math.abs(best.w - best.h) * 0.01) best = { at: r.at, w: used, h: usedH };
+      const better = !best || (o.pow2 && pot(used, usedH) !== pot(best.w, best.h) ? pot(used, usedH) < pot(best.w, best.h) : cost(used, usedH) < cost(best.w, best.h));
+      if (better) best = { at: r.at, w: used, h: usedH };
     }
   }
   const byIndex = new Map(frames.map((f) => [f.index, f]));
