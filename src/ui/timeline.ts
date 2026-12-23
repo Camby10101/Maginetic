@@ -11,6 +11,7 @@ import { mirrorTagDialog } from './dialogs/character';
 import { cssVar, drag, h } from './dom';
 import { icon } from './icons';
 import { contextMenu, type MenuItem } from './menu';
+import { celChipMenu, celLinkMarks, copyFramesDrop, dragCels, focusTimeline, frameClipItems, installTimelineDrop, installTimelineKeys, markLinkedCel, showLinkPartners } from './timelinecels';
 import { iconButton, toggleButton } from './widgets';
 
 /** Width of one frame cell, gap included. */
@@ -104,6 +105,9 @@ export class Timeline {
     this.celRow = h('div', { class: 'tl-celrow' });
     this.track = h('div', { class: 'tl-track' }, this.tagRow, this.cellRow, this.celRow);
     this.strip = h('div', { class: 'tl-strip' }, this.track);
+    // copy and paste of frames and cels while the timeline has focus, and image files dropped on it
+    installTimelineKeys(this.strip);
+    installTimelineDrop(this.strip, this.cellRow, this.track);
     // the mouse wheel scrolls sideways
     this.strip.addEventListener('wheel', (e) => {
       if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.ctrlKey) {
@@ -201,7 +205,8 @@ export class Timeline {
     const l = isRaster(d.active) ? d.active : null;
     const linked = !!l && (!l.animated || d.frames.length === 1);
     const values = l ? d.frames.map((_, i) => d.celOpacityAt(l, i)) : [];
-    const sig = l ? `${l.id}|${l.name}|${linked}|${values.join(',')}` : '';
+    const marks = l ? celLinkMarks(d, l) : [];
+    const sig = l ? `${l.id}|${l.name}|${linked}|${values.join(',')}|${marks.map((m) => m?.link ?? '').join(',')}` : '';
     if (!force && sig === this.celSig) return;
     this.celSig = sig;
     this.celRow.classList.toggle('empty', !l);
@@ -214,7 +219,9 @@ export class Timeline {
       const tip = linked ? `"${l.name}" shows one image on every frame, at ${pct}% opacity` : `"${l.name}" on frame ${i + 1}: ${pct}% opacity`;
       const chip = h('div', { class: `tl-cel${linked ? ' linked' : ''}${v < 1 ? ' faded' : ''}`, dataset: { i: String(i), tip, tipSub: 'Double-click: Cel Properties' } }, v < 1 ? `${pct}%` : '');
       chip.style.setProperty('--cel', String(v));
+      markLinkedCel(chip, marks[i]);
       chip.addEventListener('pointerdown', (e) => {
+        focusTimeline(this.strip, 'cels');
         if (e.button !== 0) return;
         // inside a run of selected frames the run stays, so Cel Properties changes them all
         const sel = selectedFrames(d);
@@ -222,6 +229,8 @@ export class Timeline {
         else if (!sel.includes(i)) selectFrames(d, i, i);
         goFrame(i);
         this.updateCurrent();
+        // dragged, the selected cels move to other frames or onto a layer in the Layers panel
+        dragCels(e, d, this.celRow, this.track, this.strip, () => this.updateCurrent());
       });
       chip.addEventListener('dblclick', (e) => {
         e.stopPropagation();
@@ -232,7 +241,7 @@ export class Timeline {
           selectFrames(d, i, i);
           goFrame(i);
         }
-        contextMenu(e, [item('anim.celProps')]);
+        contextMenu(e, celChipMenu());
       });
       return chip;
     });
@@ -269,6 +278,8 @@ export class Timeline {
       item('anim.newFrame'),
       item('anim.newEmptyFrame'),
       item('anim.deleteFrame', { label: many ? `Delete ${sel.length} Frames` : 'Delete Frame' }),
+      { sep: true },
+      ...frameClipItems(),
       { sep: true },
       item('anim.duration', { label: many ? `Frame Duration (${sel.length} frames)…` : 'Frame Duration…' }),
       item('anim.celProps'),
@@ -351,6 +362,7 @@ export class Timeline {
     }
     const chips = this.celRow.children;
     for (let i = 0; i < chips.length; i++) chips[i].classList.toggle('current', i === d.frameIndex);
+    showLinkPartners(this.celRow, d.frameIndex);
     const f = d.frame;
     const tag = d.tagAt();
     const fps = 1000 / f.duration;
@@ -450,6 +462,7 @@ export class Timeline {
   // ---------- pointer ----------
 
   private onCellDown(e: PointerEvent, d: Doc, i: number) {
+    focusTimeline(this.strip, 'frames');
     if (e.button !== 0) return;
     const onDur = !!(e.target as HTMLElement).closest('.tl-dur');
     if (onDur && e.detail > 1) return;
@@ -487,13 +500,19 @@ export class Timeline {
         const r = this.cellRow.getBoundingClientRect();
         target = Math.max(0, Math.min(d.frames.length, Math.round((ev.clientX - r.left) / CELL)));
         marker.style.left = `${target * CELL - 2}px`;
+        marker.classList.toggle('copy', ev.altKey);
         const sr = this.strip.getBoundingClientRect();
         if (ev.clientX < sr.left + 20) this.strip.scrollLeft -= 10;
         else if (ev.clientX > sr.right - 20) this.strip.scrollLeft += 10;
       },
-      () => {
+      (ev) => {
         marker.remove();
         for (const c of cells) c.classList.remove('dragging');
+        if (dragging && ev.altKey) {
+          // Alt copies the frames to the gap instead, as in Aseprite (inside the run too)
+          if (target >= 0) copyFramesDrop(d, a, b, target);
+          return;
+        }
         if (!dragging) {
           // A plain click in the run picks just that frame. On a duration it keeps the run, so a
           // double-click there changes the duration of every selected frame.

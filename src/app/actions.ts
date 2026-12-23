@@ -67,6 +67,7 @@ import { app } from './app';
 import { applyAppearance, THEMES } from './appearance';
 import { defineBrush, hasCustomBrush, orientBrush, restoreStarterBrushes } from './brushes';
 import { defineBrushesFromGrid, defineBrushesFromTiles, defineBrushFromFrames, exportBrushSet, importBrushFiles, importBrushFolder } from './brushimport';
+import { celLinkCommands, celLinkItems, framesAndCelsMenu } from './cellinks';
 import { copy, cut, newDocumentFromSelection, paste, pasteNewDocument, placeImage } from './clipboard';
 import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
 import { defineCommands, item, type Command } from './commands';
@@ -818,6 +819,7 @@ export function registerCommands() {
   for (const f of FILTERS) list.push({ id: `filter.${f.id}`, label: filterLabel(f), key: f.key, enabled: hasDoc, run: () => runFilter(f) });
   for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
   list.push(...tilemapCommands(() => shellHooks.showPanel('tileset')));
+  list.push(...celLinkCommands());
 
   defineCommands(list);
 }
@@ -1117,6 +1119,9 @@ export const MENUS: MenuDef[] = [
       item('anim.celProps'),
       item('anim.reverse'),
       item('anim.alignFrames'),
+      sep,
+      ...celLinkItems(),
+      framesAndCelsMenu(),
       sep,
       item('anim.addMoves'),
       item('anim.newTag'),
