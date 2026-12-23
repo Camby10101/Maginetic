@@ -80,8 +80,9 @@
   font-size: 11px;
   line-height: 1.4;
 }
-.slc-list-btns { display: flex; gap: 6px; }
+.slc-list-btns { display: flex; flex-wrap: wrap; gap: 6px; }
 .slc-list-btns .btn { flex: 1; }
+.slc-list-btns .btn:first-child { flex-basis: 100%; }
 .slc-right { min-width: 0; }
 .slc-nav {
   display: flex;
@@ -97,7 +98,7 @@
   font-family: var(--font-caps, monospace);
   font-size: 11px;
 }
-.slc-actions { display: flex; gap: 6px; margin: 6px 0; }
+.slc-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .slc-toggle { margin: 4px 0; }
 .slc-swatches { display: flex; gap: 4px; flex-wrap: wrap; }
 .slc-swatch {

@@ -257,6 +257,35 @@ export function uniqueSliceName(slices: Slice[], base: string): string {
   for (let n = 2; ; n++) if (!taken.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
 }
 
+/** A copy of a slice, its boxes on the same frames, under a new name: "hitbox copy", then "hitbox copy 2"… */
+export function duplicateSlice(s: Slice, slices: Slice[], id: string): Slice {
+  return {
+    ...s,
+    id,
+    name: uniqueSliceName(slices, `${s.name} copy`),
+    keys: s.keys.map((k) => ({ ...k, center: k.center && { ...k.center }, pivot: k.pivot && { ...k.pivot } })),
+  };
+}
+
+/** A 9-slice middle made to fit in a w × h box. */
+export function fitCenter(c: Rect, w: number, h: number): Rect {
+  const x = Math.max(0, Math.min(w - 1, c.x));
+  const y = Math.max(0, Math.min(h - 1, c.y));
+  return { x, y, w: Math.max(1, Math.min(w - x, c.w)), h: Math.max(1, Math.min(h - y, c.h)) };
+}
+
+/**
+ * Puts a copied box (its place and size) on a frame of a slice, as setSliceKey's scope says. The slice keeps its
+ * own 9-slice middle and pivot, which are the same on every frame; the middle is fitted to the new box.
+ */
+export function pasteBoxInto(s: Slice, frame: number, box: Rect, scope: KeyScope, frameCount: number): Slice {
+  const own = s.keys.find((k) => k.w && k.h);
+  const key: Omit<SliceKey, 'frame'> = { x: Math.round(box.x), y: Math.round(box.y), w: Math.max(1, Math.round(box.w)), h: Math.max(1, Math.round(box.h)) };
+  if (own?.center) key.center = fitCenter(own.center, key.w, key.h);
+  if (own?.pivot) key.pivot = { ...own.pivot };
+  return setSliceKey(s, frame, key, scope, frameCount);
+}
+
 /** The 9-slice middle a new panel starts with: a quarter in from each side. */
 export function defaultCenter(w: number, h: number): Rect {
   const bx = Math.max(1, Math.floor(w / 4));
