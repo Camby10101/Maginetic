@@ -396,6 +396,8 @@ export class BrushTool extends BufferTool {
   private engine: StrokeEngine | null = null;
   /** The next stroke's seed: the preview shows the stamp a custom brush set will pick first. */
   private seed = newSeed();
+  /** The document lastEnd belongs to: a line never starts from a point in another document. */
+  private lastDoc: Doc | null = null;
 
   options(): OptSpec[] {
     // a custom brush has its own size and edges, and its set's spacing
@@ -499,9 +501,10 @@ export class BrushTool extends BufferTool {
       docH: doc.height,
       wrap: !!wrapPainting(doc),
     });
-    const from = p.shift && this.lastEnd ? this.lastEnd : undefined;
+    const from = p.shift && this.lastEnd && this.lastDoc === doc ? this.lastEnd : undefined;
     this.touched(this.engine.begin(p.x, p.y, p.pressure, from));
     this.lastEnd = { x: p.x, y: p.y };
+    this.lastDoc = doc;
   }
 
   /** Across frames: brush frame k stamped where the pointer went down, on animation frame k from this one (one undo step). */
@@ -1358,6 +1361,12 @@ export class EraserTool extends BrushTool {
 
   brushSquare() {
     return this.opts.mode === 'pencil';
+  }
+
+  // the pixel eraser's tips stop at the pencil's largest size, so its cursor does too (a shaped tip's outline is
+  // drawn in a square this size)
+  brushSize() {
+    return this.opts.mode === 'pencil' ? Math.min(128, Math.round(this.opts.size)) : this.opts.size;
   }
 
   brushEdges(): [number, number, number, number][] | null {

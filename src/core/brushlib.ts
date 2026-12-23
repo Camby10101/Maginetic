@@ -155,22 +155,26 @@ export function brushFrame(b: LibBrush, k = 0): BrushPixels {
 }
 
 /**
- * What a brush's picture in the Brushes panel and the brush menu shows: frame k (by default the frame with the most
- * pixels showing, so an animated brush that starts from a dot still shows what it draws), cut down to the pixels that
- * show on any of its frames. Some brushes keep see-through rows above the art so their stamps line up along a stroke
- * (grass, flowers): the picture leaves those out and frames the art.
+ * The frame a brush's thumbnail shows: an animated brush's fullest frame (the first with the most pixels), as one
+ * that starts small, like a twinkle from a single pixel, would otherwise show as a dot.
  */
-export function brushPicture(b: LibBrush, k?: number): BrushPixels {
+export function thumbFrame(b: LibBrush): number {
+  if (b.frames.length < 2) return 0;
+  const counts = b.frames.map((f) => {
+    let n = 0;
+    for (let i = 3; i < f.length; i += 4) if (f[i]) n++;
+    return n;
+  });
+  return counts.indexOf(Math.max(...counts));
+}
+
+/**
+ * What a brush's picture in the Brushes panel and the brush menu shows: frame k (by default its fullest, see
+ * thumbFrame), cut down to the pixels that show on any of its frames. Some brushes keep see-through rows above the art
+ * so their stamps line up along a stroke (grass, flowers): the picture leaves those out and frames the art.
+ */
+export function brushPicture(b: LibBrush, k = thumbFrame(b)): BrushPixels {
   const frames = b.frames.map((_, i) => brushFrame(b, i));
-  let at = k ?? 0;
-  if (k === undefined) {
-    let most = -1;
-    frames.forEach((f, i) => {
-      let n = 0;
-      for (let j = 3; j < f.data.length; j += 4) if (f.data[j]) n++;
-      if (n > most) [most, at] = [n, i];
-    });
-  }
   // all the frames' bounds together, so an animated brush's frames stay lined up
   let r: { x: number; y: number; w: number; h: number } | null = null;
   for (const f of frames) {
@@ -183,7 +187,7 @@ export function brushPicture(b: LibBrush, k?: number): BrushPixels {
       r = { x, y, w: Math.max(r.x + r.w, q.x + q.w) - x, h: Math.max(r.y + r.h, q.y + q.h) - y };
     }
   }
-  const p = brushFrame(b, at);
+  const p = brushFrame(b, k);
   return r && (r.w < b.w || r.h < b.h) ? cropPixels(p, r) : p;
 }
 
