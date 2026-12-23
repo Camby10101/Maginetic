@@ -29,6 +29,8 @@ const SUPPORTED_EXT = new Set([
 const SAVES_IN_PLACE = new Set(['.mgn', '.psd', '.aseprite', '.ase']);
 // Brush sets travel as .zip files: an open dialog that offers them (Import Brushes) may read them, nothing else.
 const BRUSH_ZIP = new Set(['.zip']);
+// Keyboard shortcuts travel as .json files: likewise, an open dialog that offers them (Import Shortcuts) may read them.
+const KEYMAP_JSON = new Set(['.json']);
 // Import Brushes from a folder reads at most this many pictures, this big each and this much in all.
 const FOLDER_MAX_FILES = 1000;
 const FOLDER_MAX_FILE = 64 * 1024 * 1024;
@@ -202,7 +204,8 @@ function registerIpc() {
       filters: opts?.filters,
     });
     if (res.canceled) return [];
-    const also = opts?.filters?.some((f) => f.extensions?.includes('zip')) ? BRUSH_ZIP : undefined;
+    let also = opts?.filters?.some((f) => f.extensions?.includes('zip')) ? BRUSH_ZIP : undefined;
+    if (opts?.filters?.some((f) => f.extensions?.includes('json'))) also = new Set([...(also ?? []), ...KEYMAP_JSON]);
     const files: OpenedFile[] = [];
     for (const p of res.filePaths) {
       try { files.push(readForRenderer(p, also)); } catch { /* skip unreadable */ }

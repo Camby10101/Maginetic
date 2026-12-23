@@ -73,6 +73,7 @@ import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
 import { tilemapCommands, tilemapItems, tilemapWhyOff } from './tilemaps';
+import { keyboardShortcutsDialog } from '../ui/dialogs/keymap';
 import { canvasCommands } from './shortcuts';
 
 /** Filled in by the shell so commands can reach the panels. */
@@ -375,6 +376,8 @@ export function registerCommands() {
     { id: 'layer.rotateCCW', label: 'Rotate 90° Counter Clockwise', icon: 'rotate-ccw', enabled: rasterActive, run: rasterOp((d, l) => rotateLayer(d, l, -90)) },
     { id: 'layer.rotate180', label: 'Rotate 180°', enabled: rasterActive, run: rasterOp((d, l) => rotateLayer(d, l, 180)) },
     { id: 'edit.prefs', label: 'Preferences…', key: 'Mod+K', icon: 'gear', run: () => preferencesDialog() },
+    // Photoshop's shortcut for its Keyboard Shortcuts window
+    { id: 'edit.keyboardShortcuts', label: 'Keyboard Shortcuts…', key: 'Mod+Alt+Shift+K', icon: 'keyboard', run: () => keyboardShortcutsDialog(MENUS) },
 
     // Image
     { id: 'image.desaturate', label: 'Desaturate', key: 'Mod+Shift+U', enabled: hasDoc, run: () => {
@@ -951,6 +954,7 @@ export const MENUS: MenuDef[] = [
         submenu: () => [item('layer.flipH'), item('layer.flipV'), sep, item('layer.rotateCW'), item('layer.rotateCCW'), item('layer.rotate180')],
       },
       sep,
+      item('edit.keyboardShortcuts'),
       item('edit.prefs'),
     ],
   },
