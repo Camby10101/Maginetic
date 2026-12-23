@@ -43,6 +43,8 @@ export interface Settings {
    * first. A palette with no entry has its ramps found automatically (see app/ramps.ts).
    */
   ramps: Record<string, Ramp[]>;
+  /** The Swatches panel shows the palette's ramps as rows (otherwise one grid in palette order). */
+  rampRows: boolean;
   fg: string;
   bg: string;
   tool: string;
@@ -105,6 +107,7 @@ export const DEFAULT_SETTINGS: Settings = {
   swatches: [],
   palette: 'default',
   ramps: {},
+  rampRows: true,
   fg: '#000000',
   bg: '#ffffff',
   tool: 'brush',

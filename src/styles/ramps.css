@@ -1,0 +1,115 @@
+/* ---------- swatches as ramps: one row per ramp, dark to light ---------- */
+.swatch-grid.as-ramps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sw-ramp {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+/* the row's handle: dotted like a grip, with the ramp's name as its tooltip */
+.sw-grip {
+  flex: none;
+  width: 6px;
+  height: 16px;
+  margin-right: 1px;
+  cursor: grab;
+  background-image: linear-gradient(var(--c-text-faint) 50%, transparent 50%);
+  background-position: 2px 1px;
+  background-repeat: repeat-y;
+  background-size: 2px 4px;
+  opacity: 0.55;
+}
+
+.sw-grip:hover {
+  opacity: 1;
+}
+
+.sw-loose {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 16px);
+  gap: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--c-line-dark);
+}
+
+.sw-loose.empty,
+.sw-new {
+  display: none;
+}
+
+/* while a swatch is dragged: somewhere to drop it outside the ramps, and a row for a new ramp */
+.swatch-grid.dragging .sw-loose.empty {
+  display: block;
+  min-height: 16px;
+}
+
+.swatch-grid.dragging .sw-new {
+  display: block;
+  padding: 3px 6px;
+  color: var(--c-text-faint);
+  font-size: 11px;
+  border: 1px dashed var(--c-line-dark);
+}
+
+.swatch-grid.dragging .swatch,
+.swatch-grid.dragging .sw-grip {
+  cursor: grabbing;
+}
+
+.swatch.lifted,
+.sw-ramp.lifted {
+  opacity: 0.35;
+}
+
+.swatch.drop-before,
+.swatch.drop-after {
+  position: relative;
+}
+
+.swatch.drop-before::before,
+.swatch.drop-after::after {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: var(--c-accent);
+  content: '';
+}
+
+.swatch.drop-before::before {
+  left: -3px;
+}
+
+.swatch.drop-after::after {
+  right: -3px;
+}
+
+.sw-loose.drop-on,
+.sw-new.drop-on {
+  outline: 1px dashed var(--c-accent);
+  outline-offset: 1px;
+}
+
+.sw-ramp.row-before {
+  box-shadow: 0 -2px 0 var(--c-accent);
+}
+
+.sw-ramp.row-after {
+  box-shadow: 0 2px 0 var(--c-accent);
+}
+
+.sw-ghost {
+  position: fixed;
+  z-index: 1000;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--c-line-dark);
+  box-shadow: 0 0 0 1px var(--c-text), 2px 2px 0 rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+}

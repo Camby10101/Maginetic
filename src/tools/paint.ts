@@ -10,7 +10,8 @@ import { clamp, inflate, intersect, snapOut, union, type Rect } from '../core/ge
 import { bestPatchOffset, seamlessClone } from '../core/heal';
 import { isRaster, maskOrigin, type Layer, type RasterLayer } from '../core/layer';
 import { ditherOn, toRGBs } from '../core/palette';
-import { paletteShade } from '../core/ramp';
+import { paletteShade, shadeColor as shadeFree, type RampLookup, type ShadeAmount } from '../core/ramp';
+import { currentRampLookup } from '../app/ramps';
 import { cleanLine, evenLinePoints, lineRatioLabel } from '../core/snap';
 import { stampRectAt } from '../core/brushes';
 import { mirrorImages, mirrorRect, symmetryOrients } from '../core/symmetry';
@@ -454,6 +455,28 @@ export function shadeColor(c: RGB, dir: 1 | -1): RGB {
 /** Pencil inks that paint an ordered dither pattern, by coverage. */
 const DITHER_INKS: Record<string, number> = { dither: 0.5, dither25: 0.25, dither75: 0.75, dither12: 0.125 };
 
+/** How the shading inks shade at first: 0.6.0's "Use swatches" box carries over, otherwise along the ramps. */
+function shadeModeDefault(): string {
+  return (settings.toolOptions.pencil as { onPalette?: unknown } | undefined)?.onPalette === true ? 'swatches' : 'ramps';
+}
+
+/** The shading inks' options: where the next shade comes from, and how far a free shade goes. */
+function shadeOpts(mode: string): OptSpec[] {
+  return [
+    { type: 'seg', key: 'shade', label: 'Shade', options: [
+      { value: 'ramps', label: 'Ramps', tip: 'One step along the color\'s ramp (the rows of the Swatches panel). Colors in no ramp shade freely.' },
+      { value: 'swatches', label: 'Swatches', tip: 'To the next darker or lighter color of the Swatches panel, from any ramp' },
+      { value: 'free', label: 'Free', tip: 'A new color: lighter and warmer, or darker and cooler' },
+    ] },
+    ...(mode === 'free'
+      ? ([
+          { type: 'number', key: 'shadeHue', label: 'Hue', min: 0, max: 45, unit: '°', tip: 'How far a step turns the hue: towards yellow when lighter, blue when darker' },
+          { type: 'number', key: 'shadeValue', label: 'Value', min: 1, max: 50, unit: '%', tip: 'How much lighter or darker a step is' },
+        ] as OptSpec[])
+      : []),
+  ];
+}
+
 export interface PlotterOptions {
   size: number;
   shape: string;
@@ -463,6 +486,10 @@ export interface PlotterOptions {
   color2?: string;
   /** Shading inks step through these colours instead of shading freely. */
   shadePalette?: RGB[] | null;
+  /** Shading inks move colours that are in one of these ramps one step along it (the ends stay as they are). */
+  shadeRamps?: RampLookup | null;
+  /** How far free shading moves a colour (colours in no ramp, or the Free shading mode). */
+  shadeAmount?: ShadeAmount;
   /** Tile mode: pixels wrap around the canvas edges. */
   wrap?: { w: number; h: number } | null;
   /** A custom brush, stamped in place of the square or round tip. */
@@ -508,8 +535,10 @@ export class PixelPlotter {
     this.shaded.add(key);
     const from = { r: s.data.data[i], g: s.data.data[i + 1], b: s.data.data[i + 2] };
     const pal = this.o.shadePalette;
-    const c = pal?.length ? paletteShade(from, dir, pal, shadeColor) : shadeColor(from, dir);
-    return c ? toHex(c) : null;
+    // a colour in a ramp moves one step along it; others shade as the mode says
+    const c = this.o.shadeRamps?.step(from, dir) ?? (pal?.length ? paletteShade(from, dir, pal, shadeColor) : shadeFree(from, dir, this.o.shadeAmount));
+    // (the end of a ramp, or black and white, can't go further: the pixel is left alone)
+    return c && (c.r !== from.r || c.g !== from.g || c.b !== from.b) ? toHex(c) : null;
   }
 
   private plotOne(x: number, y: number) {
@@ -685,7 +714,7 @@ export class PencilTool extends BufferTool {
   readonly group = 'brush';
   hint = 'Hard-edged pixel painting. Shift-click draws a line, Ctrl+Shift-click a clean one (2:1, 3:1…). Pixel-perfect removes doubled corners.';
   altPicks = true;
-  opts = toolOptions('pencil', { size: 1, shape: 'square', opacity: 100, pixelPerfect: true, ink: 'normal', onPalette: false, smoothing: 0, tint: false });
+  opts = toolOptions('pencil', { size: 1, shape: 'square', opacity: 100, pixelPerfect: true, ink: 'normal', shade: shadeModeDefault(), shadeHue: 8, shadeValue: 9, smoothing: 0, tint: false });
   private plotter: PixelPlotter | null = null;
   /** The smoothed pointer position the stroke follows (see the Smooth option). */
   private sm: { x: number; y: number } | null = null;
@@ -722,9 +751,7 @@ export class PencilTool extends BufferTool {
         { value: 'lighten', label: 'Shade lighter', sep: true },
         { value: 'darken', label: 'Shade darker' },
       ], width: 150 },
-      ...(this.opts.ink === 'lighten' || this.opts.ink === 'darken'
-        ? [{ type: 'check', key: 'onPalette', label: 'Use swatches', tip: 'Shade to the next darker or lighter color of the Swatches panel' } as OptSpec]
-        : []),
+      ...(this.opts.ink === 'lighten' || this.opts.ink === 'darken' ? shadeOpts(this.opts.shade) : []),
       custom ? TINT_OPT : { type: 'check', key: 'pixelPerfect', label: 'Pixel-perfect', tip: 'Removes L-shaped corners from 1px lines' },
       smoothOpt('Steadies the stroke: it trails the pointer and smooths out wobbles'),
     ];
@@ -771,6 +798,12 @@ export class PencilTool extends BufferTool {
     const doc = this.doc;
     if (!doc) return;
     const color = this.colorFor();
+    const shading = this.mode() === 'paint' && (this.opts.ink === 'lighten' || this.opts.ink === 'darken');
+    if (shading && doc.editMask && doc.active?.mask) {
+      toast('The shading inks change colors, and a mask has none. Paint on the layer, or pick another ink.');
+      this.pressed = false;
+      return;
+    }
     if (!this.begin(this.mode(), this.opts.opacity / 100, luma(color) / 255)) return;
     let shade: { data: ImageData; x: number; y: number } | null = null;
     const layer = this.tgt!.layer;
@@ -788,7 +821,9 @@ export class PencilTool extends BufferTool {
       ink,
       // on a mask the two colours are both "paint": the pattern alone decides
       color2: mask ? undefined : toHex(this.app.bg),
-      shadePalette: this.opts.onPalette ? toRGBs(currentSwatches()) : null,
+      shadePalette: this.opts.shade === 'swatches' ? toRGBs(currentSwatches()) : null,
+      shadeRamps: this.opts.shade === 'ramps' ? currentRampLookup() : null,
+      shadeAmount: { hue: this.opts.shadeHue, value: this.opts.shadeValue / 100 },
       wrap: wrapPainting(doc),
       stamp,
     };

@@ -1,7 +1,7 @@
 // Palette dialogs for pixel art: the colour ramp maker, palettes from Lospec, and palette swaps
 // (recolouring a sprite colour by colour, for enemy and team variants).
 import { app } from '../../app/app';
-import { swatchesAdded, swatchesReplaced } from '../../app/ramps';
+import { saveRamp, swatchesAdded, swatchesReplaced } from '../../app/ramps';
 import { currentSwatches, saveSettings, settings } from '../../app/settings';
 import { createCanvas } from '../../core/canvas';
 import { hsvToRgb, packRGB, rgbToHsv, toHex, unpackRGB, type RGB } from '../../core/color';
@@ -15,11 +15,14 @@ import { pickColor } from '../colorpicker';
 import { Dialog, row } from '../dialog';
 import { h } from '../dom';
 import { toast } from '../feedback';
-import { segmented, sliderField } from '../widgets';
+import { checkbox, segmented, sliderField } from '../widgets';
 import { allFramesBox, commitScoped, filtersAllFrames } from './filter';
 
-/** Puts colours into My Swatches (replacing them, or added at the end) and shows that palette. */
-export function useSwatches(colors: string[], mode: 'replace' | 'add', note: string) {
+/**
+ * Puts colours into My Swatches (replacing them, or added at the end) and shows that palette. `asRamp` also keeps
+ * them together as a ramp (a row of the Swatches panel).
+ */
+export function useSwatches(colors: string[], mode: 'replace' | 'add', note: string, asRamp = false) {
   const list = colors.map((c) => c.toLowerCase());
   // adding keeps My Swatches as they are, even while a preset palette is showing
   const base = mode === 'add' ? settings.swatches : [];
@@ -27,9 +30,10 @@ export function useSwatches(colors: string[], mode: 'replace' | 'add', note: str
   settings.palette = 'custom';
   if (mode === 'add') swatchesAdded(list.filter((c) => !base.includes(c)));
   else swatchesReplaced();
+  const ramp = asRamp ? saveRamp(list) : null;
   saveSettings();
   app.events.emit('settings', undefined);
-  toast(note, 'ok');
+  toast(ramp ? `${note}, kept together as the ramp “${ramp}”` : note, 'ok');
 }
 
 /** A clickable strip of colour cells. */
@@ -68,7 +72,7 @@ function colorButton(get: () => RGB, set: (c: RGB) => void, title: string, onCha
 
 type RampMode = 'shades' | 'blend';
 
-const rampState = { mode: 'shades' as RampMode, steps: 5, hueShift: 24, contrast: 75, saturation: 40, blendSteps: 6 };
+const rampState = { mode: 'shades' as RampMode, steps: 5, hueShift: 24, contrast: 75, saturation: 40, blendSteps: 6, saveRamp: true };
 
 /** Swatches › Color Ramp: shades of a colour with hue shifting, or a blend between two colours. */
 export async function colorRampDialog() {
@@ -109,6 +113,7 @@ export async function colorRampDialog() {
     sliderField('Colors', { min: 3, max: 16, value: o.blendSteps, onInput: (v) => ((o.blendSteps = v), update()) }).el,
   );
   dlg.add(row('Make', mode.el), shadesBox, blendBox, strip, hint);
+  dlg.footLeft.append(checkbox('Save as ramp', o.saveRamp, (v) => (o.saveRamp = v), 'Keep these colors together as a ramp, a row of the Swatches panel, so the Pencil\'s shading inks and the ramp tools step along it').el);
   dlg.button('Cancel', null);
   dlg.button('Replace My Swatches', 'replace');
   dlg.button('Add to My Swatches', 'add', { primary: true });
@@ -116,7 +121,8 @@ export async function colorRampDialog() {
   const r = await dlg.open();
   if (!r) return;
   const hex = colors.map(toHex);
-  useSwatches(hex, r, r === 'add' ? `Added ${hex.length} colors to My Swatches` : `My Swatches now hold the ${hex.length}-color ramp`);
+  const n = new Set(hex).size;
+  useSwatches(hex, r, r === 'add' ? `Added ${n} colors to My Swatches` : `My Swatches now hold the ${n}-color ramp`, o.saveRamp);
 }
 
 // ---------- Lospec ----------

@@ -2,7 +2,7 @@
 // (detectRamps) until the user arranges them by hand, by dragging swatches between rows or saving a ramp from the
 // Color Ramp dialog; then that arrangement is kept in settings.ramps under the palette's id ('custom' for My
 // Swatches). Documents don't carry ramps: a file's palette gets its ramps found again when it is used.
-import { parseHex, toHex } from '../core/color';
+import { parseHex, toHex, type RGB } from '../core/color';
 import { detectRamps, RampLookup, rampName, toOklab, type Ramp } from '../core/ramp';
 import { currentSwatches, saveSettings, settings } from './settings';
 
@@ -96,6 +96,14 @@ export function darkToLight(colors: string[]): string[] {
   return list.sort((a, b) => L.get(a)! - L.get(b)!);
 }
 
+/** A name for a new ramp of these colours that no ramp in the list has yet ("Reds", "Reds 2"…). */
+export function newRampName(colors: string[], ramps: Ramp[]): string {
+  const base = rampName(colors.map((c) => parseHex(c)).filter((c): c is RGB => !!c));
+  let name = base;
+  for (let n = 2; ramps.some((r) => r.name === name); n++) name = `${base} ${n}`;
+  return name;
+}
+
 /**
  * Keeps colours of My Swatches together as a ramp (Color Ramp › Save as ramp): they leave any ramp they were in, and
  * the new ramp goes last. The colours must already be in My Swatches. Returns the ramp's name.
@@ -104,9 +112,7 @@ export function saveRamp(colors: string[]): string {
   const cols = darkToLight(colors);
   const swatches = settings.swatches;
   const ramps = rampsFor('custom', swatches).map((r) => ({ ...r, colors: r.colors.filter((c) => !cols.includes(c)) })).filter((r) => r.colors.length);
-  const base = rampName(cols.map((c) => parseHex(c)!));
-  let name = base;
-  for (let n = 2; ramps.some((r) => r.name === name); n++) name = `${base} ${n}`;
+  const name = newRampName(cols, ramps);
   setRamps('custom', fitRamps([...ramps, { name, colors: cols }], swatches));
   return name;
 }
@@ -122,14 +128,9 @@ export function swatchesAdded(colors: string[]) {
   const fresh = colors.map(norm).filter((c): c is string => !!c && !inRamps.has(c));
   const found = detectRamps(fresh);
   if (!found.length) return;
-  const names = new Set(s.map((r) => r.name));
-  const named = found.map((r) => {
-    let name = r.name;
-    for (let n = 2; names.has(name); n++) name = `${r.name} ${n}`;
-    names.add(name);
-    return { ...r, name };
-  });
-  setRamps('custom', [...s, ...named]);
+  const all = [...s];
+  for (const r of found) all.push({ ...r, name: newRampName(r.colors, all) });
+  setRamps('custom', all);
 }
 
 /** My Swatches were replaced (a palette imported, colours from an image…): their ramps are found afresh. */

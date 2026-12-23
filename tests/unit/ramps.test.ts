@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { currentRampLookup, currentRamps, darkToLight, fitRamps, rampsArranged, rampsFor, resetRamps, saveRamp, setRamps, swatchChanged, swatchesAdded, swatchesReplaced, swatchRemoved } from '../../src/app/ramps';
+import { currentRampLookup, currentRamps, darkToLight, fitRamps, newRampName, rampsArranged, rampsFor, resetRamps, saveRamp, setRamps, swatchChanged, swatchesAdded, swatchesReplaced, swatchRemoved } from '../../src/app/ramps';
 import { settings } from '../../src/app/settings';
 import { parseHex, rgbToHsv, type RGB } from '../../src/core/color';
 import { paletteById, PRESET_PALETTES } from '../../src/core/palette';
@@ -172,6 +172,12 @@ describe('the ramps of the Swatches palette', () => {
     settings.swatches = settings.swatches.filter((c) => c !== '#401010');
     swatchRemoved('#401010');
     expect(settings.ramps.custom[0].colors).toEqual(['#a03030', '#e04040']);
+  });
+
+  it('name new ramps apart from the others', () => {
+    const ramps: Ramp[] = [{ name: 'Reds', colors: [] }, { name: 'Reds 2', colors: [] }];
+    expect(newRampName(['#401010', '#e04040'], ramps)).toBe('Reds 3');
+    expect(newRampName(['#202020'], ramps)).toBe('Grays');
   });
 
   it('sort colours dark to light', () => {
