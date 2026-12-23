@@ -12,9 +12,12 @@
 //      checks, Restore Pixel Size and Align Frames.
 //   6. Tutorials: the welcome screen's starter characters, the Tutorials window (Shift+F1, steps, a playing
 //      picture, Try it), the Tutorials menu, the hero starter and a new character drawn over the base body.
+//   7. Tilemaps: a new tilemap layer, tiles made and shared (mirrored too) as you draw, Manual mode, the Tile
+//      Stamp tool and the Tileset panel, frames, .mgn and Aseprite round trips, the Tiled export and conversions.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites` or `... tutorials`
 // runs one scenario.
+// `node tests/e2e/smoke.mjs tilemaps` runs the tilemaps scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1258,12 +1261,288 @@ async function tutorials() {
   }
 }
 
+// ---------- 7. tilemaps ----------
+
+async function tilemaps() {
+  console.log('\ntilemaps');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  /** A layer's tiles (by name, or the active layer's): tile size, mode, count, uses and this frame's cells as "col,row:tile", x and y marking flips. */
+  const tiles = (name) =>
+    page.evaluate((name) => {
+      const d = window.__maginetic.doc;
+      const l = name ? d.layers.find((x) => x.name === name) : d.activeRaster;
+      const tm = l?.tilemap;
+      if (!tm) return null;
+      const g = tm.maps.get(l.animated ? d.loadedFrameId : '*');
+      const cells = [];
+      for (let k = 0; g && k < g.w * g.h; k++) {
+        const v = g.cells[k];
+        if (v & 0x1fffffff) cells.push(`${g.x + (k % g.w)},${g.y + Math.floor(k / g.w)}:${v & 0x1fffffff}${v & 0x20000000 ? 'x' : ''}${v & 0x40000000 ? 'y' : ''}`);
+      }
+      const uses = new Array(tm.tiles.length).fill(0);
+      for (const m of tm.maps.values()) for (const v of m.cells) if (v & 0x1fffffff) uses[(v & 0x1fffffff) - 1]++;
+      return { name: l.name, w: tm.tileW, h: tm.tileH, mode: tm.mode, count: tm.tiles.length, uses, cells: cells.sort() };
+    }, name);
+  const alphaAt = (x, y) =>
+    page.evaluate(([x, y]) => {
+      const l = window.__maginetic.doc.activeRaster;
+      if (x < l.x || y < l.y || x >= l.x + l.canvas.width || y >= l.y + l.canvas.height) return 0;
+      return l.ctx.getImageData(x - l.x, y - l.y, 1, 1).data[3];
+    }, [x, y]);
+  /** Clicks a document point (with Alt held when asked). */
+  const clickDoc = async (x, y, alt = false) => {
+    const box = await page.locator('.viewport').boundingBox();
+    const p = await page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x, y]);
+    if (alt) await page.keyboard.down('Alt');
+    await page.mouse.click(box.x + p.x, box.y + p.y);
+    if (alt) await page.keyboard.up('Alt');
+  };
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  const stamp = () => page.evaluate(() => {
+    const t = window.__maginetic.tools.get('tile-stamp');
+    return { tool: window.__maginetic.tool.id, tile: t.tile, x: t.opts.flipX, y: t.opts.flipY };
+  });
+  const spaceKey = async (k) => {
+    await page.keyboard.down('Space');
+    await page.keyboard.press(k);
+    await page.keyboard.up('Space');
+  };
+  const show = (t) => (t ? `${t.count} tiles, ${t.cells.join(' ')}` : 'no tilemap');
+  let layerName = '';
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page));
+
+    await part('New Tilemap Layer', async () => {
+      await menu('Layer', 'New Tilemap Layer…');
+      await page.waitForSelector('.dialog');
+      const fields = page.locator('.dialog input.num');
+      check((await fields.nth(0).inputValue()) === '16' && (await fields.nth(1).inputValue()) === '16', 'New Tilemap Layer… offers 16 x 16 px tiles with the tile grid off');
+      await fields.nth(0).fill('8');
+      await fields.nth(0).press('Tab');
+      await fields.nth(1).fill('8');
+      await fields.nth(1).press('Tab');
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const t = await tiles();
+      layerName = t?.name ?? '';
+      check(t && t.w === 8 && t.h === 8 && t.count === 0 && t.mode === 'auto', `it makes a tilemap layer of 8 x 8 px tiles in Auto mode (${t ? `${t.name}, ${t.w} x ${t.h}, ${t.mode}` : 'none'})`);
+      check(await page.locator('.tileset-panel').isVisible(), 'and shows the Tileset panel');
+      check((await page.locator('.layer-row.active .lr-flags [data-tip="Tilemap layer"]').count()) === 1, 'the Layers panel marks it as a tilemap layer');
+    });
+
+    await part('tiles made as you draw', async () => {
+      await strokeDoc(page, 1.5, 1.5, 5.5, 1.5);
+      let t = await tiles();
+      check(t?.count === 1 && same(t.cells, ['0,0:1']), `a pencil line in a cell makes tile 1 (${show(t)})`);
+      await strokeDoc(page, 9.5, 1.5, 13.5, 1.5);
+      t = await tiles();
+      check(t?.count === 1 && same(t.cells, ['0,0:1', '1,0:1']), `the same line in the next cell reuses it (${show(t)})`);
+      await strokeDoc(page, 18.5, 1.5, 22.5, 1.5);
+      t = await tiles();
+      check(t?.count === 1 && same(t.cells, ['0,0:1', '1,0:1', '2,0:1x']), `its mirror image reuses it flipped (${show(t)})`);
+      await strokeDoc(page, 25.5, 3.5, 25.5, 6.5);
+      t = await tiles();
+      check(t?.count === 2 && same(t.cells, ['0,0:1', '1,0:1', '2,0:1x', '3,0:2']) && same(t.uses, [3, 1]), `a new shape makes tile 2 (${show(t)}, used ${t?.uses.join(' and ')} times)`);
+      const shown = await page.locator('.tileset-panel .ts-tile').evaluateAll((els) => els.map((e) => `${e.dataset.tile}:${e.querySelector('.ts-uses')?.textContent ?? ''}`));
+      check(same(shown, ['0:', '1:×3', '2:×1']), `the Tileset panel shows the empty tile and both tiles with their use counts (${shown.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      t = await tiles();
+      check(t?.count === 1 && t.cells.length === 3, `undo takes the stroke and its new tile back (${show(t)})`);
+      await page.keyboard.press('Control+Shift+z');
+      t = await tiles();
+      check(t?.count === 2 && same(t.cells, ['0,0:1', '1,0:1', '2,0:1x', '3,0:2']), `redo brings them back (${show(t)})`);
+    });
+
+    await part('Manual mode', async () => {
+      await page.locator('.tileset-panel .opt-group button', { hasText: 'Manual' }).click();
+      check((await tiles())?.mode === 'manual', 'the Tileset panel switches the layer to Manual mode');
+      const before = await steps();
+      await strokeDoc(page, 3.5, 4.5, 3.5, 4.5);
+      const spread = [await alphaAt(3, 4), await alphaAt(11, 4), await alphaAt(20, 4)];
+      check(spread.every((a) => a === 255) && (await steps()) === before + 1, `a dot in one cell changes its tile everywhere, mirrored where it is flipped, in one step (${spread.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      const back = [await alphaAt(3, 4), await alphaAt(11, 4), await alphaAt(20, 4)];
+      check(back.every((a) => a === 0), `one undo takes it back from every cell (${back.join(' ')})`);
+      await page.locator('.tileset-panel .opt-group button', { hasText: 'Auto' }).click();
+      check((await tiles())?.mode === 'auto', 'and back to Auto mode');
+    });
+
+    await part('the Tile Stamp tool', async () => {
+      await page.locator('.tileset-panel .ts-tile[data-tile="1"]').click();
+      let s = await stamp();
+      check(s.tool === 'tile-stamp' && s.tile === 1, `clicking tile 1 in the Tileset panel picks it with the Tile Stamp tool (${s.tool}, tile ${s.tile})`);
+      await clickDoc(3.5, 11.5);
+      let t = await tiles();
+      check(t?.cells.includes('0,1:1'), `a click stamps it, snapped to the grid (${show(t)})`);
+      await spaceKey('x');
+      s = await stamp();
+      check(s.x && !s.y, 'Space+X flips it');
+      await clickDoc(11.5, 11.5);
+      t = await tiles();
+      check(t?.cells.includes('1,1:1x') && t.count === 2, `and it goes down flipped (${show(t)})`);
+      await page.keyboard.press('Control+z');
+      t = await tiles();
+      check(!t?.cells.some((c) => c.startsWith('1,1:')), 'undo takes one stamp back');
+      await spaceKey('x');
+      const before = await steps();
+      await strokeDoc(page, 3.5, 19.5, 27.5, 19.5);
+      t = await tiles();
+      const row = t?.cells.filter((c) => c.endsWith(',2:1')) ?? [];
+      check(row.length === 4 && (await steps()) === before + 1, `a drag stamps a row of cells in one step (${row.join(' ')})`);
+      await clickDoc(19.5, 1.5, true);
+      s = await stamp();
+      check(s.tile === 1 && s.x && !s.y, `Alt-click picks the tile under the pointer with its flip (tile ${s.tile}${s.x ? ', flipped' : ''})`);
+      await spaceKey('x');
+    });
+
+    await part('frames', async () => {
+      const t0 = await tiles();
+      await page.keyboard.press('Alt+n');
+      await until(page, async () => (await docInfo(page))?.frames === 2);
+      let t = await tiles();
+      check(t && same(t.cells, t0.cells) && t.count === t0.count, `a new frame copies the cels with the same tile numbers (${show(t)})`);
+      await page.keyboard.press('b');
+      await strokeDoc(page, 9.5, 25.5, 13.5, 25.5);
+      t = await tiles();
+      check(t?.count === t0.count && t.cells.includes('1,3:1'), `drawing on frame 2 reuses the layer's tiles (${show(t)})`);
+      await page.keyboard.press(',');
+      const first = await tiles();
+      check(first && same(first.cells, t0.cells) && first.count === t.count, `frame 1 keeps its own cells over the same tileset (${show(first)})`);
+    });
+
+    let saved = null;
+    await part('a .mgn round trip', async () => {
+      saved = await tiles(layerName);
+      const file = path.join(profile, 'tiles.mgn');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+s');
+      check((await waitForFile(page, file))?.subarray(0, 2).toString() === 'PK', 'Ctrl+S writes a .mgn project');
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'tiles.mgn');
+      const back = await tiles(layerName);
+      check(back && same(back, saved), `it reopens with the tilemap layer, its tiles, mode and cells (${show(back)})`);
+    });
+
+    await part('an Aseprite round trip', async () => {
+      const file = path.join(profile, 'tiles.aseprite');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+Shift+s');
+      const bytes = await waitForFile(page, file);
+      // a tileset chunk (0x2023) and a tilemap cel (cel type 3) are in the first frame
+      const frame0 = bytes ? bytes.subarray(128, 128 + bytes.readUInt32LE(128)) : Buffer.alloc(0);
+      let tileset = false;
+      let tilemapCel = false;
+      for (let o = 16; o + 6 <= frame0.length; ) {
+        const size = frame0.readUInt32LE(o);
+        const type = frame0.readUInt16LE(o + 4);
+        if (type === 0x2023) tileset = true;
+        if (type === 0x2005 && frame0.readUInt16LE(o + 6 + 7) === 3) tilemapCel = true;
+        if (size < 6) break;
+        o += size;
+      }
+      check(tileset && tilemapCel, `Save As writes an Aseprite file with a tileset and tilemap cels (${bytes ? `${bytes.length} bytes` : 'missing'})`);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'tiles.aseprite');
+      const back = await tiles(layerName);
+      check(back && saved && same({ ...back, mode: saved.mode }, saved), `it reopens as a tilemap layer with the same tiles and cells (${show(back)})`);
+    });
+
+    await part('the Tiled export', async () => {
+      await page.locator('.layer-row', { hasText: layerName }).click();
+      const tmx = path.join(profile, 'level.tmx');
+      await answerSave(app, tmx);
+      await menu('Pixel', 'Export for Tiled…');
+      await page.waitForSelector('.dialog');
+      const picked = await page.locator('.dialog [role="radio"][aria-checked="true"]').allTextContents();
+      check(picked.includes('Tilemap layer'), `Export for Tiled starts from the tilemap layer (${picked.join(', ')})`);
+      await dialogButton('Export…').click();
+      const map = (await waitForFile(page, tmx))?.toString() ?? '';
+      const tsx = (await waitForFile(page, path.join(profile, 'level.tsx')))?.toString() ?? '';
+      const csv = (map.match(/<data encoding="csv">\s*([\s\S]*?)<\/data>/)?.[1] ?? '').split(/[,\s]+/).filter(Boolean).map(Number);
+      check(/tilewidth="8"/.test(map) && /width="4"/.test(map) && /tilecount="2"/.test(tsx), 'with the layer\'s own tile size and tiles');
+      check(csv.length === 16 && csv[0] === 1 && csv[2] === 0x80000001 && csv[3] === 2, `and its cells, flips as Tiled's flags (${csv.slice(0, 4).join(',')}…)`);
+    });
+
+    await part('Image Size and duplicates', async () => {
+      const t0 = await tiles();
+      await menu('Pixel', 'Scale 200% (Hard Pixels)');
+      let t = await tiles();
+      check(t?.w === 16 && t.h === 16 && same(t.cells, t0.cells), `Scale 200% scales the tiles with the picture (${t?.w} x ${t?.h}, ${show(t)})`);
+      await page.keyboard.press('Control+z');
+      t = await tiles();
+      check(t?.w === 8 && same(t.cells, t0.cells), 'undo takes the tiles back to 8 x 8');
+      await menu('Layer', 'Duplicate Layer');
+      t = await tiles();
+      check(t && t.name !== t0.name && same(t.cells, t0.cells) && t.count === t0.count, `Duplicate Layer keeps the tilemap (${t?.name}: ${show(t)})`);
+      await page.keyboard.press('Control+e');
+      t = await tiles();
+      const active = await page.evaluate(() => window.__maginetic.doc.active.name);
+      check(t === null && active === t0.name, `Merge Down onto a tilemap layer gives a normal layer (${active}: ${show(t)})`);
+      await page.keyboard.press('Control+z');
+      await page.keyboard.press('Control+z');
+      t = await tiles(t0.name);
+      check(t && same(t.cells, t0.cells), 'undo brings the tilemap back');
+    });
+
+    await part('converting layers', async () => {
+      await page.locator('.layer-row', { hasText: layerName }).click();
+      const t0 = await tiles();
+      await menu('Layer', 'Convert to Normal Layer');
+      check((await tiles()) === null, 'Layer › Convert to Normal Layer keeps the pixels as an ordinary layer');
+      await page.keyboard.press('Control+z');
+      const t = await tiles();
+      check(t && same(t.cells, t0.cells), 'undo makes it a tilemap layer again');
+      await page.locator('.menu-btn', { hasText: 'Layer' }).click();
+      await page.getByRole('menuitem', { name: 'New Adjustment Layer', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Invert', exact: true }).click();
+      await until(page, async () => (await page.evaluate(() => window.__maginetic.doc.active?.kind)) === 'adjustment');
+      await page.keyboard.press('Control+Shift+p');
+      await page.locator('.cmdp-input').fill('Convert to Tilemap');
+      await page.keyboard.press('Enter');
+      const note = await page.locator('.cmdp-note').textContent();
+      check(/adjustment layers have no pixels/.test(note ?? ''), `Convert to Tilemap is off for an adjustment layer, and the Command Palette says why (${note})`);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Control+z');
+    });
+  } catch (err) {
+    check(false, `tilemaps stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
 if (!only || only === 'gameart') await gameArt();
 if (!only || only === 'sprites') await spriteTools();
 if (!only || only === 'tutorials') await tutorials();
+if (!only || only === 'tilemaps') await tilemaps();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

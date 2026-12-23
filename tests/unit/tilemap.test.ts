@@ -16,6 +16,8 @@ import {
   type Tilemap,
 } from '../../src/core/tilemap';
 import type { Rect } from '../../src/core/geom';
+import { FLIP_H, FLIP_V } from '../../src/io/gamedata';
+import { tilemapCut } from '../../src/io/tilemaps';
 import { image, pixel, setPixel } from './helpers';
 
 type RGBA = [number, number, number, number];
@@ -281,5 +283,38 @@ describe('tilemap: stamping and scaling', () => {
     expect([...t.subarray((2 * 8 + 1) * 4, (2 * 8 + 1) * 4 + 4)]).toEqual(RED);
     expect(scaleTilemap(tm, 1.3, 1.3)).toBeNull();
     expect(scaleTilemap(tm, 1.5, 1.5)!.tileW).toBe(6);
+  });
+});
+
+describe('tilemap: a tilemap layer as a Tiled map', () => {
+  it('keeps the tile numbers and turns flips into Tiled flags, over the whole picture', () => {
+    const img = image(12, 4);
+    pattern(img, 0, 0, RED);
+    pattern(img, 1, 0, RED, true);
+    const t = image(4, 4);
+    pattern(t, 0, 0, RED);
+    // upside down in cell (2, 0)
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) setPixel(img, 8 + x, 3 - y, pixel(t, x, y) as RGBA);
+    const tm = reconcile(emptyTilemap(4, 4), [check(SHARED, img)]).tilemap;
+    const cut = tilemapCut(tm, SHARED, 14, 5, 'Ground');
+    if (typeof cut === 'string') throw new Error(cut);
+    // 14 x 5 px is 4 x 2 tiles: the cells past the picture's edge are padded, empty
+    expect([cut.columns, cut.rows, cut.tiles]).toEqual([4, 2, 1]);
+    expect(cut.layers).toEqual([{ name: 'Ground', cells: [1, (1 | FLIP_H) >>> 0, (1 | FLIP_V) >>> 0, 0, 0, 0, 0, 0] }]);
+    expect([cut.mirrored, cut.empty]).toEqual([2, 5]);
+    expect([cut.tileset.width, cut.tileset.height]).toEqual([4, 4]);
+    expect([...cut.tileset.data.subarray(0, 16)]).toEqual([...tm.tiles[0].subarray(0, 16)]);
+  });
+
+  it('follows a grid moved by whole tiles, and refuses one that is not', () => {
+    const img = image(8, 4);
+    pattern(img, 0, 0, GREEN);
+    const tm = reconcile(emptyTilemap(4, 4), [check(SHARED, img)]).tilemap;
+    // the picture grew by a tile on the left: cell (0, 0) is now the second column
+    const cut = tilemapCut(shiftTilemap(tm, 4, 0), SHARED, 12, 4, 'L');
+    if (typeof cut === 'string') throw new Error(cut);
+    expect(cut.layers[0].cells).toEqual([0, 1, 0]);
+    expect(typeof tilemapCut(shiftTilemap(tm, 2, 0), SHARED, 12, 4, 'L')).toBe('string');
+    expect(typeof tilemapCut(emptyTilemap(4, 4), SHARED, 12, 4, 'L')).toBe('string');
   });
 });
