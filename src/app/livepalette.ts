@@ -121,12 +121,22 @@ function changeMySwatch(a: App, i: number, hex: string, label: string) {
   const doc = a.doc;
   const before = swatchState();
   replaceSwatch(i, hex);
+  // with the pixels following, other swatches of the old colour stand for the same pixels, so they change too
+  const from = packRGB(old);
+  const live = !!doc && settings.livePalette && from !== packRGB(to);
+  const isOld = (s: string) => {
+    const c = parseHex(s);
+    return !!c && packRGB(c) === from;
+  };
+  const copies = live ? settings.swatches.filter(isOld).length : 0;
+  if (copies) settings.swatches = settings.swatches.map((s) => (isOld(s) ? toHex(to) : s));
   saveSettings();
   if (doc && settings.livePalette) {
-    recolorDocument(doc, packRGB(old) === packRGB(to) ? new Map() : new Map([[packRGB(old), packRGB(to)]]), label, { icon: 'swatches' });
+    recolorDocument(doc, live ? new Map([[from, packRGB(to)]]) : new Map(), label, { icon: 'swatches' });
     rideSwatches(a, doc, before, swatchState());
   }
   a.events.emit('settings', undefined);
+  if (copies) toast(`${copies + 1} swatches had this color and stand for the same pixels, so all of them changed.`, 'info', 5000);
 }
 
 // ---------- an Indexed Color document's palette ----------
