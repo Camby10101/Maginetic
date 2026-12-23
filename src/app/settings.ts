@@ -166,12 +166,26 @@ export function saveSettingsNow() {
   }
 }
 
-/** Returns the stored options of a tool merged over its defaults. */
+/** The options object each tool id was given this session (the one the settings save). */
+const given = new Map<string, Record<string, unknown>>();
+
+/**
+ * Returns the stored options of a tool merged over its defaults. Asking again for the same tool gives the same
+ * object: a tool is also built inside others (the eraser is a brush underneath, its pixel mode a pencil), and a
+ * fresh object would take the settings' place and leave the real tool's changes unsaved.
+ */
 export function toolOptions<T extends object>(toolId: string, defaults: T): T {
-  const stored = settings.toolOptions[toolId] ?? {};
+  const had = given.get(toolId);
+  if (had && settings.toolOptions[toolId] === had) {
+    for (const [k, v] of Object.entries(defaults)) if (!(k in had)) had[k] = v;
+    return had as T;
+  }
+  const raw = settings.toolOptions[toolId];
+  const stored = raw && typeof raw === 'object' ? raw : {};
   const merged = { ...defaults } as Record<string, unknown>;
   for (const k of Object.keys(defaults)) if (k in stored) merged[k] = stored[k];
   settings.toolOptions[toolId] = merged;
+  given.set(toolId, merged);
   return merged as T;
 }
 
