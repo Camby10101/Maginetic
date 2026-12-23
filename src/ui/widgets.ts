@@ -112,7 +112,10 @@ export class NumberField {
     this.el = h('input', { class: 'input num', type: 'text', spellcheck: false, inputMode: 'decimal' });
     if (o.width) this.el.style.width = `${o.width}px`;
     this.show();
-    this.el.addEventListener('focus', () => this.el.select());
+    this.el.addEventListener('focus', () => {
+      this.el.select();
+      window.addEventListener('pointerdown', this.pressElsewhere, true);
+    });
     this.el.addEventListener('keydown', (e) => {
       // Inside a dialog, Enter and Escape go on to it (OK / Cancel) once the field has its value.
       const inDialog = (e.key === 'Enter' || e.key === 'Escape') && !!this.el.closest('.dialog');
@@ -128,19 +131,34 @@ export class NumberField {
         this.el.blur();
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault();
-        const step = (this.o.step ?? 1) * (e.shiftKey ? 10 : 1) * (e.key === 'ArrowUp' ? 1 : -1);
-        this.apply(this.value + step, true);
+        this.stepBy((this.o.step ?? 1) * (e.shiftKey ? 10 : 1) * (e.key === 'ArrowUp' ? 1 : -1));
         this.el.select();
       }
     });
-    this.el.addEventListener('blur', () => this.commit());
+    this.el.addEventListener('blur', () => {
+      window.removeEventListener('pointerdown', this.pressElsewhere, true);
+      this.commit();
+    });
     this.el.addEventListener('wheel', (e) => {
       if (document.activeElement !== this.el) return;
       e.preventDefault();
-      const step = (this.o.step ?? 1) * (e.shiftKey ? 10 : 1) * (e.deltaY < 0 ? 1 : -1);
-      this.apply(this.value + step, true);
+      this.stepBy((this.o.step ?? 1) * (e.shiftKey ? 10 : 1) * (e.deltaY < 0 ? 1 : -1));
     }, { passive: false });
   }
+
+  /**
+   * A press anywhere else leaves the field first, so what was typed goes to what it was typed for. Graphs, handles,
+   * scrub labels and layer rows act on the press itself, before the focus would move on (some keep it here): without
+   * this they would pick another point, colour or layer first, and leaving the field afterwards would give the typed
+   * number to that one, or undo what was dragged.
+   */
+  private pressElsewhere = (e: PointerEvent) => {
+    if (document.activeElement !== this.el) {
+      window.removeEventListener('pointerdown', this.pressElsewhere, true);
+      return;
+    }
+    if (!(e.target instanceof Node && this.el.contains(e.target))) this.el.blur();
+  };
 
   /** How many decimals the field shows. */
   private decimals() {
@@ -155,14 +173,29 @@ export class NumberField {
     this.el.value = this.text();
   }
 
-  /** Applies what was typed: a number or a sum such as 32*2, or +8 / -8 to change the value (see readNumber). */
+  /**
+   * What the box holds as a number: what was typed (a number or a sum such as 32*2, or +8 / -8 to change the value, see
+   * readNumber), rounded as the field shows it, so 100/3 in a whole-number field is 33. Null when the text is no number.
+   */
+  private typed(): number | null {
+    if (this.el.value === this.text()) return this.value;
+    const v = readNumber(this.el.value, { current: this.value, negatives: this.o.min < 0 });
+    if (v === null) return null;
+    const k = 10 ** this.decimals();
+    return Math.round(v * k) / k;
+  }
+
+  /** Applies what was typed; text that is no number gives the old value back. */
   private commit() {
     if (this.el.value === this.text()) return;
-    const v = readNumber(this.el.value, { current: this.value, negatives: this.o.min < 0 });
+    const v = this.typed();
     if (v === null) return this.show();
-    // rounded as the field shows it, so 100/3 in a whole-number field is 33
-    const k = 10 ** this.decimals();
-    this.apply(Math.round(v * k) / k, true);
+    this.apply(v, true);
+  }
+
+  /** The arrow keys and the wheel step from what was typed, not from the value before it: 20 then Up gives 21. */
+  private stepBy(step: number) {
+    this.apply((this.typed() ?? this.value) + step, true);
   }
 
   /** Changes the range the value is kept in (the value itself changes on the next set or edit). */

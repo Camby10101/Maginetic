@@ -26,7 +26,21 @@ interface ThumbCache {
 }
 
 /** A layer shown alone with Alt+click, per document, and the layers that were visible before (shown again after). */
-const soloed = new WeakMap<Doc, { id: string; visible: Set<string> }>();
+type SoloRecord = { id: string; visible: Set<string> };
+const soloed = new WeakMap<Doc, SoloRecord>();
+
+/**
+ * Ties what Alt+click recorded to the history step it just made: undoing the step puts back the record from before
+ * it, and redoing it the one after. So after Ctrl+Z goes back to a layer shown alone, Alt+click on it still shows the
+ * layers that were visible before, not all of them.
+ */
+function keepSoloWithHistory(doc: Doc, before: SoloRecord | undefined) {
+  const after = soloed.get(doc);
+  const entry = doc.history.entries[doc.history.index - 1];
+  if (!entry || before === after) return;
+  const put = (r: SoloRecord | undefined) => (r ? soloed.set(doc, r) : soloed.delete(doc));
+  (entry.riders ??= []).push({ undo: () => put(before), redo: () => put(after), bytes: 0 });
+}
 
 export class LayersPanel implements PanelContent {
   el: HTMLDivElement;
@@ -338,6 +352,7 @@ export class LayersPanel implements PanelContent {
       doc.structural('Show Other Layers', () => {
         for (const x of others) x.visible = alone.visible.has(x.id);
       }, 'eye');
+      keepSoloWithHistory(doc, rec);
       return;
     }
     if (!alone && !anyOther) {
@@ -347,6 +362,7 @@ export class LayersPanel implements PanelContent {
       doc.structural('Show All Layers', () => {
         for (const x of doc.layers) x.visible = true;
       }, 'eye');
+      keepSoloWithHistory(doc, rec);
       return;
     }
     soloed.set(doc, { id: l.id, visible: alone?.visible ?? new Set(doc.layers.filter((x) => x.visible).map((x) => x.id)) });
@@ -354,6 +370,7 @@ export class LayersPanel implements PanelContent {
       for (const x of others) x.visible = false;
       l.visible = true;
     }, 'eye');
+    keepSoloWithHistory(doc, rec);
   }
 
   private rename(doc: Doc, l: Layer, nameEl: HTMLElement) {
