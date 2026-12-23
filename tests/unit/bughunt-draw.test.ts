@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { settings, toolOptions, type Symmetry } from '../../src/app/settings';
 import type { Doc } from '../../src/core/doc';
-import { mirrorPixel, symmetryOrients } from '../../src/core/symmetry';
+import { mirrorArea, mirrorPixel, symmetryOrients } from '../../src/core/symmetry';
 
 // the painting tools load UI modules that listen on the window when they load
 let paint: typeof import('../../src/tools/paint');
@@ -112,5 +112,35 @@ describe('tool options kept in the settings', () => {
     const fresh = toolOptions('bh-stored', { size: 1 });
     expect(fresh).not.toBe(o);
     expect(fresh).toEqual({ size: 1 });
+  });
+});
+
+describe('shape symmetry off the canvas', () => {
+  it('draws shapes over all that their turned images bring onto a canvas that is not square', () => {
+    // a square canvas, or the straight mirrors on any canvas, only ever need the canvas itself
+    expect(mirrorArea('eight', 32, 32)).toEqual({ x: 0, y: 0, w: 32, h: 32 });
+    expect(mirrorArea('both', 48, 16)).toEqual({ x: 0, y: 0, w: 48, h: 16 });
+    // 48 × 16 with the \ diagonal through (24, 8): a shape up to 16 px above or below the canvas lands on it turned
+    expect(mirrorArea('diagonal', 48, 16)).toEqual({ x: 0, y: -16, w: 48, h: 48 });
+    expect(mirrorArea('eight', 16, 48)).toEqual({ x: -16, y: 0, w: 48, h: 48 });
+    // every pixel any image puts on the canvas comes from inside the area
+    for (const [W, H] of [
+      [48, 16],
+      [33, 20],
+      [20, 33],
+      [31, 21],
+    ]) {
+      for (const mode of ['diagonal', 'antidiagonal', 'diagonals', 'eight']) {
+        const a = mirrorArea(mode, W, H);
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) {
+            for (const o of symmetryOrients(mode)) {
+              const [sx, sy] = mirrorPixel(x, y, o, W, H);
+              expect(sx >= a.x && sy >= a.y && sx < a.x + a.w && sy < a.y + a.h, `${W}x${H} ${mode}: ${x},${y} from ${sx},${sy}`).toBe(true);
+            }
+          }
+        }
+      }
+    }
   });
 });

@@ -84,6 +84,27 @@ export function mirrorRect(r: Rect, o: number, W: number, H: number): Rect {
   return { x: Math.min(x0, x1), y: Math.min(y0, y1), w: Math.abs(x1 - x0), h: Math.abs(y1 - y0) };
 }
 
+/**
+ * Everything whose images under a symmetry mode can land on a W × H canvas, in whole pixels: the canvas itself,
+ * grown when the canvas isn't square and an image turns it (the diagonals, eight-way), since then what hangs over
+ * its edge comes back onto it turned. (Each mode's images include their own inverses, so the canvas's own images
+ * are where they come from.)
+ */
+export function mirrorArea(mode: string, W: number, H: number): Rect {
+  let x0 = 0;
+  let y0 = 0;
+  let x1 = W;
+  let y1 = H;
+  for (const o of symmetryOrients(mode)) {
+    const r = mirrorRect({ x: 0, y: 0, w: W, h: H }, o, W, H);
+    x0 = Math.min(x0, Math.floor(r.x));
+    y0 = Math.min(y0, Math.floor(r.y));
+    x1 = Math.max(x1, Math.ceil(r.x + r.w));
+    y1 = Math.max(y1, Math.ceil(r.y + r.h));
+  }
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
 /** The canvas transform (for setTransform) that turns or flips a drawing about the canvas center. */
 export function mirrorTransform(o: number, W: number, H: number): [number, number, number, number, number, number] {
   const [a, b, c, d] = ORIENTS[o];
