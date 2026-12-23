@@ -34,9 +34,13 @@
 //   13. Brushes: 0.6.0 brushes moving into the brush library, the Brushes panel and a starter set, importing pictures
 //      (shapes, a "~" random set) and a folder, a set exported as a zip and imported back, Set Options and Delete Set,
 //      and an animated brush defined from frames and stamped across frames, all kept after a restart.
+//   14. Keyboard shortcuts: Flip View given F8 in Edit › Keyboard Shortcuts (the menu, the Command Palette and the F1
+//      list follow), a shortcut in use moved and reset, a key that can't be one, a tool key, the mouse's back button
+//      given to Undo, export, a restart, Reset All and import, and the search box of Edit › Preferences.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading` or `... brushes` runs one scenario.
+// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes` or `... keys` runs one
+// scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -4413,6 +4417,281 @@ async function brushes() {
   }
 }
 
+// ---------- 14. keyboard shortcuts ----------
+async function keymap() {
+  console.log('\nkeyboard shortcuts');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  // the keymap exported
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-keys-'));
+  const file = path.join(work, 'shortcuts.json');
+  let { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp').count()); i++) await page.keyboard.press('Escape');
+  };
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  /** A menu item by the start of its name (items with a shortcut show it after the name). */
+  const menuItem = (name) => page.getByRole('menuitem', { name: new RegExp(`^${esc(name)}( |$)`) }).first();
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  /** The shortcut a menu shows for an item ('' for none). */
+  const menuKey = async (top, label) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    const item = page.locator('.menu .menu-item').filter({ has: page.locator('.mi-label', { hasText: new RegExp(`^${esc(label)}$`) }) }).first();
+    await item.waitFor();
+    const key = (await item.locator('.mi-key').count()) ? await item.locator('.mi-key').textContent() : '';
+    await page.keyboard.press('Escape');
+    return key;
+  };
+  const editor = () => page.locator('.dialog.keymap-dialog');
+  const row = (id) => editor().locator(`.km-row[data-target="${id}"]`);
+  const keysOf = (id) => row(id).locator('.km-key').allTextContents();
+  const hint = () => editor().locator('.km-hint').textContent();
+  /** A question asked over the editor, by its title. */
+  const question = (title) => page.locator('.dialog', { has: page.locator('.dt-text', { hasText: new RegExp(`^${esc(title)}$`) }) });
+  /** Waits for the question and answers it with one of its buttons. */
+  const answer = async (title, button) => {
+    const q = question(title);
+    await q.waitFor({ timeout: 15000 });
+    await q.getByRole('button', { name: button, exact: true }).click();
+    await q.waitFor({ state: 'detached', timeout: 15000 });
+  };
+  const openEditor = async () => {
+    await menu('Edit', 'Keyboard Shortcuts…');
+    await editor().waitFor();
+  };
+  const closeEditor = async () => {
+    await editor().getByRole('button', { name: 'Close', exact: true }).click();
+    await editor().waitFor({ state: 'detached' });
+  };
+  const find = (text) => editor().locator('.km-search').fill(text);
+  const flipped = () => page.evaluate(() => !!window.__maginetic.view.checks.flip);
+  const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
+  const savedKeys = () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').keymap ?? null);
+  /** Presses and lets go of a mouse side button (X1 is "back") as Chromium gets it from the system. */
+  const sideButton = async (x, y, button = 'back') => {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: button === 'back' ? 8 : 16, clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: 1 });
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+  };
+  const centre = async (locator) => {
+    const b = await locator.boundingBox();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  };
+  const newSprite = async () => {
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page), 15000);
+  };
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await newSprite();
+
+    await part('rebinding a command', async () => {
+      await openEditor();
+      const sections = await editor().locator('.km-section').allTextContents();
+      check(['Tools', 'File', 'Edit', 'View', 'Fixed keys'].every((s) => sections.includes(s)), `Edit › Keyboard Shortcuts lists the tools, the menus and the fixed keys (${sections.join(', ')})`);
+      await find('flip view');
+      check(same(await keysOf('view.flipView'), ['Ctrl+Shift+H']), `searching finds Flip View with its shortcut (${await keysOf('view.flipView')})`);
+      await row('view.flipView').locator('.km-key').first().click();
+      const waiting = await row('view.flipView').locator('.km-key.recording').textContent();
+      check(waiting === 'Press keys…', `clicking the shortcut waits for new keys (${waiting})`);
+      await page.keyboard.press('F8');
+      await until(page, async () => same(await keysOf('view.flipView'), ['F8']), 15000);
+      check(same(await keysOf('view.flipView'), ['F8']), `pressing F8 makes it the shortcut (${await keysOf('view.flipView')})`);
+      check(same(await savedKeys(), { 'view.flipView': ['F8'] }), `and it is kept in the settings (${JSON.stringify(await savedKeys())})`);
+      await closeEditor();
+
+      const before = await flipped();
+      await page.keyboard.press('F8');
+      check((await until(page, async () => (await flipped()) !== before, 15000)) && !before, 'F8 flips the view at once');
+      // the old shortcut does nothing now: had it flipped the view back, F8 would flip it again
+      await page.keyboard.press('Control+Shift+H');
+      await page.keyboard.press('F8');
+      check(await until(page, async () => !(await flipped()), 15000), 'Ctrl+Shift+H no longer does');
+      check((await menuKey('View', 'Flip View')) === 'F8', 'the View menu shows F8 for Flip View');
+
+      await page.keyboard.press('Control+Shift+P');
+      await page.locator('.cmdp-input').fill('flip view');
+      const first = page.locator('.cmdp-row').first();
+      check((await first.locator('.cmdp-label').textContent()) === 'Flip View' && (await first.locator('kbd').textContent()) === 'F8', 'so does the Command Palette');
+      await page.keyboard.press('Escape');
+
+      await page.keyboard.press('F1');
+      const list = page.locator('.dialog.shortcuts-dialog');
+      await list.waitFor();
+      await list.locator('input').fill('flip');
+      const f1 = list.locator('.shortcut-row', { hasText: 'Flip View' });
+      check((await f1.locator('.kbd').allTextContents()).join() === 'F8', `and Help › Keyboard Shortcuts (${await f1.locator('.kbd').allTextContents()})`);
+      await list.getByRole('button', { name: 'Change Shortcuts…' }).click();
+      await editor().waitFor();
+      check((await list.count()) === 0, 'whose Change Shortcuts button opens the editor in its place');
+      await closeEditor();
+    });
+
+    await part('a shortcut in use', async () => {
+      await openEditor();
+      await find('flip view');
+      await row('view.flipView').locator('.km-add').click();
+      await page.keyboard.press('Control+j');
+      await question('Shortcut in Use').waitFor({ timeout: 15000 });
+      const text = await question('Shortcut in Use').locator('.message').textContent();
+      check(text.includes('Ctrl+J') && text.includes('“Layer via Copy”'), `taking Ctrl+J asks first, naming the command that has it (${text})`);
+      await answer('Shortcut in Use', 'Move It');
+      await until(page, async () => same(await keysOf('view.flipView'), ['F8', 'Ctrl+J']), 15000);
+      check(same(await keysOf('view.flipView'), ['F8', 'Ctrl+J']), `Move It adds it as a second shortcut (${await keysOf('view.flipView')})`);
+      await find('layer via copy');
+      check(same(await keysOf('layer.viaCopy'), []), `and Layer via Copy has none (${await keysOf('layer.viaCopy')})`);
+      await row('layer.viaCopy').locator('.km-reset').click();
+      await answer('Reset Shortcut', 'Reset');
+      await until(page, async () => same(await keysOf('layer.viaCopy'), ['Ctrl+J']), 15000);
+      check(same(await keysOf('layer.viaCopy'), ['Ctrl+J']), 'resetting it takes Ctrl+J back');
+      await find('flip view');
+      check(same(await keysOf('view.flipView'), ['F8']), `from Flip View (${await keysOf('view.flipView')})`);
+
+      await row('view.flipView').locator('.km-add').click();
+      await page.keyboard.press('Space');
+      const why = await hint();
+      check(why.includes("can't be a shortcut") && why.includes('pans'), `Space can't be given away, and the editor says why (${why})`);
+      await page.keyboard.press('Escape');
+      check((await editor().count()) === 1 && same(await keysOf('view.flipView'), ['F8']), 'Esc stops waiting without closing the editor or changing anything');
+      await closeEditor();
+    });
+
+    await part('tool keys', async () => {
+      await openEditor();
+      await find('pencil');
+      check(same(await keysOf('tool:pencil'), ['B']), `the Pencil shares B with its group (${await keysOf('tool:pencil')})`);
+      await row('tool:pencil').locator('.km-key').first().click();
+      await page.keyboard.press('p');
+      await until(page, async () => same(await keysOf('tool:pencil'), ['P']), 15000);
+      check(same(await keysOf('tool:pencil'), ['P']), `P picks the Pencil now (${await keysOf('tool:pencil')})`);
+      await closeEditor();
+      await page.keyboard.press('p');
+      check((await until(page, async () => (await toolId()) === 'pencil', 15000)) === true, 'P picks the Pencil');
+      await page.keyboard.press('b');
+      check((await until(page, async () => (await toolId()) === 'brush', 15000)) === true, 'B picks the Brush');
+      await page.keyboard.press('Shift+b');
+      check((await until(page, async () => (await toolId()) === 'spray', 15000)) === true, 'Shift+B steps to the Spray');
+      await page.keyboard.press('Shift+b');
+      check((await until(page, async () => (await toolId()) === 'brush', 15000)) === true, 'and back to the Brush, passing over the Pencil');
+      await page.keyboard.press('p');
+      await until(page, async () => (await toolId()) === 'pencil', 15000);
+      await page.locator('.toolbox .tool-btn.active').click({ button: 'right' });
+      const fly = page.locator('.menu .menu-item');
+      await fly.first().waitFor();
+      const flyKeys = await fly.evaluateAll((els) => els.map((e) => `${e.querySelector('.mi-label')?.textContent}:${e.querySelector('.mi-key')?.textContent ?? ''}`));
+      check(same(flyKeys, ['Brush:B', 'Pencil:P', 'Spray:B']), `the toolbox shows the tools' keys (${flyKeys.join(', ')})`);
+      await page.keyboard.press('Escape');
+    });
+
+    await part('a mouse side button', async () => {
+      await openEditor();
+      await find('undo');
+      await row('edit.undo').locator('.km-add').click();
+      const at = await centre(row('edit.undo').locator('.km-add'));
+      await sideButton(at.x, at.y);
+      await until(page, async () => (await keysOf('edit.undo')).includes('Mouse X1'), 15000);
+      check(same(await keysOf('edit.undo'), ['Ctrl+Z', 'Mouse X1']), `pressing the mouse's back button gives it to Undo (${await keysOf('edit.undo')})`);
+      await closeEditor();
+      const painted = () => pixelState(page).then((s) => s.painted);
+      const was = await painted();
+      await strokeDoc(page, 4, 4, 20, 12);
+      await until(page, async () => (await painted()) > was, 15000);
+      const drawn = await painted();
+      const mid = await centre(page.locator('.viewport'));
+      // a mark on the page, gone if the back button were to load it again
+      await page.evaluate(() => (window.__e2eKeys = true));
+      const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+      const before = await steps();
+      await sideButton(mid.x, mid.y);
+      check((await until(page, async () => (await painted()) === was, 15000)) === true && drawn > was && (await steps()) === before - 1, `the back button undoes the stroke (${drawn} pixels, then ${await painted()})`);
+      check(await page.evaluate(() => window.__e2eKeys === true && !!window.__maginetic.doc), 'and the page stays as it was');
+    });
+
+    await part('export', async () => {
+      await openEditor();
+      await answerSave(app, file);
+      await editor().getByRole('button', { name: 'Export…' }).click();
+      const bytes = await waitForFile(page, file);
+      const data = bytes ? JSON.parse(bytes.toString('utf8')) : null;
+      check(
+        data?.format === 'maginetic-keymap' && same(data.shortcuts['view.flipView'], ['F8']) && same(data.shortcuts['edit.undo'], ['Mod+Z', 'MouseX1']) && same(data.shortcuts['tool:pencil'], ['P']),
+        `Export writes the changed shortcuts to a file (${JSON.stringify(data?.shortcuts)})`,
+      );
+      await closeEditor();
+    });
+
+    await part('after a restart', async () => {
+      await shutdown(app);
+      ({ app, page } = await launch(profile));
+      await page.waitForSelector('.welcome', { timeout: 20000 });
+      await newSprite();
+      await page.keyboard.press('F8');
+      check((await until(page, () => flipped(), 15000)) === true, 'F8 still flips the view after a restart');
+      await openEditor();
+      await find('undo');
+      check(same(await keysOf('edit.undo'), ['Ctrl+Z', 'Mouse X1']), `Undo keeps the back button (${await keysOf('edit.undo')})`);
+      await find('flip view');
+      check(same(await keysOf('view.flipView'), ['F8']), 'Flip View keeps F8');
+
+      await editor().getByRole('button', { name: 'Reset All', exact: true }).click();
+      await answer('Reset All Shortcuts', 'Reset All');
+      await until(page, async () => same(await keysOf('view.flipView'), ['Ctrl+Shift+H']), 15000);
+      check(same(await keysOf('view.flipView'), ['Ctrl+Shift+H']) && same(await savedKeys(), {}), `Reset All puts every shortcut back (${await keysOf('view.flipView')}; ${JSON.stringify(await savedKeys())})`);
+
+      await answerOpen(app, file);
+      await editor().getByRole('button', { name: 'Import…' }).click();
+      await until(page, async () => same(await keysOf('view.flipView'), ['F8']), 15000);
+      check(same(await keysOf('view.flipView'), ['F8']), `Import brings the exported ones back (${await keysOf('view.flipView')})`);
+      await find('pencil');
+      check(same(await keysOf('tool:pencil'), ['P']), 'tool keys too');
+      await closeEditor();
+    });
+
+    await part('Preferences search', async () => {
+      await page.keyboard.press('Control+k');
+      const prefs = page.locator('.dialog.prefs-dialog');
+      await prefs.waitFor();
+      const shown = () => prefs.locator('.form-row:visible > label, .form-row:visible .row-ctl').allTextContents();
+      const sectionsShown = () => prefs.locator('.form-section:visible').allTextContents();
+      await prefs.locator('.prefs-search').fill('grid');
+      const rows = (await shown()).join(' | ');
+      const secs = await sectionsShown();
+      check(
+        rows.includes('Show pixel grid when zoomed in') && rows.includes('Show tile grid') && !rows.includes('Theme') && secs.includes('Canvas') && !secs.includes('Interface'),
+        `searching Preferences for "grid" leaves the grid settings and their sections (${rows}; ${secs.join(', ')})`,
+      );
+      await prefs.locator('.prefs-search').fill('zzzz');
+      check((await prefs.locator('.form-row:visible').count()) === 0 && (await prefs.locator('.prefs-none').isVisible()), 'and finds nothing for "zzzz", and says so');
+      await prefs.locator('.prefs-search').fill('');
+      const all = await prefs.locator('.form-section').count();
+      check((await prefs.locator('.form-section:visible').count()) === all && all >= 3 && !(await prefs.locator('.prefs-none').isVisible()), 'an empty search shows every setting');
+      await prefs.locator('.prefs-search').fill('shortcuts');
+      await prefs.getByRole('button', { name: 'Keyboard Shortcuts…' }).click();
+      await editor().waitFor();
+      check((await prefs.count()) === 0, 'searching "shortcuts" finds the button that opens the editor');
+      await closeEditor();
+    });
+  } catch (err) {
+    check(false, `keyboard shortcuts stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -4426,6 +4705,7 @@ if (!only || only === 'tilemaps') await tilemaps();
 if (!only || only === 'ramps') await rampTools();
 if (!only || only === 'shading') await shading();
 if (!only || only === 'brushes') await brushes();
+if (!only || only === 'keys') await keymap();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

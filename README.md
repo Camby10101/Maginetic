@@ -112,6 +112,8 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - Number fields, the zoom box included, take sums: type `32*2`, `100/3` or `(8+8)*2`, or `+8` and `-8` to add to or take from the value. Enter or leaving the field applies it, rounded as the field shows numbers; Escape, or anything that isn't a number, puts the value back. Curves has Input and Output fields for the selected point.
 - Colours as hex codes: right-click the foreground or background colour, in the toolbox or the Color panel, to copy its hex code or paste one such as `#1a2b3c` (an alpha part, as in `#1a2b3c80`, is left out). Swatches copy their code from their menu, **Paste Hex Code as New Swatch** in the Swatches menu adds every code on the clipboard to My Swatches, and the filter box finds swatches by their code (`#1a` for codes that start with 1a). The Command Palette has the same commands.
 - Familiar Photoshop-style shortcuts. Press **F1** in the app for the full list, or **Shift+F1** for the Tutorials.
+- **Edit → Keyboard Shortcuts…** (`Ctrl+Alt+Shift+K`) changes them: search for a command or tool (or type a shortcut such as `ctrl+shift+h`), click its shortcut and press the new keys, **+** to add a second one, **×** to remove one, or the arrow to put back the default. A key another command has is moved to the new one after you say yes. Tools can share a key, as each toolbox group does (`Shift` with the key steps between them). The mouse's side buttons can be given to commands too, with or without `Ctrl`, `Alt` and `Shift`; like Aseprite, they do nothing until you give them something. The menus, tooltips, the Command Palette and the F1 list show the new keys at once, and they are kept for next time. **Export…** and **Import…** save and load them as a JSON file, and **Reset All** puts every shortcut back. Keys that are part of how the tools work (`Space`, `Alt`, `Ctrl`, `Esc`, the number keys, Shift-click lines) stay as they are.
+- **Edit → Preferences** has a search box: type part of a setting's name, or of its section's, to see only those settings.
 
 ## Install
 
@@ -150,6 +152,7 @@ Use **Help → Uninstall Maginetic…** inside the app. You can choose to keep o
 | `Ctrl+Shift+H` | Flip View |
 | `Tab` | Hide panels |
 | `F1` / `Shift+F1` | Keyboard shortcuts / Tutorials |
+| `Ctrl+Alt+Shift+K` | Change the keyboard shortcuts |
 
 **Animation**
 
