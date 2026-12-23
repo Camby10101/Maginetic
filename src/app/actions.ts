@@ -51,6 +51,7 @@ import { toast } from '../ui/feedback';
 import type { MenuItem } from '../ui/menu';
 import { NumberField } from '../ui/widgets';
 import { frameDurationDialog, gifDialog, importSheetDialog, onionDialog, pngSequenceDialog, spriteSheetDialog, tagDialog } from '../ui/dialogs/animation';
+import { celPropertiesDialog } from '../ui/dialogs/cel';
 import { characterDialog, mirrorTagDialog } from '../ui/dialogs/character';
 import { copySliceBoxCommand, duplicateSliceCommand, newSliceDialog, pasteSliceBoxCommand, sliceBoxCopied, slicesDialog } from '../ui/dialogs/slices';
 import { restorePixelSizeDialog } from '../ui/dialogs/pixelsize';
@@ -635,6 +636,12 @@ export function registerCommands() {
     },
     { id: 'anim.duration', label: 'Frame Duration…', icon: 'film', enabled: hasDoc, run: op((d) => frameDurationDialog(d, selectedFrames(d))) },
     {
+      id: 'anim.celProps',
+      label: 'Cel Properties…',
+      enabled: () => isRaster(app.doc?.active ?? null),
+      run: op((d) => isRaster(d.active) && celPropertiesDialog(d, d.active, selectedFrames(d))),
+    },
+    {
       id: 'anim.reverse',
       label: 'Reverse Frames',
       enabled: () => !!app.doc && selectedFrames(app.doc).length > 1,
@@ -1061,6 +1068,7 @@ export const MENUS: MenuDef[] = [
       item('anim.newEmptyFrame'),
       item('anim.deleteFrame'),
       item('anim.duration'),
+      item('anim.celProps'),
       item('anim.reverse'),
       item('anim.alignFrames'),
       sep,

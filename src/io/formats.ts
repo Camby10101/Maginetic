@@ -83,6 +83,8 @@ interface MgnCel {
   kind?: 'raster' | 'text';
   text?: TextStyle | null;
   mask?: { file: string; enabled: boolean };
+  /** The cel's own opacity, 0–1 (0.6); missing: 1. */
+  opacity?: number;
 }
 
 interface MgnLayer {
@@ -106,6 +108,8 @@ interface MgnLayer {
   cels?: (MgnCel | null)[];
   /** Shown while drawing, never exported (0.4). */
   reference?: boolean;
+  /** Frame 0's cel opacity, or the one cel's of a shared layer, 0–1 (0.6); missing: 1. */
+  celOpacity?: number;
 }
 
 interface MgnDoc {
@@ -174,6 +178,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
       e.alphaLocked = l.alphaLocked;
       e.file = await put(c0.canvas, `layers/${i}.png`);
       if (c0.text) e.text = c0.text;
+      if ((c0.opacity ?? 1) < 1) e.celOpacity = c0.opacity;
       mask = c0.mask;
       e.animated = l.animated;
       if (multi && l.animated) {
@@ -186,6 +191,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
           }
           const mc: MgnCel = { file: await put(c.canvas, `cels/${i}/${f}.png`), x: c.x, y: c.y, kind: c.kind };
           if (c.text) mc.text = c.text;
+          if ((c.opacity ?? 1) < 1) mc.opacity = c.opacity;
           if (c.mask) mc.mask = { file: await put(c.mask.canvas, `cels/${i}/${f}-mask.png`), enabled: c.mask.enabled };
           e.cels.push(mc);
         }
@@ -280,6 +286,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     return { canvas: c, ctx: c.getContext('2d')!, enabled: m.enabled !== false };
   };
   const textOf = (t: TextStyle | null | undefined) => (t ? { ...t, color: { ...t.color } } : null);
+  const celOpacity = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1);
   for (const e of meta.layers) {
     let layer: Layer;
     if (e.kind === 'adjustment' && e.adj && ADJ_DEFS[e.adj.type]) {
@@ -290,7 +297,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
       r.alphaLocked = !!e.alphaLocked;
       r.animated = e.animated !== false;
       const text0 = e.kind === 'text' ? textOf(e.text) : null;
-      const c0: Cel = { canvas: await image(e.file), x: e.x ?? 0, y: e.y ?? 0, mask: await maskOf(e.mask), kind: text0 ? 'text' : 'raster', text: text0 };
+      const c0: Cel = { canvas: await image(e.file), x: e.x ?? 0, y: e.y ?? 0, mask: await maskOf(e.mask), kind: text0 ? 'text' : 'raster', text: text0, opacity: celOpacity(e.celOpacity) };
       if (frames.length > 1 && r.animated && Array.isArray(e.cels)) {
         for (let f = 0; f < frames.length; f++) {
           const mc = e.cels[f];
@@ -298,7 +305,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
           if (!mc) cel = emptyCel();
           else {
             const text = mc.kind === 'text' ? textOf(mc.text) : null;
-            cel = { canvas: await image(mc.file), x: mc.x ?? 0, y: mc.y ?? 0, mask: await maskOf(mc.mask), kind: text ? 'text' : 'raster', text };
+            cel = { canvas: await image(mc.file), x: mc.x ?? 0, y: mc.y ?? 0, mask: await maskOf(mc.mask), kind: text ? 'text' : 'raster', text, opacity: celOpacity(mc.opacity) };
           }
           r.cels.set(frames[f].id, cel);
         }
@@ -509,7 +516,8 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
       name: l.name,
       left: l.x,
       top: l.y,
-      opacity: l.opacity,
+      // PSD has no cels: this frame's cel opacity goes into the layer's
+      opacity: l.opacity * l.celOpacity,
       // a reference layer stays in the file but hidden, so the PSD looks like the export
       hidden: !l.visible || l.reference,
       blendMode: TO_PSD[l.blend] ?? 'normal',

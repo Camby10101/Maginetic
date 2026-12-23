@@ -140,6 +140,7 @@ interface LayerSnapshot {
   adj?: AdjustmentSpec;
   animated?: boolean;
   cels?: [string, Cel][];
+  celOpacity?: number;
 }
 
 export interface DocState {
@@ -518,6 +519,38 @@ export class Doc {
       'film',
       bytes,
     );
+  }
+
+  /** The opacity of a layer's cel on frame i, as Cel Properties sets it (1: as opaque as the layer). */
+  celOpacityAt(l: RasterLayer, i: number): number {
+    const f = this.frames[i];
+    if (!l.animated || !f || f.id === this.loaded) return l.celOpacity;
+    return l.cels.get(f.id)?.opacity ?? 1;
+  }
+
+  /**
+   * Cel Properties: sets the opacity (0–1) of a layer's cels on the given frames, as one undoable step. A layer that
+   * is the same on all frames has one cel, so it changes everywhere. Returns false when nothing changes.
+   */
+  setCelOpacity(l: RasterLayer, indices: number[], opacity: number, label = 'Cel Properties'): boolean {
+    const v = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 1));
+    const list = [...new Set(indices)].filter((i) => !!this.frames[i] && this.celOpacityAt(l, i) !== v);
+    if (!list.length || !this.layers.includes(l)) return false;
+    this.structural(
+      label,
+      () => {
+        for (const i of l.animated ? list : [this.frameIndex]) {
+          const f = this.frames[i];
+          // cels are never changed in place: history states share them
+          if (!l.animated || f.id === this.loaded) l.celOpacity = v;
+          else l.cels.set(f.id, { ...(l.cels.get(f.id) ?? emptyCel()), opacity: v });
+        }
+        l.touch();
+      },
+      'film',
+      0,
+    );
+    return true;
   }
 
   /** Inserts a frame after the current one, a copy of it or empty, and goes to it. */
@@ -1059,6 +1092,7 @@ export class Doc {
           s.text = layer.text ? { ...layer.text, color: { ...layer.text.color } } : null;
           s.animated = layer.animated;
           s.cels = [...layer.cels].map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]);
+          s.celOpacity = layer.celOpacity;
         } else {
           s.adj = JSON.parse(JSON.stringify(layer.adj));
         }
@@ -1092,6 +1126,7 @@ export class Doc {
         l.text = ls.text ? { ...ls.text, color: { ...ls.text.color } } : null;
         l.animated = ls.animated ?? true;
         l.cels = new Map((ls.cels ?? []).map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]));
+        l.celOpacity = ls.celOpacity ?? 1;
       } else if (ls.adj) {
         l.adj = JSON.parse(JSON.stringify(ls.adj));
         l.touch();
@@ -1177,6 +1212,7 @@ function mirroredCel(c: Cel, axis: 'h' | 'v', w: number, h: number): Cel {
     mask: m && c.mask ? { canvas: m.canvas, ctx: m.ctx, enabled: c.mask.enabled } : null,
     kind: 'raster',
     text: null,
+    opacity: c.opacity,
   };
 }
 

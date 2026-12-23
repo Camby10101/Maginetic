@@ -5,6 +5,7 @@ import { item, runCommand } from '../app/commands';
 import { saveSettings, settings } from '../app/settings';
 import { checkerPattern } from '../core/canvas';
 import type { Doc, Tag } from '../core/doc';
+import { isRaster } from '../core/layer';
 import { frameDurationDialog, onionDialog, spriteSheetDialog, tagDialog } from './dialogs/animation';
 import { mirrorTagDialog } from './dialogs/character';
 import { cssVar, drag, h } from './dom';
@@ -37,6 +38,9 @@ export class Timeline {
   private track: HTMLDivElement;
   private tagRow: HTMLDivElement;
   private cellRow: HTMLDivElement;
+  /** The active layer's cels, under the frames. */
+  private celRow: HTMLDivElement;
+  private celSig = '';
   private info: HTMLSpanElement;
   private playBtn: HTMLButtonElement;
   private onion: ReturnType<typeof toggleButton>;
@@ -97,7 +101,8 @@ export class Timeline {
     );
     this.tagRow = h('div', { class: 'tl-tags' });
     this.cellRow = h('div', { class: 'tl-cells' });
-    this.track = h('div', { class: 'tl-track' }, this.tagRow, this.cellRow);
+    this.celRow = h('div', { class: 'tl-celrow' });
+    this.track = h('div', { class: 'tl-track' }, this.tagRow, this.cellRow, this.celRow);
     this.strip = h('div', { class: 'tl-strip' }, this.track);
     // the mouse wheel scrolls sideways
     this.strip.addEventListener('wheel', (e) => {
@@ -123,6 +128,8 @@ export class Timeline {
     app.onDoc('frame', () => this.updateCurrent());
     app.onDoc('pixels', () => this.queueThumbs());
     app.onDoc('layers', () => this.queueThumbs());
+    app.onDoc('layers', () => this.renderCels());
+    app.onDoc('active', () => this.renderCels());
     app.events.on('settings', () => {
       this.onion.set(settings.onion.on);
       this.loop.set(settings.playTag);
@@ -177,9 +184,59 @@ export class Timeline {
     this.cellRow.replaceChildren(...cells, add);
     this.track.style.width = `${(d.frames.length + 1) * CELL}px`;
     this.renderTags(d);
+    this.renderCels(true);
     this.updateCurrent();
     this.updatePlay();
     this.queueThumbs(0);
+  }
+
+  /**
+   * The active layer's cel on each frame, as a chip under it: a see-through cel shows its opacity,
+   * and double-clicking a chip opens Cel Properties. A layer with one image for every frame shows one long chip.
+   */
+  private renderCels(force = false) {
+    const d = this.app.doc;
+    if (!d || !this.shown || d !== this.builtFor) return;
+    const l = isRaster(d.active) ? d.active : null;
+    const linked = !!l && (!l.animated || d.frames.length === 1);
+    const values = l ? d.frames.map((_, i) => d.celOpacityAt(l, i)) : [];
+    const sig = l ? `${l.id}|${l.name}|${linked}|${values.join(',')}` : '';
+    if (!force && sig === this.celSig) return;
+    this.celSig = sig;
+    this.celRow.classList.toggle('empty', !l);
+    if (!l) {
+      this.celRow.replaceChildren();
+      return;
+    }
+    const chips = values.map((v, i) => {
+      const pct = Math.round(v * 100);
+      const tip = linked ? `"${l.name}" shows one image on every frame, at ${pct}% opacity` : `"${l.name}" on frame ${i + 1}: ${pct}% opacity`;
+      const chip = h('div', { class: `tl-cel${linked ? ' linked' : ''}${v < 1 ? ' faded' : ''}`, dataset: { i: String(i), tip, tipSub: 'Double-click: Cel Properties' } }, v < 1 ? `${pct}%` : '');
+      chip.style.setProperty('--cel', String(v));
+      chip.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        // inside a run of selected frames the run stays, so Cel Properties changes them all
+        const sel = selectedFrames(d);
+        if (e.shiftKey) selectFrames(d, sel.includes(d.frameIndex) ? (d.frameIndex === sel[0] ? sel[0] : sel[sel.length - 1]) : d.frameIndex, i);
+        else if (!sel.includes(i)) selectFrames(d, i, i);
+        goFrame(i);
+        this.updateCurrent();
+      });
+      chip.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        void runCommand('anim.celProps');
+      });
+      chip.addEventListener('contextmenu', (e) => {
+        if (!selectedFrames(d).includes(i)) {
+          selectFrames(d, i, i);
+          goFrame(i);
+        }
+        contextMenu(e, [item('anim.celProps')]);
+      });
+      return chip;
+    });
+    chips[d.frameIndex]?.classList.add('current');
+    this.celRow.replaceChildren(...chips);
   }
 
   private cell(d: Doc, i: number): HTMLElement {
@@ -213,6 +270,7 @@ export class Timeline {
       item('anim.deleteFrame', { label: many ? `Delete ${sel.length} Frames` : 'Delete Frame' }),
       { sep: true },
       item('anim.duration', { label: many ? `Frame Duration (${sel.length} frames)…` : 'Frame Duration…' }),
+      item('anim.celProps'),
       item('anim.reverse', { disabled: !many }),
       item('anim.alignFrames'),
       { sep: true },
@@ -290,6 +348,8 @@ export class Timeline {
       c.classList.toggle('current', i === d.frameIndex);
       c.classList.toggle('sel', sel.size > 1 && sel.has(i));
     }
+    const chips = this.celRow.children;
+    for (let i = 0; i < chips.length; i++) chips[i].classList.toggle('current', i === d.frameIndex);
     const f = d.frame;
     const tag = d.tagAt();
     const fps = 1000 / f.duration;

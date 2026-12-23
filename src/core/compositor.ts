@@ -126,7 +126,7 @@ export class Compositor {
     if (!r) return;
 
     if (!hasMask && !live) {
-      ctx.globalAlpha = layer.opacity;
+      ctx.globalAlpha = layer.opacity * layer.celOpacity;
       ctx.globalCompositeOperation = blendOp(layer.blend);
       ctx.drawImage(layer.canvas, r.x - layer.x, r.y - layer.y, r.w, r.h, r.x, r.y, r.w, r.h);
       ctx.globalAlpha = 1;
@@ -188,7 +188,7 @@ export class Compositor {
     }
     tctx.setTransform(1, 0, 0, 1, 0, 0);
 
-    ctx.globalAlpha = layer.opacity;
+    ctx.globalAlpha = layer.opacity * layer.celOpacity;
     ctx.globalCompositeOperation = blendOp(layer.blend);
     ctx.drawImage(t.canvas, 0, 0, r.w, r.h, r.x, r.y, r.w, r.h);
     ctx.globalAlpha = 1;
