@@ -1,5 +1,5 @@
 /* Edit › Keyboard Shortcuts: every tool and command with its shortcuts as keys to click and change; also the keys of
-   Help › Keyboard Shortcuts. */
+   Help › Keyboard Shortcuts and the search box of Edit › Preferences. */
 .keymap-dialog .dialog-body {
   gap: 8px;
 }
@@ -183,4 +183,18 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 4px;
+}
+
+/* Edit › Preferences: settings and sections that don't match the search are hidden (rows are grids, so the hidden
+   attribute alone would not hide them) */
+.prefs-search {
+  margin-bottom: 2px;
+}
+
+.prefs-out {
+  display: none !important;
+}
+
+.prefs-dialog .prefs-none {
+  padding: 10px 4px;
 }
