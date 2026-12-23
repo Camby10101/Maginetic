@@ -12,9 +12,12 @@
 //      checks, Restore Pixel Size and Align Frames.
 //   6. Tutorials: the welcome screen's starter characters, the Tutorials window (Shift+F1, steps, a playing
 //      picture, Try it), the Tutorials menu, the hero starter and a new character drawn over the base body.
+//   7. Drawing tools: polygon, rounded rectangle, curve and contour shapes, diagonal symmetry, a custom brush
+//      (define, stamp, flip, turn, tint, brush, eraser, delete), the pencil's smoothing, and shapes on a selection,
+//      a transparency-locked layer, a layer mask and a second frame.
 // Needs a build first: `npm run build && npm run test:e2e`.
-// `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites` or `... tutorials`
-// runs one scenario.
+// `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`
+// or `... drawing` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1258,12 +1261,377 @@ async function tutorials() {
   }
 }
 
+// ---------- 7. drawing tools ----------
+
+async function drawing() {
+  console.log('\ndrawing tools');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu').count()); i++) await page.keyboard.press('Escape');
+  };
+  const menu = async (top, name) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    await page.getByRole('menuitem', { name }).click();
+  };
+  const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
+  const busy = () => page.evaluate(() => window.__maginetic.tool.busy);
+  const set = (p) => new Set(p.map(([x, y]) => `${x},${y}`));
+  /** Picks a tool of the shapes group the way a user would: U, then Shift+U until it comes round. */
+  const shape = async (id) => {
+    await page.keyboard.press('u');
+    for (let i = 0; i < 8 && (await toolId()) !== id; i++) await page.keyboard.press('Shift+U');
+    return (await toolId()) === id;
+  };
+  /** Ticks or clears a checkbox of the options bar. */
+  const option = async (label, on) => {
+    const box = page.locator('.optionsbar label.check', { hasText: label });
+    if ((await box.evaluate((e) => e.classList.contains('on'))) !== on) await box.click();
+  };
+  /** Types into a number field of the options bar. */
+  const number = async (label, v) => {
+    const input = page.locator('.optionsbar .opt', { has: page.locator('.opt-label', { hasText: new RegExp(`^${label}$`) }) }).locator('input.num');
+    await input.fill(String(v));
+    await input.press('Enter');
+    await page.evaluate(() => document.activeElement?.blur());
+  };
+  /** Picks a choice from a dropdown of the options bar. */
+  const choose = async (current, name) => {
+    await page.locator('.optionsbar .dropdown', { hasText: current }).click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  /** Screen points for document points, once the view has stopped moving. */
+  const screen = async (pts) => {
+    const where = () =>
+      page.evaluate(() => {
+        const r = document.querySelector('.viewport').getBoundingClientRect();
+        const v = window.__maginetic.view;
+        return JSON.stringify([r.x, r.y, r.width, r.height, v.toScreen(0, 0), v.toScreen(1, 1)]);
+      });
+    for (let i = 0, last = ''; i < 30; i++) {
+      const now = await where();
+      if (now === last) break;
+      last = now;
+      await page.waitForTimeout(60);
+    }
+    const box = await page.locator('.viewport').boundingBox();
+    const s = await page.evaluate((pts) => pts.map(([x, y]) => window.__maginetic.view.toScreen(x, y)), pts);
+    return s.map((p) => ({ x: box.x + p.x, y: box.y + p.y }));
+  };
+  const clickDoc = async (x, y) => {
+    const [p] = await screen([[x, y]]);
+    await page.mouse.click(p.x, p.y);
+  };
+  const dblclickDoc = async (x, y) => {
+    const [p] = await screen([[x, y]]);
+    await page.mouse.dblclick(p.x, p.y);
+  };
+  /** A freehand drag through document points. */
+  const pathDoc = async (pts) => {
+    const [first, ...rest] = await screen(pts);
+    await page.mouse.move(first.x, first.y);
+    await page.mouse.down();
+    for (const p of rest) await page.mouse.move(p.x, p.y, { steps: 10 });
+    await page.mouse.up();
+  };
+  /** Colours of the active layer at some pixels: R(ed), B(lue), K (black), ? (other) or . (empty). */
+  const colours = async (keys) => {
+    const px = new Map((await layerPixels(page)).map(([x, y, r, g, b]) => [`${x},${y}`, r > 200 && g < 60 && b < 60 ? 'R' : b > 200 && r < 60 && g < 60 ? 'B' : r + g + b < 30 ? 'K' : '?']));
+    return keys.map((k) => px.get(k) ?? '.').join('');
+  };
+  const savedBrushes = () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').brushes?.length ?? 0);
+  /** Pixels with a neighbour beside them and another above or below: doubled corners in a thin line. */
+  const doubled = (p) => {
+    const s = set(p);
+    return p.filter(([x, y]) => (s.has(`${x - 1},${y}`) || s.has(`${x + 1},${y}`)) && (s.has(`${x},${y - 1}`) || s.has(`${x},${y + 1}`)));
+  };
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page));
+
+    await part('the polygon tool', async () => {
+      check(await shape('shape-polygon'), 'Shift+U reaches the Polygon tool in the shapes group');
+      await option('Anti-alias', false);
+      for (const [x, y] of [
+        [4, 4],
+        [20, 4],
+        [4, 20],
+      ])
+        await clickDoc(x + 0.5, y + 0.5);
+      check(await busy(), 'the polygon stays open while corners are added');
+      await clickDoc(4.5, 4.5);
+      const p = await until(page, async () => !(await busy()) && (await layerPixels(page)));
+      const inside = p && p.every(([x, y]) => x >= 4 && y >= 4 && x + y <= 24);
+      check(p && p.length === 153 && inside, `clicking the first corner fills the triangle out to its edges (${p?.length} of 153 px)`);
+      await page.keyboard.press('Control+z');
+      check((await layerPixels(page)).length === 0, 'Ctrl+Z takes the whole polygon away');
+      await page.keyboard.press('Control+Shift+z');
+      check((await layerPixels(page)).length === 153, 'Ctrl+Shift+Z puts it back');
+      await page.keyboard.press('Control+z');
+    });
+
+    await part('polygon outlines', async () => {
+      await choose('Fill', 'Outline');
+      await number('Outline', 1);
+      for (const [x, y] of [
+        [6, 6],
+        [25, 9],
+        [12, 26],
+      ])
+        await clickDoc(x + 0.5, y + 0.5);
+      await page.keyboard.press('Enter');
+      const p = await until(page, async () => !(await busy()) && (await layerPixels(page)));
+      const s = set(p || []);
+      check(p && p.length === 56 && !s.has('14,13') && s.has('6,6') && s.has('25,9') && s.has('12,26'), `Enter closes a 1 px outline through every corner, hollow inside (${p?.length} of 56 px)`);
+      await page.keyboard.press('Control+z');
+      await clickDoc(3.5, 3.5);
+      await clickDoc(10.5, 3.5);
+      await page.keyboard.press('Escape');
+      check(!(await busy()) && (await layerPixels(page)).length === 0, 'Esc drops a polygon being drawn');
+      await choose('Outline', 'Fill');
+    });
+
+    await part('rounded rectangles', async () => {
+      check(await shape('shape-rect'), 'Shift+U comes round to the Rectangle tool');
+      await option('Anti-alias', false);
+      await number('Radius', 4);
+      await strokeDoc(page, 4.5, 4.5, 19.5, 15.5);
+      const p = await layerPixels(page);
+      const s = set(p);
+      const corner = !s.has('4,4') && !s.has('7,4') && s.has('8,4') && !s.has('5,5') && s.has('6,5') && !s.has('4,7') && s.has('4,8');
+      const ends = !s.has('19,4') && s.has('15,4') && !s.has('19,15') && !s.has('4,15') && s.has('11,15');
+      check(p.length === 160 && corner && ends, `a 16 x 12 rectangle with radius 4 rounds all four corners alike (${p.length} of 160 px)`);
+      await page.keyboard.press('Control+z');
+      await number('Radius', 0);
+    });
+
+    await part('the curve tool', async () => {
+      check(await shape('shape-curve'), 'Shift+U reaches the Curve tool');
+      await option('Anti-alias', false);
+      await strokeDoc(page, 4.5, 24.5, 27.5, 24.5);
+      check(await busy(), 'after its line is drawn the curve waits to be bent');
+      await strokeDoc(page, 15.5, 4.5, 15.5, 4.5);
+      check(await busy(), 'the first bend leaves it open for the second');
+      await strokeDoc(page, 22.5, 6.5, 22.5, 6.5);
+      const p = await until(page, async () => !(await busy()) && (await layerPixels(page)));
+      const s = set(p || []);
+      const top = p ? Math.min(...p.map(([, y]) => y)) : -1;
+      check(p && s.has('4,24') && s.has('27,24') && top >= 8 && top <= 12, `the third drag applies a curve from end to end, bent up to row ${top}`);
+      check(p && p.length > 30 && doubled(p).length === 0, `the pixel curve is 1 px thin with no doubled corners (${p?.length} px, ${p ? doubled(p).length : '?'} doubled)`);
+      await page.keyboard.press('Control+z');
+      check((await layerPixels(page)).length === 0, 'Ctrl+Z takes the curve away');
+    });
+
+    await part('the contour tool', async () => {
+      check(await shape('shape-contour'), 'Shift+U reaches the Contour tool');
+      await option('Anti-alias', false);
+      await pathDoc([
+        [6.5, 6.5],
+        [25.5, 6.5],
+        [25.5, 25.5],
+        [6.5, 25.5],
+      ]);
+      const p = await layerPixels(page);
+      check(p.length === 400 && set(p).has('15,15'), `a freehand loop is filled on release, closed back to its start (${p.length} of 400 px)`);
+      await page.keyboard.press('Control+z');
+    });
+
+    await part('diagonal symmetry', async () => {
+      await page.keyboard.press('b');
+      check((await toolId()) === 'pencil', 'B goes back to the pencil');
+      await page.locator('.optionsbar .sym-btn').click();
+      await page.getByRole('menuitem', { name: 'Mirror Top Right / Bottom Left' }).click();
+      await strokeDoc(page, 20.5, 3.5, 26.5, 3.5);
+      let p = await layerPixels(page);
+      let s = set(p);
+      check(p.length === 14 && p.every(([x, y]) => s.has(`${y},${x}`)) && s.has('3,20') && s.has('3,26'), `with the \\ diagonal on, a pencil line at the top right is mirrored to the bottom left (${p.length} px)`);
+      await page.keyboard.press('Control+z');
+      await shape('shape-contour');
+      await page.locator('.optionsbar .sym-btn').click();
+      await page.getByRole('menuitem', { name: 'Mirror Top Left / Bottom Right' }).click();
+      await pathDoc([
+        [2.5, 2.5],
+        [6.5, 2.5],
+        [6.5, 6.5],
+        [2.5, 6.5],
+      ]);
+      p = await layerPixels(page);
+      s = set(p);
+      check(p.length === 50 && p.every(([x, y]) => s.has(`${31 - y},${31 - x}`)) && s.has('29,29'), `shapes mirror too: a contour at the top left lands again at the bottom right (${p.length} px)`);
+      await page.keyboard.press('Control+z');
+      await page.locator('.optionsbar .sym-btn').click();
+      await page.getByRole('menuitem', { name: 'Off', exact: true }).click();
+    });
+
+    await part('custom brushes', async () => {
+      // a little two-colour pattern to make the brush from
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.activeRaster;
+        const tx = d.beginPixels(l, 'layer', { x: 0, y: 0, w: d.width, h: d.height }, 'Test paint');
+        l.ctx.fillStyle = '#ff0000';
+        l.ctx.fillRect(2 - l.x, 2 - l.y, 2, 1);
+        l.ctx.fillRect(2 - l.x, 3 - l.y, 1, 1);
+        l.ctx.fillStyle = '#0000ff';
+        l.ctx.fillRect(4 - l.x, 2 - l.y, 1, 1);
+        tx.commit();
+      });
+      await page.keyboard.press('m');
+      await strokeDoc(page, 2.2, 2.2, 4.8, 3.8);
+      await menu('Edit', 'Define Brush from Selection');
+      await until(page, async () => (await toolId()) === 'pencil');
+      const pick = page.locator('.optionsbar .brush-pick');
+      const tip = await pick.getAttribute('data-tip');
+      const sel = await page.evaluate(() => window.__maginetic.doc.selection.active);
+      check(tip === 'Brush: Brush 1 (3 × 2)' && !sel && (await toolId()) === 'pencil', `Define Brush from Selection makes Brush 1 and goes to the pencil without the selection (${tip})`);
+      check((await until(page, async () => (await savedBrushes()) === 1)) === true, 'the brush is kept in the settings');
+
+      await clickDoc(20.5, 20.5);
+      let got = await colours(['19,20', '20,20', '21,20', '19,21', '20,21', '21,21']);
+      check(got === 'RRBR..', `the pencil stamps the brush in its own colours (${got})`);
+      await page.keyboard.press('Shift+X');
+      await clickDoc(20.5, 26.5);
+      got = await colours(['19,26', '20,26', '21,26', '19,27', '20,27', '21,27']);
+      check(got === 'BRR..R', `Shift+X flips it horizontally (${got})`);
+      await page.keyboard.press('Shift+Q');
+      await clickDoc(10.5, 26.5);
+      got = await colours(['10,25', '11,25', '10,26', '11,26', '10,27', '11,27']);
+      check(got === '.B.RRR', `Shift+Q turns it a quarter turn clockwise (${got})`);
+      check((await pick.getAttribute('data-tip')) === 'Brush: Brush 1 (2 × 3)', 'the brush picker shows it turned');
+
+      await option('Tint', true);
+      await clickDoc(26.5, 12.5);
+      got = await colours(['26,11', '27,11', '26,12', '27,12', '26,13', '27,13']);
+      check(got === '.K.KKK', `Tint paints it in the foreground colour (${got})`);
+      await option('Tint', false);
+
+      await page.keyboard.press('Shift+B');
+      check((await toolId()) === 'brush', 'Shift+B moves to the brush, which paints with the same custom brush');
+      await clickDoc(16.25, 16.25);
+      got = await colours(['15,15', '16,15', '15,16', '16,16', '15,17', '16,17']);
+      check(got === '.B.RRR', `the brush stamps it too (${got})`);
+      await page.keyboard.press('e');
+      await clickDoc(16.25, 16.25);
+      got = await colours(['15,15', '16,15', '15,16', '16,16', '15,17', '16,17']);
+      check(got === '......', `the eraser erases in the brush's shape (${got})`);
+
+      await pick.click();
+      await page.getByRole('menuitem', { name: 'Basic tip' }).click();
+      check((await page.locator('.optionsbar .brush-pick').getAttribute('data-tip')) === 'Brush: Basic tip', 'Basic tip goes back to the round eraser');
+      await page.locator('.optionsbar .brush-pick').click();
+      await page.getByRole('menuitem', { name: 'Delete Brush' }).click();
+      await page.getByRole('menuitem', { name: 'Brush 1', exact: true }).click();
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      check((await until(page, async () => (await savedBrushes()) === 0)) === true, 'Delete Brush removes it after asking');
+    });
+
+    await part('the pencil stabilizer', async () => {
+      await page.keyboard.press('b');
+      if ((await toolId()) !== 'pencil') await page.keyboard.press('Shift+B');
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Delete');
+      await page.keyboard.press('Control+d');
+      await number('Smooth', 60);
+      await strokeDoc(page, 2.5, 28.5, 29.5, 28.5);
+      const p = await layerPixels(page);
+      check(p.length === 28 && p.every(([, y]) => y === 28) && set(p).has('29,28'), `a smoothed pencil line still ends where the pointer let go (${p.length} of 28 px)`);
+      await number('Smooth', 0);
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Delete');
+      await page.keyboard.press('Control+d');
+    });
+
+    await part('shapes on a selection, a mask, locked transparency and a frame', async () => {
+      await page.keyboard.press('m');
+      await strokeDoc(page, 0.2, 0.2, 15.8, 31.8);
+      await shape('shape-polygon');
+      for (const [x, y] of [
+        [2, 10],
+        [29, 10],
+        [29, 20],
+      ])
+        await clickDoc(x + 0.5, y + 0.5);
+      await dblclickDoc(2.5, 20.5);
+      let p = await until(page, async () => !(await busy()) && (await layerPixels(page)));
+      check(p && p.length === 154 && p.every(([x]) => x < 16), `a polygon drawn across a selection only paints inside it, double-click finishing it (${p?.length} of 154 px)`);
+      await page.keyboard.press('Control+d');
+
+      await page.evaluate(() => {
+        window.__maginetic.doc.activeRaster.alphaLocked = true;
+        window.__maginetic.setFg({ r: 255, g: 0, b: 0 });
+      });
+      await shape('shape-contour');
+      await pathDoc([
+        [10.5, 5.5],
+        [25.5, 5.5],
+        [25.5, 25.5],
+        [10.5, 25.5],
+      ]);
+      p = await layerPixels(page);
+      const red = p.filter(([, , r, g]) => r > 200 && g < 60);
+      check(p.length === 154 && red.length === 66, `with transparency locked a contour only recolours pixels already there (${red.length} of 66 recoloured, ${p.length} px)`);
+      await page.keyboard.press('Control+z');
+      await page.evaluate(() => {
+        window.__maginetic.doc.activeRaster.alphaLocked = false;
+        window.__maginetic.setFg({ r: 0, g: 0, b: 0 });
+      });
+
+      await page.locator('.menu-btn', { hasText: 'Layer' }).click();
+      await page.getByRole('menuitem', { name: 'Layer Mask' }).click();
+      await page.getByRole('menuitem', { name: 'Reveal All' }).click();
+      await until(page, () => page.evaluate(() => !!window.__maginetic.doc.editMask));
+      await shape('shape-curve');
+      await strokeDoc(page, 2.5, 15.5, 13.5, 15.5);
+      await page.keyboard.press('Enter');
+      const m = await page.evaluate(() => {
+        const l = window.__maginetic.doc.activeRaster;
+        const d = l.mask.ctx.getImageData(0, 0, l.mask.canvas.width, l.mask.canvas.height).data;
+        let hidden = 0;
+        for (let i = 3; i < d.length; i += 4) if (d[i] === 0) hidden++;
+        return hidden;
+      });
+      p = await layerPixels(page);
+      check(m === 12 && p.length === 154, `on a layer mask a black curve hides pixels and leaves the layer alone (${m} hidden, ${p.length} px)`);
+      await page.keyboard.press('Control+z');
+      await page.keyboard.press('Control+z');
+      check(await page.evaluate(() => !window.__maginetic.doc.activeRaster.mask), 'Ctrl+Z takes the curve, then the mask, away');
+
+      const before = await framePixels(page, null, 0);
+      await page.evaluate(() => window.__maginetic.doc.addFrame(false));
+      await shape('shape-contour');
+      await pathDoc([
+        [20.5, 2.5],
+        [28.5, 2.5],
+        [28.5, 8.5],
+        [20.5, 8.5],
+      ]);
+      const f0 = await framePixels(page, null, 0);
+      const f1 = await framePixels(page, null, 1);
+      check(same(f0, before) && f1.length === 63, `on a second frame only that frame's cel changes (${f0.length} px on frame 1, ${f1.length} on frame 2)`);
+    });
+  } catch (err) {
+    check(false, `drawing tools stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
 if (!only || only === 'gameart') await gameArt();
 if (!only || only === 'sprites') await spriteTools();
 if (!only || only === 'tutorials') await tutorials();
+if (!only || only === 'drawing') await drawing();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

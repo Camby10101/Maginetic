@@ -17,15 +17,18 @@ A photo editor for Windows with a neat pixel-styled interface. It covers the Pho
 - Filters: blur, sharpen, noise, pixelate, stylize, distort and render effects (including Vignette), with live previews.
 
 **Tools**
-Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush, Brush, Pencil, Clone Stamp, Eraser, Gradient, Paint Bucket, Blur, Sharpen, Smudge, Dodge, Burn, Sponge, Text, Shapes, Hand and Zoom.
+Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush, Brush, Pencil, Clone Stamp, Eraser, Gradient, Paint Bucket, Blur, Sharpen, Smudge, Dodge, Burn, Sponge, Text, Shapes (rectangle, rounded rectangle, ellipse, line, polygon, curve and contour), Hand and Zoom.
 
 **Pixel art**
 - Pencil with a pixel-perfect mode that removes doubled corners.
 - Hold **Shift** to draw a straight line on from the last point. Lines are laid in even steps, and the cursor shows their ratio (1:1, 2:1, 3:1 …). Add **Ctrl** to snap to the nearest clean ratio. Line shapes are laid the same way.
 - Pencil inks: ordered dither at 12.5, 25, 50 or 75% (or between the foreground and background colours), and Shade lighter / darker, which lighten or darken the pixels you draw over, one step per stroke, or move them to the next colour of your swatches. The Paint Bucket can fill with the same dither patterns.
+- **Custom brushes**: select some pixels and choose **Edit → Define Brush from Selection** (`Ctrl+Alt+B`). The Brush, Pencil and Eraser then paint with it, in its own colours or tinted with the foreground colour, and the Pencil's inks work with it. `Shift+X` and `Shift+Y` flip it and `Shift+Q` turns it a quarter turn. Brushes are kept in the brush list on the options bar until you delete them.
+- Pixel-clean shapes: **Radius** rounds the Rectangle's corners, **Polygon** joins the corners you click, **Curve** bends a line with two more drags and **Contour** fills a freehand loop. With anti-aliasing off they are pixel-crisp, and 1 px lines have no doubled corners.
+- The Pencil has a **Smooth** option, like the Brush, that steadies wobbly strokes.
 - Pixel grid and tile grid overlays. The tile grid can also be drawn as isometric diamonds the size of your tiles (**Pixel → Isometric Tile Grid**).
 - **Value Check** shows the art in greys, **Silhouette Check** as one flat shape and **Flip View** mirrored, to check contrast, readable poses and lopsided drawing. They change only the view, never the pixels.
-- Mirror and four-way symmetry painting.
+- Mirror, four-way, diagonal and eight-way symmetry painting, with guides on the canvas. Shapes are mirrored too.
 - 22 palette presets, from PICO-8, NES, Game Boy, Commodore 64 and ZX Spectrum to DawnBringer, Endesga, AAP-64, Resurrect 64 and small mood palettes such as SLSO8 and Nyx8. Import and export GIMP `.gpl` and hex palettes.
 - **Get Palette from Lospec** loads any palette from lospec.com by its name or address.
 - **Color Ramp** builds a shading ramp from one colour, with hue shifting (shadows lean cool, highlights warm), or blends two colours.
@@ -106,6 +109,8 @@ Use **Help → Uninstall Maginetic…** inside the app. You can choose to keep o
 | --- | --- |
 | `V M L W C I J B S E G R O T U H Z` | Pick a tool (Shift+key cycles through a tool group) |
 | `[` / `]` | Brush size smaller / larger |
+| `Ctrl+Alt+B` | Define Brush from Selection |
+| `Shift+X` / `Shift+Y` / `Shift+Q` | Flip the custom brush horizontally / vertically, turn it 90° |
 | `1`–`0` | Brush opacity 10–100% |
 | `X` / `D` | Swap / reset colours |
 | Hold `Space` | Pan |
@@ -148,7 +153,7 @@ npm run dev        # the editor in a browser at http://localhost:5173
 npm run dev:app    # the editor in Electron, with hot reload
 npm test           # unit tests
 npm run typecheck
-npm run build && npm run test:e2e   # launches the built app: core flow, crash recovery, animation, game art, sprite tools and tutorials
+npm run build && npm run test:e2e   # launches the built app: core flow, crash recovery, animation, game art, sprite tools, tutorials and drawing tools
 npm run dist       # builds the Windows installer into release/
 ```
 
