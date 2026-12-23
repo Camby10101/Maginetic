@@ -166,7 +166,7 @@ export interface DocState {
   frameIndex: number;
   tags: Tag[];
   slices: Slice[];
-  /** Indexed Color and its palette (see indexed.ts). */
+  /** The colour mode and the palette (see indexed.ts). */
   palette: string[] | null;
   colorMode: ColorMode;
   transparentIndex: number | null;
@@ -226,7 +226,10 @@ export class Doc {
    * pixel keeps to, place for place. Replaced, never changed in place (history states share it).
    */
   palette: string[] | null = null;
-  /** RGB Color, or Indexed Color: every pixel one of the palette's colours, solid or clear (see indexed.ts). */
+  /**
+   * RGB Color; Grayscale, every pixel a grey; or Indexed Color, every pixel one of the palette's colours, solid or
+   * clear (see indexed.ts).
+   */
   colorMode: ColorMode = 'rgb';
   /** The palette place that stood for clear pixels in the indexed file the document came from, kept for saving it back. */
   transparentIndex: number | null = null;
