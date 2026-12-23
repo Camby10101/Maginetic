@@ -111,6 +111,7 @@ export async function colorCycleDialog() {
       update();
     },
   );
+  rampPick.el.dataset.tip = 'The ramp whose colors turn: a row of the Swatches panel, with how many of the layer\'s pixels have its colors';
   stepsField.el.dataset.tip = 'How many places along the ramp the colors move from one frame to the next';
   framesField.el.dataset.tip = 'Frames in all, counting this one. It starts as one seamless loop.';
   dlg.add(
@@ -132,8 +133,10 @@ export async function colorCycleDialog() {
   const plan = cyclePlan(doc, frames);
   const asks: string[] = [];
   if (!layer.animated) asks.push(`"${layer.name}" is the same on all frames: it becomes different on each frame.`);
-  if (plan.existing)
-    asks.push(`Frames ${plan.first + 2}–${plan.first + 1 + plan.existing} are already there: their pixels of "${layer.name}"${sel ? ' in the selection' : ''} are replaced with this frame's, cycled.`);
+  if (plan.existing) {
+    const which = plan.existing === 1 ? `Frame ${plan.first + 2} is already there: its` : `Frames ${plan.first + 2}–${plan.first + 1 + plan.existing} are already there: their`;
+    asks.push(`${which} pixels of "${layer.name}"${sel ? ' in the selection' : ''} are replaced with this frame's, cycled.`);
+  }
   if (asks.length) {
     const ok = await confirmDialog({ title: 'Color Cycle', message: asks.join(' '), ok: 'Cycle Colors', icon: 'color' });
     if (ok !== 'ok') return;

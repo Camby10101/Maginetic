@@ -159,7 +159,7 @@ export class SwatchesPanel implements PanelContent {
       const loose = colors.flatMap((c, i) => (fits[i] && !inRamp.has(c.toLowerCase()) ? [this.cell(c, i, null)] : []));
       cells.push(
         h('div', { class: `sw-loose${loose.length ? '' : ' empty'}`, dataset: { tip: 'Colors in no ramp', tipSub: 'Drop a swatch here to take it out of its ramp' } }, loose),
-        h('div', { class: 'sw-new' }, 'Drop here for a new ramp'),
+        h('div', { class: 'sw-new', dataset: { tip: 'New ramp', tipSub: 'Drop a swatch here to start a ramp of its own' } }, 'Drop here for a new ramp'),
       );
     } else {
       // the cells keep their place in the palette (i), so replacing and deleting work while filtered
