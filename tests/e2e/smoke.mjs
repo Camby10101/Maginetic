@@ -4808,6 +4808,25 @@ async function linkedCels() {
       check(s && same(s.links, [null, null, null]) && same(await paintedAt(20, 10), [true, false, true]) && same(await paintedAt(25, 20), [false, true, false]), `with a cel clicked, they copy frame 3's cel over frame 1's, which leaves its link (${show(s?.links)})`);
       await page.keyboard.press('Control+z');
       await until(page, async () => same((await cels()).links, [0, 0, null]));
+      // Ctrl+X cuts the cel clicked, or the frame
+      await chip(2).click();
+      await page.keyboard.press('Control+x');
+      const cut = await until(page, async () => {
+        const x = await paintedAt(20, 10);
+        return !x[2] && x;
+      });
+      check(same(cut, [false, false, false]) && (await cels()).frames === 3, 'Ctrl+X with a cel clicked empties that cel');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await paintedAt(20, 10))[2]);
+      await toFrame(2);
+      await page.keyboard.press('Control+x');
+      const left = await until(page, async () => {
+        const x = await cels();
+        return x.frames === 2 && x;
+      });
+      check(left && same(left.links, [0, 0]), `Ctrl+X with a frame clicked cuts the frame (${left?.frames} frames left)`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await cels()).frames === 3);
     });
 
     await part('the image clipboard away from the timeline', async () => {
