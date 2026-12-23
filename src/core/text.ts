@@ -1,6 +1,7 @@
 // Renders type layers: multi-line text with alignment, spacing and optional pixel-crisp output.
-import { createCanvas } from './canvas';
+import { alphaBounds, createCanvas } from './canvas';
 import type { TextStyle } from './layer';
+import { applyTextFx, hasTextFx, textFxMargin } from './textfx';
 
 export const FONTS = [
   'Pixelify Sans',
@@ -63,7 +64,8 @@ export function layoutText(s: TextStyle): TextLayout {
   const ascent = m.fontBoundingBoxAscent ?? s.size * 0.8;
   const descent = m.fontBoundingBoxDescent ?? s.size * 0.2;
   const lineH = s.size * s.lineHeight;
-  const pad = Math.ceil(s.size * 0.3) + 2;
+  // room for the outline and shadow too
+  const pad = Math.ceil(s.size * 0.3) + 2 + textFxMargin(s);
   const width = Math.max(1, ...widths);
   const height = Math.max(lineH, lineH * lines.length);
   return { lines, widths, width, lineH, ascent, descent, pad, height };
@@ -95,17 +97,20 @@ export function renderText(s: TextStyle, ax: number, ay: number): { canvas: HTML
     const py = ay - y + i * L.lineH + base;
     ctx.fillText(line, s.antialias ? px : Math.round(px), s.antialias ? py : Math.round(py));
   });
-  if (!s.antialias) {
+  if (!s.antialias || hasTextFx(s)) {
     const img = ctx.getImageData(0, 0, W, H);
     const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] >= 110) {
-        d[i] = s.color.r;
-        d[i + 1] = s.color.g;
-        d[i + 2] = s.color.b;
-        d[i + 3] = 255;
-      } else d[i + 3] = 0;
-    }
+    if (!s.antialias)
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] >= 110) {
+          d[i] = s.color.r;
+          d[i + 1] = s.color.g;
+          d[i + 2] = s.color.b;
+          d[i + 3] = 255;
+        } else d[i + 3] = 0;
+      }
+    // the outline and shadow go round the (crisp) letters
+    applyTextFx(img, s);
     ctx.putImageData(img, 0, 0);
   }
   return { canvas: c.canvas, x, y };
@@ -117,6 +122,29 @@ export function textAnchor(s: TextStyle, canvasX: number, canvasY: number): { x:
   const left = canvasX + L.pad;
   const ax = s.align === 'left' ? left : s.align === 'center' ? left + L.width / 2 : left + L.width;
   return { x: ax, y: canvasY + L.pad };
+}
+
+/**
+ * Anchor point of a type layer from its canvas. That canvas is normally just what renderText made, but it can have
+ * grown (a layer mask was added, or painted past the text), and then the text is found in it by its pixels.
+ */
+export function layerTextAnchor(s: TextStyle, canvas: HTMLCanvasElement, canvasX: number, canvasY: number): { x: number; y: number } {
+  const a = textAnchor(s, canvasX, canvasY);
+  const L = layoutText(s);
+  // the height doesn't depend on the font, the width does: it can only be trusted once the font has loaded
+  if (canvas.height === Math.ceil(L.height) + L.pad * 2 && (canvas.width === Math.ceil(L.width) + L.pad * 2 || !fontReady(s))) return a;
+  const r = renderText(s, a.x, a.y);
+  const want = alphaBounds(r.canvas.getContext('2d')!.getImageData(0, 0, r.canvas.width, r.canvas.height), 0, r.x, r.y);
+  const have = alphaBounds(canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height), 0, canvasX, canvasY);
+  return want && have ? { x: a.x + have.x - want.x, y: a.y + have.y - want.y } : a;
+}
+
+function fontReady(s: TextStyle): boolean {
+  try {
+    return document.fonts.check(fontString(s), s.text || 'A');
+  } catch {
+    return true;
+  }
 }
 
 /** Makes sure a web font is ready before rendering with it. */

@@ -63,6 +63,16 @@ export interface TextStyle {
   lineHeight: number;
   letterSpacing: number;
   antialias: boolean;
+  /** An outline drawn outside the letters, this many pixels wide (1–4); 0 or missing: none. */
+  outline?: number;
+  /** The outline's colour, '#rrggbb' (black when missing). */
+  outlineColor?: string;
+  /** A drop shadow: the letters and their outline again, moved by (shadowX, shadowY), under them. */
+  shadow?: boolean;
+  shadowX?: number;
+  shadowY?: number;
+  /** The shadow's colour, '#rrggbb' (black when missing). */
+  shadowColor?: string;
 }
 
 export type AdjustmentType =
