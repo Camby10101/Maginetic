@@ -24,7 +24,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 **Pixel art**
 - Pencil with a pixel-perfect mode that removes doubled corners.
 - Hold **Shift** to draw a straight line on from the last point. Lines are laid in even steps, and the cursor shows their ratio (1:1, 2:1, 3:1 …). Add **Ctrl** to snap to the nearest clean ratio. Line shapes are laid the same way.
-- Pencil inks: ordered dither at 12.5, 25, 50 or 75% (or between the foreground and background colours), and Shade lighter / darker, which lighten or darken the pixels you draw over, one step per stroke, or move them to the next colour of your swatches. The Paint Bucket can fill with the same dither patterns.
+- Pencil inks: ordered dither at 12.5, 25, 50 or 75% (or between the foreground and background colours), and Shade lighter / darker, which lighten or darken the pixels you draw over, one step per stroke. **Shade: Ramps** moves each colour exactly one place along its ramp and leaves the ends alone, **Swatches** moves it to the next colour of your swatches, and **Free** makes a new colour, by a hue turn and a value step you set. The Paint Bucket can fill with the same dither patterns, or with the custom brush repeated across the canvas.
 - **Custom brushes**: select some pixels and choose **Edit → Define Brush from Selection** (`Ctrl+Alt+B`). The Brush, Pencil and Eraser then paint with it, in its own colours or tinted with the foreground colour, and the Pencil's inks work with it. `Shift+X` and `Shift+Y` flip it and `Shift+Q` turns it a quarter turn. Brushes are kept in the brush list on the options bar until you delete them.
 - Pixel-clean shapes: **Radius** rounds the Rectangle's corners, **Polygon** joins the corners you click, **Curve** bends a line with two more drags and **Contour** fills a freehand loop. With anti-aliasing off they are pixel-crisp, and 1 px lines have no doubled corners.
 - The Pencil has a **Smooth** option, like the Brush, that steadies wobbly strokes.
@@ -33,9 +33,13 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - Mirror, four-way, diagonal and eight-way symmetry painting, with guides on the canvas. Shapes are mirrored too.
 - 22 palette presets, from PICO-8, NES, Game Boy, Commodore 64 and ZX Spectrum to DawnBringer, Endesga, AAP-64, Resurrect 64 and small mood palettes such as SLSO8 and Nyx8. Import and export GIMP `.gpl` and hex palettes.
 - **Get Palette from Lospec** loads any palette from lospec.com by its name or address.
-- **Color Ramp** builds a shading ramp from one colour, with hue shifting (shadows lean cool, highlights warm), or blends two colours.
+- **Color Ramp** builds a shading ramp from one colour, with hue shifting (shadows lean cool, highlights warm), or blends two colours. **Save as ramp** keeps the new colours together as a ramp.
+- **Colour ramps**: the Swatches panel shows a palette's ramps as rows, dark to light, found in its colours automatically. Drag a swatch to another row, or to a new one, to arrange them, drag a row by its handle to move it, and right-click to rename or ungroup a ramp; **Find Ramps Again** goes back to the ones found. The shading inks, the Outline filter, ramp gradients and Color Cycle all follow them.
+- **Gradient** along a ramp: **Foreground's ramp** or **Foreground → Background on the ramp** paints with the ramp's own colours only, with an ordered dither (2×2, 4×4 or 8×8) where they meet, as wide as you like.
+- **Color Cycle** (**Pixel → Color Cycle…**) bakes a ramp's colours turning round into frames, like the waterfalls and lava of old games: forward, backward or ping-pong, so many places a frame, one seamless loop long by default. It keeps to the selection, asks before replacing frames, and is one undo step.
 - **Palette Swap** recolours a sprite: pick a new colour for each one it uses, shift them all, or snap them to your swatches, with a live preview. Handy for enemy variants and team colours.
 - Reduce Colors with ordered or Floyd–Steinberg dithering, Outline, Hard Shadow and Clean Edges filters.
+- **Outline** can be **coloured**, in the darkest colour of the ramp next to each pixel, or **selective** (sel-out), a step lighter where the light falls, from the side you choose. **Recolor existing outline** recolours the outline a sprite already has, and the lines joined to it, instead of drawing a new one.
 - **Rotate Pixel Art** (RotSprite) turns sprites to any angle without breaking up their lines.
 - **Scale2x** and **Scale3x** enlarge sprites with smoothed diagonals. Hard-pixel scaling (×2, ×3, ×4, ½) and scaled export are there too.
 - **Normal Map for 2D Lights** works out a normal map from a sprite's edges or brightness.
