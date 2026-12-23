@@ -22,7 +22,8 @@ import { countImageColors, gridSize, nearColorMap, normalGrid, remapColors, shri
 import { Selection } from './selection';
 import { offsetSlices, transformSlices } from './slices';
 import { svgFilter } from './svgfilters';
-import { renderText, textAnchor } from './text';
+import { layerTextAnchor, renderText } from './text';
+import { scaledTextFx } from './textfx';
 
 export type Interp = 'nearest' | 'bilinear' | 'bicubic';
 
@@ -122,9 +123,9 @@ function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: num
         if (isRaster(l)) {
           if (l.kind === 'text' && l.text && uniform && !l.mask) {
             const s = l.text;
-            const a = textAnchor(s, l.x, l.y);
+            const a = layerTextAnchor(s, l.canvas, l.x, l.y);
             const k = m[0];
-            const ns = { ...s, size: s.size * k, letterSpacing: s.letterSpacing * k, color: { ...s.color } };
+            const ns = { ...s, size: s.size * k, letterSpacing: s.letterSpacing * k, color: { ...s.color }, ...scaledTextFx(s, k) };
             const p = apply(m, a);
             const r = renderText(ns, p.x, p.y);
             l.text = ns;
@@ -704,9 +705,13 @@ function mergeInto(doc: Doc, up: Layer, lo: RasterLayer) {
   const ub = isRaster(up) ? intersect(up.bounds(), inflate(doc.rect, Math.max(doc.width, doc.height))) : null;
   const nb = ub ? union(lb, ub)! : lb;
   const c = createCanvas(nb.w, nb.h);
+  // the lower cel's own opacity goes into its pixels, so what lands on top keeps its full strength
+  c.ctx.globalAlpha = lo.celOpacity;
   c.ctx.drawImage(pixelsWithMask(lo), lb.x - nb.x, lb.y - nb.y);
+  c.ctx.globalAlpha = 1;
+  lo.celOpacity = 1;
   if (isRaster(up)) {
-    c.ctx.globalAlpha = up.opacity;
+    c.ctx.globalAlpha = up.opacity * up.celOpacity;
     c.ctx.globalCompositeOperation = blendOp(up.blend);
     c.ctx.drawImage(pixelsWithMask(up), up.x - nb.x, up.y - nb.y);
     c.ctx.globalAlpha = 1;

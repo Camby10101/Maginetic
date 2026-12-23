@@ -2714,6 +2714,52 @@ textarea.input {
   line-height: 9px;
 }
 
+/* the active layer's cels under the frames: a see-through cel is paler and shows its opacity */
+.tl-celrow {
+  display: flex;
+  margin-top: 2px;
+}
+
+.tl-celrow.empty {
+  display: none;
+}
+
+.tl-cel {
+  flex: none;
+  width: 52px;
+  height: 12px;
+  margin-right: 4px;
+  background: color-mix(in srgb, var(--c-accent) calc(var(--cel, 1) * 45%), var(--c-bg2));
+  border: 1px solid var(--c-line-dark);
+  color: var(--c-text);
+  font-size: 9px;
+  line-height: 10px;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+}
+
+.tl-cel.current {
+  border-color: var(--c-accent);
+}
+
+/* one image on every frame: one long chip */
+.tl-cel.linked {
+  width: 56px;
+  margin-right: 0;
+  border-right-width: 0;
+  border-left-width: 0;
+}
+
+.tl-cel.linked:first-child {
+  border-left-width: 1px;
+}
+
+.tl-cel.linked:last-child {
+  width: 52px;
+  border-right-width: 1px;
+}
+
 .tl-cell.tl-add {
   justify-content: center;
   background: transparent;

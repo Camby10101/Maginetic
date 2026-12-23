@@ -15,19 +15,19 @@ const BLENDS = new Set<string>([
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const HEX6 = /^#[0-9a-f]{6}$/i;
 
-/** A cel's pixels on a canvas of their own, with the cel's opacity folded into alpha. */
+/** A cel's pixels on a canvas of their own (its opacity stays the cel's own, as in Aseprite). */
 function celCanvas(c: AseCel): HTMLCanvasElement | null {
   if (c.width < 1 || c.height < 1) return null;
   const k = createCanvas(c.width, c.height);
   const px = new Uint8ClampedArray(c.width * c.height * 4);
   px.set(c.rgba.subarray(0, px.length));
-  if (c.opacity < 255) {
-    const f = c.opacity / 255;
-    for (let i = 3; i < px.length; i += 4) px[i] = Math.round(px[i] * f);
-  }
   k.ctx.putImageData(new ImageData(px, c.width, c.height), 0, 0);
   return k.canvas;
 }
+
+/** A cel opacity byte as Maginetic keeps it (0–1), and back. */
+export const celOpacityFromByte = (b: number) => clamp(Math.round(Number.isFinite(b) ? b : 255), 0, 255) / 255;
+export const celOpacityToByte = (v: number | undefined) => clamp(Math.round((v ?? 1) * 255), 0, 255);
 
 export interface AseImport {
   doc: Doc;
@@ -126,7 +126,7 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
         canvas = celCanvas(c);
         if (canvas) made.set(src, canvas);
       }
-      return canvas ? { canvas, x: c.x, y: c.y, mask: null, kind: 'raster', text: null } : emptyCel();
+      return canvas ? { canvas, x: c.x, y: c.y, mask: null, kind: 'raster', text: null, opacity: celOpacityFromByte(c.opacity) } : emptyCel();
     };
 
     const sources = [...Array(frames.length).keys()].map((f) => {
@@ -223,16 +223,18 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
     if (!l.animated || doc.frames.length === 1) {
       const g = grabCel(celOf(l), warnings);
       if (!g) return;
-      cels.push({ layer: li, frame: 0, ...g });
+      // cel opacity is Aseprite's own (Cel Properties); linked cels share their cel's
+      const opacity = celOpacityToByte(l.celOpacity);
+      cels.push({ layer: li, frame: 0, ...g, opacity });
       // the same image on every frame: linked cels, as Aseprite stores them
-      for (let f = 1; f < doc.frames.length; f++) cels.push({ layer: li, frame: f, x: 0, y: 0, width: 0, height: 0, rgba: new Uint8Array(0), linkTo: 0 });
+      for (let f = 1; f < doc.frames.length; f++) cels.push({ layer: li, frame: f, x: 0, y: 0, width: 0, height: 0, rgba: new Uint8Array(0), linkTo: 0, opacity });
       return;
     }
     doc.frames.forEach((fr, f) => {
       const c = l.cels.get(fr.id);
       if (!c) return;
       const g = grabCel(c, warnings);
-      if (g) cels.push({ layer: li, frame: f, ...g });
+      if (g) cels.push({ layer: li, frame: f, ...g, opacity: celOpacityToByte(c.opacity) });
     });
   });
   if (!layers.length) layers.push({ name: 'Layer 1', visible: true, opacity: 255, blend: 0 });

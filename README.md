@@ -12,6 +12,7 @@ A photo editor for Windows with a neat pixel-styled interface. It covers the Pho
 - Non-destructive adjustment layers: Brightness/Contrast, Levels, Curves, Exposure, Vibrance, Hue/Saturation, Color Balance, Black & White, Photo Filter, Channel Mixer, Invert, Posterize, Threshold and Gradient Map. Each can also be applied directly from the Image menu.
 - Live histogram, Auto Tone and Auto Contrast.
 - Text layers that stay editable until you rasterize them.
+- Text can have a crisp outline (1–4 px) and a drop shadow, each in its own colour, from the Type tool's options bar. Both stay editable with the text, and suit pixel fonts with **Smooth** off.
 - Free Transform (scale, rotate, flip) and Crop.
 - Selections: rectangle, ellipse, lasso, polygon lasso and magic wand. Add, subtract, feather, expand, contract, border, smooth and invert.
 - Filters: blur, sharpen, noise, pixelate, stylize, distort and render effects (including Vignette), with live previews.
@@ -47,6 +48,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - **Game templates** set up the document for you, from the welcome screen or **File → New from Game Template** (`Ctrl+Alt+N`): characters with tagged animations (a 4-way top-down walk, a platformer hero with idle, run, jump, fall and attack, enemies, a boss and dialogue portraits), item icons, pickups, explosions, seamless tiles, tilesets, level mock-ups, parallax layers, a bitmap font sheet and a 9-slice UI panel, plus classic screens (Game Boy, NES, PICO-8, SNES, Game Boy Advance and Commodore 64) with their palettes and grids.
 - **New Character** (on the welcome screen and in the File menu) sets up a character in two steps: its name, size, palette and layers (body, a weapon, a ground shadow, guides and, for side views, a base body to draw over), the view (side, top-down in 4 or 8 directions, or front-facing), then its moves. Pick from 22 moves, such as idle, walk, run, jump, attack, cast, hurt and death, or a set for a platformer, RPG, action game, shooter or NPC. Each move becomes a tagged animation with a suggested number of frames and timing, one per direction where it matters. **Animation → Add Character Moves…** adds more later.
 - **Slices** (**Pixel → Slices**) mark hitboxes, hurtboxes, pivots and 9-slice panels, on every frame or just some. They show over the canvas, keep up when frames are added, moved or mirrored, and are saved in `.mgn` and Aseprite files and in the sprite sheet JSON (`meta.slices`), keyed to the exported frames.
+- **Duplicate Slice** copies a slice with its boxes on every frame, and **Copy Slice Box** / **Paste Slice Box** carry a slice's box from one frame to another (the Slices dialog has both too). Slices move with the sprite when you change its image or canvas size, crop, trim, rotate or flip it.
 - **Reference layers** (**Layer → Reference Layer**) hold a sketch, a photo or a size guide that shows while you draw but is left out of exports, sprite sheets and flattening. Merging leaves them as they are, under the merged art.
 - The **Animation Preview** panel plays the animation at its real speed and size while you draw: the current tag, all frames or one tag, at 1–8× or fitted. With Tile Preview on, it shows the tile repeated.
 - **Godot**: sprite sheets can come with a SpriteFrames resource (`.tres`), with one animation per tag, ready for AnimatedSprite2D.
@@ -65,6 +67,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - **Align Frames** lines a sprite up across frames, by default by its feet and middle, against the first frame or the canvas, so it stops jittering. Layers drawn the same on every frame, such as a ground shadow, stay where they are.
 - Onion skin shows the frames before and after, tinted red and blue, behind what you draw.
 - Layers can have their own pixels on each frame, or show the same pixels on every frame (**Layer → Same on All Frames**), which suits backgrounds.
+- **Cel opacity** (**Animation → Cel Properties…**, or double-click a cel in the timeline) fades a layer on the chosen frames, on top of the layer's own opacity, as in Aseprite. The timeline shows it under the frames. The Animation Preview, onion skin, sprite sheets and GIF and PNG animations use it, and `.mgn` and Aseprite files keep it.
 - Filters and adjustments can be applied to a layer on every frame at once.
 - **Export Sprite Sheet** lays the frames out in a row, a column, a grid, one row per tag, or **packed** close together: trimmed to what is drawn, with repeated frames stored once and edges extruded, so a game that smooths the sheet doesn't pick up colours from the next frame. Any whole-number scale, with spacing and borders. A data file comes with it: JSON in the Aseprite format, or a Godot SpriteFrames resource (see **Game art**).
 - **Export Animation** as an animated GIF or an animated PNG (full transparency and every colour), with a preview, looping forever or played once.
@@ -153,7 +156,7 @@ npm run dev        # the editor in a browser at http://localhost:5173
 npm run dev:app    # the editor in Electron, with hot reload
 npm test           # unit tests
 npm run typecheck
-npm run build && npm run test:e2e   # launches the built app: core flow, crash recovery, animation, game art, sprite tools, tutorials and drawing tools
+npm run build && npm run test:e2e   # launches the built app: core flow, crash recovery, animation, game art, sprite tools, tutorials, drawing tools, and cels and text
 npm run dist       # builds the Windows installer into release/
 ```
 

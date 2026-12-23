@@ -291,6 +291,7 @@ export class LayersPanel implements PanelContent {
     const meta: string[] = [];
     if (l.blend !== 'normal') meta.push(BLEND_MODES.find((b) => b.id === l.blend)?.label ?? l.blend);
     if (l.opacity < 1) meta.push(`${Math.round(l.opacity * 100)}%`);
+    if (isRaster(l) && l.celOpacity < 1) meta.push(`Cel ${Math.round(l.celOpacity * 100)}%`);
     const nameBox = h('div', { class: 'lr-text' }, name, meta.length ? h('div', { class: 'lr-meta' }, meta.join(' · ')) : null);
     const row = h('div', { class: `layer-row${active ? ' active' : ''}${l.visible ? '' : ' hidden-layer'}`, dataset: { id: l.id } }, eye, thumb, maskEl, nameBox, flags);
     row.addEventListener('pointerdown', (e) => this.onRowDown(e, doc, l, index, row));

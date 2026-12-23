@@ -9,8 +9,10 @@ import type { Rect } from '../../core/geom';
 import { isRaster, type RasterLayer } from '../../core/layer';
 import { frameBoxes, steadyLayers } from '../../core/ops';
 import {
+  duplicateSlice,
   hideSliceOn,
   newSliceKey,
+  pasteBoxInto,
   setSliceKey,
   shownFramesText,
   SLICE_KINDS,
@@ -26,7 +28,7 @@ import { highlightSlice } from '../../view/sliceoverlay';
 import { Dialog, row } from '../dialog';
 import { h, replace as fill } from '../dom';
 import { toast } from '../feedback';
-import { checkbox, NumberField, segmented } from '../widgets';
+import { checkbox, Dropdown, NumberField, segmented } from '../widgets';
 
 const KIND_ORDER: SliceKind[] = ['hitbox', 'hurtbox', 'pivot', 'nine', 'box'];
 const KIND_SHORT: Record<SliceKind, string> = { hitbox: 'Hitbox', hurtbox: 'Hurtbox', pivot: 'Pivot', nine: '9-Slice', box: 'Box' };
@@ -67,6 +69,13 @@ function startBox(d: Doc): { box: Rect; from: string } {
 }
 
 const fieldOpts = (value: number, min: number, onChange: (v: number) => void) => ({ value, min, max: 99_999, step: 1, width: 54, onChange });
+
+/** The slice picked last in the Slices dialog, per document: the slice commands act on it. */
+const lastPicked = new WeakMap<Doc, string>();
+/** A slice's box on one frame, copied to paste on another (Copy Box and Paste Box). */
+let boxClip: { slice: string; name: string; box: Rect } | null = null;
+
+const boxText = (b: Rect) => `X ${b.x}, Y ${b.y}, ${b.w} × ${b.h}`;
 
 /**
  * The New Slice dialog. With `into`, the slice is only made and handed back (the Slices dialog adds it to its own
@@ -189,6 +198,16 @@ export async function slicesDialog(d: Doc): Promise<void> {
     picked = s.id;
     render();
   });
+  const dupBtn = h('button', { class: 'btn', type: 'button', dataset: { tip: 'Make a copy of the slice, with the same boxes on the same frames' } }, 'Duplicate');
+  dupBtn.addEventListener('click', () => {
+    const s = work.find((x) => x.id === picked);
+    if (!s) return;
+    const copy = duplicateSlice(s, work, uid('S'));
+    const i = work.indexOf(s);
+    work = [...work.slice(0, i + 1), copy, ...work.slice(i + 1)];
+    picked = copy.id;
+    render();
+  });
   const delBtn = h('button', { class: 'btn danger', type: 'button' }, 'Delete');
   delBtn.addEventListener('click', () => {
     if (!picked) return;
@@ -227,7 +246,7 @@ export async function slicesDialog(d: Doc): Promise<void> {
       ),
       work.length ? null : h('div', { class: 'slc-empty' }, 'No slices yet. Select an area on the canvas, then press New Slice.'),
     );
-    delBtn.disabled = !picked;
+    delBtn.disabled = dupBtn.disabled = !picked;
   };
 
   const renderProps = () => {
@@ -317,6 +336,24 @@ export async function slicesDialog(d: Doc): Promise<void> {
       else if (shown) replace(setSliceKey(cur, frame, stripFrame(shown), sc, n()));
       render();
     });
+    // a box copied on one frame and pasted on another (or into another slice), where "Changes go to" says
+    const copyBox = h('button', { class: 'btn small', type: 'button', dataset: { keep: 'copy-box', tip: key ? 'Copy the box on this frame, to paste on another frame' : 'It has no box on this frame to copy' } }, 'Copy Box');
+    copyBox.disabled = !key;
+    copyBox.addEventListener('click', () => {
+      // the box as it is now: the fields may have changed it since the panel was drawn
+      const k = sliceAt(latest(), frame);
+      if (!k) return;
+      boxClip = { slice: s.id, name: latest().name, box: { x: k.x, y: k.y, w: k.w, h: k.h } };
+      render();
+    });
+    const clip = boxClip;
+    const pasteBox = h('button', { class: 'btn small', type: 'button', dataset: { keep: 'paste-box', tip: clip ? `Put the box copied from "${clip.name}" here (${boxText(clip.box)})` : 'Copy a box first' } }, 'Paste Box');
+    pasteBox.disabled = !clip;
+    pasteBox.addEventListener('click', () => {
+      if (!clip) return;
+      replace(pasteBoxInto(latest(), frame, clip.box, scopes.get(s.id) ?? scope, n()));
+      render();
+    });
     const scopeSeg = segmented(SCOPE_CHOICES, scope, (v) => scopes.set(s.id, v));
 
     // the 9-slice middle and the pivot are the same on every frame, inside each frame's box
@@ -391,7 +428,7 @@ export async function slicesDialog(d: Doc): Promise<void> {
       row('Colour', chips),
       h('div', { class: 'slc-sub' }, key ? `Box on frame ${frame + 1}` : `Hidden on frame ${frame + 1}`, when),
       shown ? boxRow : null,
-      h('div', { class: 'slc-actions' }, useSel, hideShow),
+      h('div', { class: 'slc-actions' }, useSel, hideShow, copyBox, pasteBox),
       n() > 1 ? row('Changes go to', scopeSeg.el) : null,
       h('div', { class: 'slc-sub' }, 'Middle and pivot'),
       h('div', { class: 'slc-toggle' }, nineBox.el),
@@ -405,6 +442,7 @@ export async function slicesDialog(d: Doc): Promise<void> {
   const render = () => {
     // a control that rebuilds the panel keeps the keyboard: its new copy takes the focus back
     const keep = (document.activeElement as HTMLElement | null)?.dataset?.keep;
+    if (picked) lastPicked.set(d, picked);
     renderList();
     renderProps();
     prevBtn.disabled = nextBtn.disabled = n() < 2;
@@ -420,7 +458,7 @@ export async function slicesDialog(d: Doc): Promise<void> {
     h(
       'div',
       { class: 'slc-main' },
-      h('div', { class: 'slc-left' }, list, h('div', { class: 'slc-list-btns' }, newBtn, delBtn)),
+      h('div', { class: 'slc-left' }, list, h('div', { class: 'slc-list-btns' }, newBtn, dupBtn, delBtn)),
       h('div', { class: 'slc-right' }, h('div', { class: 'slc-nav' }, prevBtn, frameLabel, nextBtn), props),
     ),
   );
@@ -436,6 +474,76 @@ export async function slicesDialog(d: Doc): Promise<void> {
     const next = work;
     d.structural('Edit Slices', () => (d.slices = next), 'slice', 0);
   } else d.events.emit('slices', undefined);
+}
+
+// ---------- slice commands (Pixel › Slices) ----------
+
+/**
+ * The slice a command acts on: the one picked last in the Slices dialog, else the only one; with several and
+ * none picked yet, the user picks it.
+ */
+async function commandSlice(d: Doc, title: string, what: string): Promise<Slice | null> {
+  if (!d.slices.length) {
+    toast('This sprite has no slices yet. Pixel › Slices › New Slice makes one.');
+    return null;
+  }
+  const last = d.slices.find((s) => s.id === lastPicked.get(d));
+  if (last) return last;
+  if (d.slices.length === 1) return d.slices[0];
+  let id = d.slices[0].id;
+  const dlg = new Dialog<boolean>(title, { icon: 'slice', width: 380 });
+  const dd = new Dropdown<string>(d.slices.map((s) => ({ value: s.id, label: s.name })), id, (v) => (id = v), 220);
+  dlg.add(row('Slice', dd.el), h('div', { class: 'form-hint' }, `Pick the slice ${what}. The slice you pick in the Slices dialog is used next time.`));
+  dlg.button('Cancel', false);
+  dlg.button('OK', true, { primary: true });
+  if (!(await dlg.open())) return null;
+  lastPicked.set(d, id);
+  return d.slices.find((s) => s.id === id) ?? null;
+}
+
+/** Duplicate Slice: a copy with the same boxes on the same frames, as one undoable step. */
+export async function duplicateSliceCommand(d: Doc) {
+  const s = await commandSlice(d, 'Duplicate Slice', 'to duplicate');
+  if (!s) return;
+  const copy = duplicateSlice(s, d.slices, uid('S'));
+  d.structural('Duplicate Slice', () => d.slices.splice(d.slices.indexOf(s) + 1, 0, copy), 'slice', 0);
+  lastPicked.set(d, copy.id);
+  if (!settings.showSlices) {
+    settings.showSlices = true;
+    saveSettings();
+  }
+  toast(`Made "${copy.name}", a copy of "${s.name}". Pixel › Slices › Slices… changes it.`, 'ok');
+}
+
+/** Copy Slice Box: the slice's box on this frame, to paste on another frame. */
+export async function copySliceBoxCommand(d: Doc) {
+  const s = await commandSlice(d, 'Copy Slice Box', 'whose box to copy');
+  if (!s) return;
+  const k = sliceAt(s, d.frameIndex);
+  if (!k) {
+    toast(`"${s.name}" has no box on frame ${d.frameIndex + 1}. Go to a frame where it shows, then copy.`);
+    return;
+  }
+  boxClip = { slice: s.id, name: s.name, box: { x: k.x, y: k.y, w: k.w, h: k.h } };
+  toast(`Copied the box of "${s.name}" on frame ${d.frameIndex + 1} (${boxText(boxClip.box)}). Go to another frame and use Paste Slice Box.`, 'ok');
+}
+
+export const sliceBoxCopied = () => boxClip !== null;
+
+/** Paste Slice Box: the copied box on this frame only, in the slice it came from (one undoable step). */
+export function pasteSliceBoxCommand(d: Doc) {
+  const clip = boxClip;
+  if (!clip) return;
+  const s = d.slices.find((x) => x.id === clip.slice);
+  if (!s) {
+    toast(`The slice "${clip.name}" isn't in this sprite. To put the box into another slice, use Paste Box in Pixel › Slices › Slices….`);
+    return;
+  }
+  const before = JSON.stringify(s);
+  d.updateSlice(s.id, (x) => pasteBoxInto(x, d.frameIndex, clip.box, 'only', d.frames.length), 'Paste Slice Box');
+  const after = d.slices.find((x) => x.id === s.id);
+  if (JSON.stringify(after) === before) toast(`"${s.name}" already has that box on frame ${d.frameIndex + 1}.`);
+  else toast(`Pasted the box into "${s.name}" on frame ${d.frameIndex + 1}.`, 'ok');
 }
 
 const stripFrame = (k: SliceKey): Omit<SliceKey, 'frame'> => {

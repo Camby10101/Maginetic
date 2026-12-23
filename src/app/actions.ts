@@ -51,8 +51,9 @@ import { toast } from '../ui/feedback';
 import type { MenuItem } from '../ui/menu';
 import { NumberField } from '../ui/widgets';
 import { frameDurationDialog, gifDialog, importSheetDialog, onionDialog, pngSequenceDialog, spriteSheetDialog, tagDialog } from '../ui/dialogs/animation';
+import { celPropertiesDialog } from '../ui/dialogs/cel';
 import { characterDialog, mirrorTagDialog } from '../ui/dialogs/character';
-import { newSliceDialog, slicesDialog } from '../ui/dialogs/slices';
+import { copySliceBoxCommand, duplicateSliceCommand, newSliceDialog, pasteSliceBoxCommand, sliceBoxCopied, slicesDialog } from '../ui/dialogs/slices';
 import { restorePixelSizeDialog } from '../ui/dialogs/pixelsize';
 import { alignFramesDialog } from '../ui/dialogs/align';
 import { openCommandPalette } from '../ui/cmdpalette';
@@ -644,6 +645,12 @@ export function registerCommands() {
     },
     { id: 'anim.duration', label: 'Frame Duration…', icon: 'film', enabled: hasDoc, run: op((d) => frameDurationDialog(d, selectedFrames(d))) },
     {
+      id: 'anim.celProps',
+      label: 'Cel Properties…',
+      enabled: () => isRaster(app.doc?.active ?? null),
+      run: op((d) => isRaster(d.active) && celPropertiesDialog(d, d.active, selectedFrames(d))),
+    },
+    {
       id: 'anim.reverse',
       label: 'Reverse Frames',
       enabled: () => !!app.doc && selectedFrames(app.doc).length > 1,
@@ -668,6 +675,9 @@ export function registerCommands() {
     { id: 'anim.addMoves', label: 'Add Character Moves…', icon: 'character', enabled: hasDoc, run: () => characterDialog('add') },
     { id: 'slice.new', label: 'New Slice…', icon: 'slice', enabled: hasDoc, run: () => newSliceDialog(app.doc!) },
     { id: 'slice.manage', label: 'Slices…', enabled: hasDoc, run: () => slicesDialog(app.doc!) },
+    { id: 'slice.duplicate', label: 'Duplicate Slice', icon: 'duplicate', enabled: () => !!app.doc?.slices.length, run: op((d) => duplicateSliceCommand(d)) },
+    { id: 'slice.copyBox', label: 'Copy Slice Box', icon: 'copy', enabled: () => !!app.doc?.slices.length, run: op((d) => copySliceBoxCommand(d)) },
+    { id: 'slice.pasteBox', label: 'Paste Slice Box', icon: 'paste', enabled: () => !!app.doc?.slices.length && sliceBoxCopied(), run: op((d) => pasteSliceBoxCommand(d)) },
     {
       id: 'view.slices',
       label: 'Show Slices',
@@ -1027,7 +1037,11 @@ export const MENUS: MenuDef[] = [
       item('view.tilePreview'),
       item('view.wrapPaint'),
       { label: 'Symmetry', icon: 'symmetry', submenu: symmetryItems },
-      { label: 'Slices', icon: 'slice', submenu: () => [item('slice.new'), item('slice.manage'), sep, item('view.slices')] },
+      {
+        label: 'Slices',
+        icon: 'slice',
+        submenu: () => [item('slice.new'), item('slice.manage'), sep, item('slice.duplicate'), item('slice.copyBox'), item('slice.pasteBox'), sep, item('view.slices')],
+      },
       sep,
       item('pixel.paletteSwap'),
       item('pixel.colorRamp'),
@@ -1064,6 +1078,7 @@ export const MENUS: MenuDef[] = [
       item('anim.newEmptyFrame'),
       item('anim.deleteFrame'),
       item('anim.duration'),
+      item('anim.celProps'),
       item('anim.reverse'),
       item('anim.alignFrames'),
       sep,

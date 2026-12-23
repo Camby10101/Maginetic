@@ -63,6 +63,16 @@ export interface TextStyle {
   lineHeight: number;
   letterSpacing: number;
   antialias: boolean;
+  /** An outline drawn outside the letters, this many pixels wide (1–4); 0 or missing: none. */
+  outline?: number;
+  /** The outline's colour, '#rrggbb' (black when missing). */
+  outlineColor?: string;
+  /** A drop shadow: the letters and their outline again, moved by (shadowX, shadowY), under them. */
+  shadow?: boolean;
+  shadowX?: number;
+  shadowY?: number;
+  /** The shadow's colour, '#rrggbb' (black when missing). */
+  shadowColor?: string;
 }
 
 export type AdjustmentType =
@@ -147,6 +157,8 @@ export interface Cel {
   mask: LayerMask | null;
   kind: 'raster' | 'text';
   text: TextStyle | null;
+  /** The cel's own opacity (0–1), on top of the layer's, as in Aseprite's Cel Properties. Missing: 1. */
+  opacity?: number;
 }
 
 export class RasterLayer extends LayerBase {
@@ -164,6 +176,8 @@ export class RasterLayer extends LayerBase {
    */
   animated = true;
   cels = new Map<string, Cel>();
+  /** The current cel's opacity (0–1), multiplied with the layer's. A shared layer has one cel, so one value. */
+  celOpacity = 1;
 
   constructor(name: string, w: number, h: number, x = 0, y = 0) {
     super(name);
@@ -273,6 +287,7 @@ export function duplicateLayer(l: Layer): Layer {
   if (l.mask) d.mask = cloneMask(l.mask);
   // the other frames come along; the current frame's entry may be stale (the layer's own fields
   // are the truth for it), so the copy just made stands in for it
+  d.celOpacity = l.celOpacity;
   d.animated = l.animated;
   for (const [id, c] of l.cels) d.cels.set(id, c.canvas === l.canvas ? celOf(d) : cloneCel(c));
   return d;
@@ -280,7 +295,7 @@ export function duplicateLayer(l: Layer): Layer {
 
 /** The layer's current pixels as a cel. */
 export function celOf(l: RasterLayer): Cel {
-  return { canvas: l.canvas, x: l.x, y: l.y, mask: l.mask, kind: l.kind, text: l.text };
+  return { canvas: l.canvas, x: l.x, y: l.y, mask: l.mask, kind: l.kind, text: l.text, opacity: l.celOpacity };
 }
 
 /** Loads a cel into the layer's own fields. `touch` bumps the version (thumbnails refresh). */
@@ -292,6 +307,7 @@ export function applyCel(l: RasterLayer, c: Cel, touch = true) {
   l.mask = c.mask;
   l.kind = c.kind;
   l.text = c.text;
+  l.celOpacity = c.opacity ?? 1;
   if (touch) l.touch();
 }
 
@@ -311,7 +327,7 @@ export function emptyCel(): Cel {
 export function cloneCel(c: Cel): Cel {
   const k = createCanvas(c.canvas.width, c.canvas.height);
   k.ctx.drawImage(c.canvas, 0, 0);
-  return { canvas: k.canvas, x: c.x, y: c.y, mask: c.mask ? cloneMask(c.mask) : null, kind: c.kind, text: c.text ? { ...c.text, color: { ...c.text.color } } : null };
+  return { canvas: k.canvas, x: c.x, y: c.y, mask: c.mask ? cloneMask(c.mask) : null, kind: c.kind, text: c.text ? { ...c.text, color: { ...c.text.color } } : null, opacity: c.opacity };
 }
 
 /** Origin (doc coords) of the pixels a mask covers. */

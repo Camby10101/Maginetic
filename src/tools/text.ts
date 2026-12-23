@@ -1,11 +1,15 @@
 // Type tool: click to add text, click a type layer to edit it. Text is edited in place
 // through a transparent textarea laid exactly over the rendered layer.
 import type { App } from '../app/app';
-import { toolOptions } from '../app/settings';
+import { saveSettings, toolOptions } from '../app/settings';
+import { createCanvas } from '../core/canvas';
+import { parseHex, toHex } from '../core/color';
 import type { Doc } from '../core/doc';
 import { FnEntry } from '../core/history';
-import { isRaster, RasterLayer, type TextStyle } from '../core/layer';
-import { ensureFont, fontString, FONTS, layoutText, renderText, textAnchor } from '../core/text';
+import { isRaster, RasterLayer, type LayerMask, type TextStyle } from '../core/layer';
+import { ensureFont, fontString, FONTS, layerTextAnchor, layoutText, renderText } from '../core/text';
+import { MAX_OUTLINE, MAX_SHADOW_OFFSET } from '../core/textfx';
+import { pickColor } from '../ui/colorpicker';
 import { h } from '../ui/dom';
 import type { CanvasView } from '../view/view';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
@@ -17,17 +21,22 @@ interface TextState {
   y: number;
   kind: 'raster' | 'text';
   text: TextStyle | null;
+  /** The mask moves with the text's canvas (an outline makes it bigger), so it is part of the state. */
+  mask: LayerMask | null;
 }
 
-const snapshot = (l: RasterLayer): TextState => ({ name: l.name, canvas: l.canvas, x: l.x, y: l.y, kind: l.kind, text: l.text ? { ...l.text, color: { ...l.text.color } } : null });
+const snapshot = (l: RasterLayer): TextState => ({ name: l.name, canvas: l.canvas, x: l.x, y: l.y, kind: l.kind, text: l.text ? { ...l.text, color: { ...l.text.color } } : null, mask: l.mask });
 
 function restore(doc: Doc, l: RasterLayer, s: TextState) {
   l.name = s.name;
-  l.setCanvas(s.canvas, s.x, s.y, l.mask);
+  l.setCanvas(s.canvas, s.x, s.y, s.mask);
   l.kind = s.kind;
   l.text = s.text ? { ...s.text, color: { ...s.text.color } } : null;
   doc.structureChanged();
 }
+
+/** The outline and shadow settings: they go onto the layer together, so it gets the colours the bar shows. */
+const FX_KEYS = ['outline', 'outlineColor', 'shadow', 'shadowX', 'shadowY', 'shadowColor'];
 
 const IDLE_HINT = 'Click to add text, or click a type layer to edit it. Esc or Ctrl+Enter finishes.';
 const TYPING_HINT = 'Typing. Esc or Ctrl+Enter finishes; clicking outside the text also commits it.';
@@ -39,8 +48,9 @@ export class TextTool extends Tool {
   readonly group = 'text';
   hint = IDLE_HINT;
   cursor = 'text';
-  opts: Record<string, any> = toolOptions('text', { font: 'Arial', size: 48, bold: false, italic: false, align: 'left' as 'left' | 'center' | 'right', antialias: true, lineHeight: 1.2, letterSpacing: 0 });
-  private edit: { doc: Doc; layer: RasterLayer; before: TextState | null; anchor: { x: number; y: number }; index: number } | null = null;
+  opts: Record<string, any> = toolOptions('text', { font: 'Arial', size: 48, bold: false, italic: false, align: 'left' as 'left' | 'center' | 'right', antialias: true, lineHeight: 1.2, letterSpacing: 0, outline: 0, outlineColor: '#000000', shadow: false, shadowX: 1, shadowY: 1, shadowColor: '#000000' });
+  private edit: { doc: Doc; layer: RasterLayer; before: TextState | null; anchor: { x: number; y: number }; index: number; mask: { mask: LayerMask; x: number; y: number } | null } | null = null;
+  private swatches = new Map<string, HTMLButtonElement>();
   private area: HTMLTextAreaElement | null = null;
   private offView: (() => void) | null = null;
   private offColors: (() => void) | null = null;
@@ -64,7 +74,45 @@ export class TextTool extends Tool {
       { type: 'number', key: 'lineHeight', label: 'Leading', min: 0.5, max: 4, step: 0.05 },
       { type: 'number', key: 'letterSpacing', label: 'Tracking', min: -50, max: 200, unit: 'px' },
       { type: 'check', key: 'antialias', label: 'Smooth', tip: 'Turn off for crisp pixel text' },
+      { type: 'sep' },
+      { type: 'number', key: 'outline', label: 'Outline', min: 0, max: MAX_OUTLINE, unit: 'px', tip: 'Draw an outline this wide around the letters (0 for none)' },
+      { type: 'custom', render: () => this.swatch('outlineColor', 'Outline Color', 'Pick the outline color') },
+      { type: 'check', key: 'shadow', label: 'Shadow', tip: 'Add a drop shadow under the letters' },
+      ...(this.opts.shadow
+        ? ([
+            { type: 'custom', render: () => this.swatch('shadowColor', 'Shadow Color', 'Pick the shadow color') },
+            { type: 'number', key: 'shadowX', label: 'X', min: -MAX_SHADOW_OFFSET, max: MAX_SHADOW_OFFSET, unit: 'px', tip: 'Move the shadow left or right' },
+            { type: 'number', key: 'shadowY', label: 'Y', min: -MAX_SHADOW_OFFSET, max: MAX_SHADOW_OFFSET, unit: 'px', tip: 'Move the shadow up or down' },
+          ] as OptSpec[])
+        : []),
     ];
+  }
+
+  /** A colour button for the outline or shadow, in the options bar. */
+  private swatch(key: 'outlineColor' | 'shadowColor', title: string, tip: string): HTMLElement {
+    const b = h('button', { class: 'swatch-btn', type: 'button', tabIndex: -1, dataset: { tip } });
+    b.style.background = this.opts[key];
+    b.addEventListener('click', async () => {
+      const before = String(this.opts[key]);
+      const c = await pickColor(parseHex(before) ?? { r: 0, g: 0, b: 0 }, title, (live) => this.setColor(key, toHex(live)));
+      this.setColor(key, c ? toHex(c) : before);
+      this.area?.focus();
+    });
+    this.swatches.set(key, b);
+    return h('div', { class: 'opt' }, b);
+  }
+
+  private setColor(key: 'outlineColor' | 'shadowColor', v: string) {
+    if (this.opts[key] !== v) {
+      this.opts[key] = v;
+      saveSettings();
+      this.applyOption(key);
+    }
+    this.paintSwatches();
+  }
+
+  private paintSwatches() {
+    for (const [k, b] of this.swatches) b.style.background = this.opts[k];
   }
 
   get busy() {
@@ -84,6 +132,12 @@ export class TextTool extends Tool {
       lineHeight: o.lineHeight,
       letterSpacing: o.letterSpacing,
       antialias: o.antialias,
+      outline: o.outline,
+      outlineColor: o.outlineColor,
+      shadow: o.shadow,
+      shadowX: o.shadowX,
+      shadowY: o.shadowY,
+      shadowColor: o.shadowColor,
     };
   }
 
@@ -127,13 +181,18 @@ export class TextTool extends Tool {
     const s = layer.text!;
     // the options bar shows the layer's settings while editing
     Object.assign(this.opts, { font: s.font, size: s.size, bold: s.bold, italic: s.italic, align: s.align, antialias: s.antialias, lineHeight: s.lineHeight, letterSpacing: s.letterSpacing });
+    // a layer without an outline or shadow keeps the bar's colours, ready for when one is turned on
+    const o = this.opts;
+    Object.assign(o, { outline: s.outline ?? 0, outlineColor: s.outlineColor ?? o.outlineColor, shadow: !!s.shadow, shadowX: s.shadowX ?? o.shadowX, shadowY: s.shadowY ?? o.shadowY, shadowColor: s.shadowColor ?? o.shadowColor });
     this.app.events.emit('options', this.id);
+    this.paintSwatches();
     this.edit = {
       doc,
       layer,
       before: isNew ? null : snapshot(layer),
-      anchor: anchor ?? textAnchor(s, layer.x, layer.y),
+      anchor: anchor ?? layerTextAnchor(s, layer.canvas, layer.x, layer.y),
       index: doc.indexOf(layer),
+      mask: layer.mask ? { mask: layer.mask, x: layer.x, y: layer.y } : null,
     };
     const area = h('textarea', { class: 'text-editor', spellcheck: false, wrap: 'off' });
     area.value = s.text;
@@ -171,10 +230,30 @@ export class TextTool extends Tool {
     const s = e.layer.text!;
     s.text = this.area.value;
     const r = renderText(s, e.anchor.x, e.anchor.y);
-    e.layer.setCanvas(r.canvas, r.x, r.y, e.layer.mask);
+    e.layer.setCanvas(r.canvas, r.x, r.y, this.movedMask(r.canvas, r.x, r.y));
     e.layer.name = s.text.trim() ? s.text.trim().split('\n')[0].slice(0, 32) : 'Text';
     e.doc.structureChanged();
     this.place();
+  }
+
+  /**
+   * The mask as it was when editing began, laid onto the text's new canvas: it stays where it was
+   * on the page, and room the text has grown into is revealed, as when a layer grows.
+   */
+  private movedMask(c: HTMLCanvasElement, x: number, y: number): LayerMask | null {
+    const e = this.edit!;
+    const cur = e.layer.mask;
+    const b = e.mask;
+    if (!b || !cur) return cur;
+    const fits = (m: LayerMask, mx: number, my: number) => mx === x && my === y && m.canvas.width === c.width && m.canvas.height === c.height;
+    if (fits(b.mask, b.x, b.y)) return b.mask;
+    if (fits(cur, e.layer.x, e.layer.y)) return cur;
+    const m = createCanvas(c.width, c.height);
+    m.ctx.fillStyle = '#000';
+    m.ctx.fillRect(0, 0, c.width, c.height);
+    m.ctx.clearRect(b.x - x, b.y - y, b.mask.canvas.width, b.mask.canvas.height);
+    m.ctx.drawImage(b.mask.canvas, b.x - x, b.y - y);
+    return { canvas: m.canvas, ctx: m.ctx, enabled: cur.enabled };
   }
 
   /** Positions the textarea over the text in screen space. */
@@ -202,10 +281,17 @@ export class TextTool extends Tool {
   }
 
   optionChanged(key: string) {
+    this.applyOption(key);
+    this.area?.focus();
+  }
+
+  /** Puts a changed option onto the layer being edited. */
+  private applyOption(key: string) {
     const e = this.edit;
     if (!e) return;
     const s = e.layer.text!;
     (s as unknown as Record<string, unknown>)[key] = this.opts[key];
+    if (FX_KEYS.includes(key)) for (const k of FX_KEYS) (s as unknown as Record<string, unknown>)[k] = this.opts[k];
     if (key === 'align') {
       // keep the text where it is when the alignment changes
       const L = layoutText(s);
@@ -214,7 +300,6 @@ export class TextTool extends Tool {
     }
     void ensureFont(s).then(() => this.rerender());
     this.rerender();
-    this.area?.focus();
   }
 
   overlay(ctx: CanvasRenderingContext2D, view: CanvasView) {
