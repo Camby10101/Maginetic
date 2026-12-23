@@ -12,9 +12,13 @@
 //      checks, Restore Pixel Size and Align Frames.
 //   6. Tutorials: the welcome screen's starter characters, the Tutorials window (Shift+F1, steps, a playing
 //      picture, Try it), the Tutorials menu, the hero starter and a new character drawn over the base body.
+//   7. Cels and text: a type layer with an outline and a drop shadow, a mask and an adjustment layer over it, Free
+//      Transform, cel opacity from the Animation menu and the timeline, slices duplicated, boxes copied between
+//      frames and slices following whole-image changes, a sprite sheet, an animated PNG, and .mgn, Aseprite and PSD
+//      round trips.
 // Needs a build first: `npm run build && npm run test:e2e`.
-// `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites` or `... tutorials`
-// runs one scenario.
+// `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials` or
+// `... cels` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1258,12 +1262,609 @@ async function tutorials() {
   }
 }
 
+// ---------- 7. cels and text ----------
+
+async function celsText() {
+  console.log('\ncels and text');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  /** An item of the open menus, by its whole label. */
+  const menuItem = (name) => page.locator('.menu .menu-item', { has: page.locator('.mi-label', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) });
+  /** Clicks a menu of the menu bar, then each item in turn (a submenu opens on its click). */
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  /** Runs a command by typing into the command palette. */
+  const palette = async (text) => {
+    await page.keyboard.press('Control+Shift+p');
+    await page.locator('.cmdp-input').fill(text);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.cmdp-layer', { state: 'detached' });
+  };
+  /** Types a number into a field of the options bar, by its label, and presses Enter. */
+  const setOpt = async (label, v) => {
+    const f = page.locator('.optionsbar .opt', { has: page.locator('.opt-label', { hasText: new RegExp(`^${label}$`) }) }).locator('input.num');
+    await f.fill(String(v));
+    await f.press('Enter');
+  };
+  const optValue = (label) => page.locator('.optionsbar .opt', { has: page.locator('.opt-label', { hasText: new RegExp(`^${label}$`) }) }).locator('input.num').inputValue();
+  /** Picks a colour by its hex code in the colour picker the button opens. */
+  const pickHex = async (button, hex) => {
+    await button.click();
+    await page.waitForSelector('.dialog .cp-hex');
+    await page.locator('.dialog .cp-hex').fill(hex);
+    await page.locator('.dialog .cp-hex').press('Enter');
+    await dialogButton('OK').click();
+    await page.waitForSelector('.dialog', { state: 'detached' });
+  };
+  /** Clicks a document pixel once the view has stopped moving. */
+  const clickDoc = async (x, y) => {
+    const where = () =>
+      page.evaluate(() => {
+        const r = document.querySelector('.viewport').getBoundingClientRect();
+        const v = window.__maginetic.view;
+        return JSON.stringify([r.x, r.y, r.width, r.height, v.toScreen(0, 0), v.toScreen(1, 1)]);
+      });
+    for (let i = 0, last = ''; i < 30; i++) {
+      const now = await where();
+      if (now === last) break;
+      last = now;
+      await page.waitForTimeout(60);
+    }
+    const box = await page.locator('.viewport').boundingBox();
+    const p = await page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x + 0.5, y + 0.5]);
+    await page.mouse.click(box.x + p.x, box.y + p.y);
+  };
+  /** Waits for the on-canvas text editor to take the keyboard. */
+  const editor = async () => {
+    await page.waitForSelector('textarea.text-editor');
+    await page.waitForFunction(() => document.activeElement?.classList.contains('text-editor'));
+  };
+  /** Finishes typing with Esc. */
+  const commitText = async () => {
+    await page.locator('textarea.text-editor').focus();
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('textarea.text-editor', { state: 'detached' });
+  };
+  const typeTool = async () => {
+    await page.keyboard.press('t');
+    await until(page, async () => (await info())?.tool === 'text');
+  };
+  /** The type layer (else the active layer): its type, place, mask and cel opacity on every frame, and the slices. */
+  const info = () =>
+    page.evaluate(() => {
+      const a = window.__maginetic;
+      const d = a.doc;
+      if (!d) return null;
+      const l = d.layers.find((x) => x.kind === 'text') ?? d.active;
+      const r = l && l.kind !== 'adjustment' ? l : null;
+      const textOn = (f) => (!r ? null : f.id === d.loadedFrameId || !r.animated ? r.text : (r.cels.get(f.id)?.text ?? null));
+      const box = (k) => (k.w && k.h ? [k.x, k.y, k.w, k.h] : null);
+      return {
+        name: d.name,
+        w: d.width,
+        h: d.height,
+        frames: d.frames.length,
+        index: d.frameIndex,
+        layers: d.layers.map((x) => x.name),
+        tool: a.tool.id,
+        opts: { ...a.tool.opts },
+        layer: l?.name,
+        kind: l?.kind,
+        text: r?.text ? { ...r.text, color: undefined } : null,
+        outlines: d.frames.map((f) => textOn(f)?.outline ?? null),
+        box: r ? [r.x, r.y, r.canvas.width, r.canvas.height] : null,
+        mask: r?.mask ? [r.mask.canvas.width, r.mask.canvas.height] : null,
+        cels: r ? d.frames.map((_, i) => Math.round(d.celOpacityAt(r, i) * 1000) / 1000) : [],
+        slices: d.slices.map((s) => ({ name: s.name, boxes: d.frames.map((_, i) => { const k = s.keys.filter((q) => q.frame <= i).pop(); return k ? box(k) : null; }) })),
+      };
+    });
+  /** The type layer's own pixels by colour (letters black, outline red, shadow blue), with checks of their shape. */
+  const textPixels = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      const l = d.layers.find((x) => x.kind === 'text') ?? d.active;
+      const { width: w, height: h } = l.canvas;
+      const px = l.ctx.getImageData(0, 0, w, h).data;
+      const r = l.text?.outline ?? 0;
+      const sx = l.text?.shadow ? l.text.shadowX : 0;
+      const sy = l.text?.shadow ? l.text.shadowY : 0;
+      const kind = (x, y) => {
+        if (x < 0 || y < 0 || x >= w || y >= h) return '';
+        const i = (y * w + x) * 4;
+        if (!px[i + 3]) return '';
+        const c = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
+        return c === 0 ? 'letter' : c === 0xff0000 ? 'outline' : c === 0x0000ff ? 'shadow' : 'other';
+      };
+      const around = (x, y, k) => {
+        const s = [];
+        for (let dy = -k; dy <= k; dy++) for (let dx = -k; dx <= k; dx++) if (dx || dy) s.push(kind(x + dx, y + dy));
+        return s;
+      };
+      const out = { letter: 0, outline: 0, shadow: 0, other: 0, partial: 0, open: 0, loose: 0, stray: 0, sample: {} };
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const k = kind(x, y);
+          if (!k) continue;
+          out[k]++;
+          if (px[(y * w + x) * 4 + 3] !== 255) out.partial++;
+          out.sample[k] ??= [l.x + x, l.y + y];
+          // the outline closes round every letter and stays next to them; the shadow is the letters and outline moved
+          if (k === 'letter' && r && around(x, y, 1).includes('')) out.open++;
+          if (k === 'outline' && !around(x, y, r).includes('letter')) out.loose++;
+          if (k === 'shadow' && !['letter', 'outline'].includes(kind(x - sx, y - sy))) out.stray++;
+        }
+      }
+      return out;
+    });
+  /** Frame i flattened: the pixel at (x, y) as [r, g, b, a]. */
+  const pixelAt = (i, [x, y]) => page.evaluate(([i, x, y]) => [...window.__maginetic.doc.renderFrame(i).getContext('2d').getImageData(x, y, 1, 1).data], [i, x, y]);
+  const opaqueOn = (i) =>
+    page.evaluate((i) => {
+      const c = window.__maginetic.doc.renderFrame(i);
+      const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let k = 3; k < px.length; k += 4) if (px[k]) n++;
+      return n;
+    }, i);
+  const near = (a, b, d = 2) => Math.abs(a - b) <= d;
+  const cell = (i) => page.locator(`.timeline .tl-cell[data-i="${i}"]`);
+  const toFrame = async (i) => {
+    await cell(i).click();
+    await until(page, async () => (await info())?.index === i);
+  };
+  /** Sets the opacity in the open Cel Properties dialog and presses Enter (OK). */
+  const celOpacity = async (pct) => {
+    await page.waitForSelector('.dialog input.num');
+    await page.locator('.dialog input.num').fill(String(pct));
+    await page.locator('.dialog input.num').press('Enter');
+    await page.waitForSelector('.dialog', { state: 'detached' });
+  };
+  let letter = null;
+  let first = null;
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+
+    await part('a type layer with an outline', async () => {
+      await page.locator('.welcome .btn.preset', { hasText: 'Sprite' }).filter({ hasText: '64×64' }).click();
+      await until(page, async () => (await info())?.w === 64);
+      await typeTool();
+      await setOpt('Size', 16);
+      await page.locator('.optionsbar label.check', { hasText: 'Smooth' }).click();
+      await setOpt('Outline', 1);
+      await pickHex(page.locator('.optionsbar .swatch-btn').first(), 'ff0000');
+      const o = (await info()).opts;
+      check(o.outline === 1 && o.outlineColor === '#ff0000' && o.antialias === false && o.size === 16, `the Type tool's options bar sets a 1 px red outline on crisp text (${o.outline} px ${o.outlineColor})`);
+      await clickDoc(8, 40);
+      await editor();
+      await page.keyboard.type('HI');
+      await commitText();
+      const s = await info();
+      const p = await textPixels();
+      check(s.kind === 'text' && s.text?.outline === 1 && s.text?.outlineColor === '#ff0000' && s.layers.length === 2, `typing makes a type layer that keeps its outline (${s.layer}: ${s.text?.outline} px ${s.text?.outlineColor})`);
+      check(p.letter > 10 && p.outline > p.letter / 2 && p.open === 0 && p.loose === 0 && p.partial === 0 && p.other === 0, `the outline goes all round the letters, outside them, with no soft pixels (${p.letter} letter px, ${p.outline} outline px)`);
+      letter = p.sample.letter;
+      first = p;
+      await page.keyboard.press('Control+z');
+      const undone = await info();
+      await page.keyboard.press('Control+Shift+z');
+      const redone = await info();
+      const again = await textPixels();
+      check(undone.layers.length === 1 && redone.kind === 'text' && again.outline === p.outline && again.letter === p.letter, 'Ctrl+Z takes the type layer away and Ctrl+Shift+Z brings it back, outline and all');
+    });
+
+    await part('a wider outline and a drop shadow', async () => {
+      const before = await info();
+      await clickDoc(...letter);
+      await editor();
+      const shown = await optValue('Outline');
+      check(shown === '1', `clicking the text shows its outline in the options bar (${shown} px)`);
+      await setOpt('Outline', 2);
+      const wider = await info();
+      check(wider.text.outline === 2 && wider.box[2] === before.box[2] + 2 && wider.box[0] === before.box[0] - 1, `a 2 px outline re-renders the text with room for it (${before.box[2]} → ${wider.box[2]} px wide)`);
+      await page.locator('.optionsbar label.check', { hasText: 'Shadow' }).click();
+      await pickHex(page.locator('.optionsbar .swatch-btn').nth(1), '0000ff');
+      await setOpt('X', 2);
+      await setOpt('Y', 2);
+      await commitText();
+      const s = await info();
+      const p = await textPixels();
+      check(s.text.shadow === true && s.text.shadowX === 2 && s.text.shadowY === 2 && s.text.shadowColor === '#0000ff', `the shadow is kept with the text (${s.text.shadowX}, ${s.text.shadowY} ${s.text.shadowColor})`);
+      check(p.letter === first.letter && p.shadow > 0 && p.stray === 0 && p.open === 0 && p.loose === 0 && p.partial === 0, `the shadow is the letters and outline moved 2 px down and right, under them (${p.shadow} shadow px)`);
+      await page.keyboard.press('Control+z');
+      const undone = await info();
+      await page.keyboard.press('Control+Shift+z');
+      const redone = await info();
+      check(undone.text.outline === 1 && !undone.text.shadow && same(undone.box, before.box) && redone.text.outline === 2 && redone.text.shadow, 'Ctrl+Z puts the 1 px outline back without a shadow, Ctrl+Shift+Z the new look');
+    });
+
+    await part('a type layer with a mask', async () => {
+      await page.locator('.layers-foot .icon-btn').first().click();
+      const masked = await until(page, async () => {
+        const x = await info();
+        return x.mask && x;
+      });
+      check(masked && masked.kind === 'text' && same(masked.mask, masked.box.slice(2)), `Add Layer Mask gives the type layer a mask (${masked?.mask?.join(' x ')})`);
+      const before = await opaqueOn(0);
+      await clickDoc(...letter);
+      await editor();
+      await page.keyboard.press('End');
+      await page.keyboard.type('I');
+      await commitText();
+      const s = await info();
+      const after = await opaqueOn(0);
+      const at = (await textPixels()).sample.letter;
+      check(s.text.text === 'HII' && same(s.mask, s.box.slice(2)) && after > before, `typing more keeps the mask over the whole text, so the new letter shows (${s.mask?.join(' x ')} mask; ${before} → ${after} px)`);
+      check(same(at, letter), `and the text stays where it was, though the mask made its layer bigger (first letter pixel at ${at})`);
+      await page.keyboard.press('Control+z');
+      const undone = await info();
+      const undonePx = await opaqueOn(0);
+      await page.keyboard.press('Control+Shift+z');
+      const redone = await info();
+      check(undone.text.text === 'HI' && same(undone.mask, masked.mask) && undonePx === before && redone.text.text === 'HII' && same(redone.mask, s.mask), 'undo and redo bring back the text with its mask');
+    });
+
+    await part('an adjustment layer over outlined text', async () => {
+      const p = await textPixels();
+      await menu('Layer', 'New Adjustment Layer', 'Invert');
+      await until(page, async () => (await info()).layers.length === 3);
+      const [l, o, s] = [await pixelAt(0, p.sample.letter), await pixelAt(0, p.sample.outline), await pixelAt(0, p.sample.shadow)];
+      check(same(l, [255, 255, 255, 255]) && same(o, [0, 255, 255, 255]) && same(s, [255, 255, 0, 255]), `an Invert adjustment layer inverts the letters, outline and shadow under it (${l.slice(0, 3)} / ${o.slice(0, 3)} / ${s.slice(0, 3)})`);
+      await page.keyboard.press('Control+z');
+      check((await info()).layers.length === 2, 'Ctrl+Z removes the adjustment layer');
+    });
+
+    await part('Free Transform of outlined text', async () => {
+      const before = await textPixels();
+      const s0 = await info();
+      await page.keyboard.press('Control+t');
+      await until(page, async () => (await info()).tool === 'transform');
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('Enter');
+      const kind = await until(page, async () => {
+        const x = await page.evaluate(() => window.__maginetic.doc.active.kind);
+        return x === 'raster' && x;
+      });
+      const toast = await page.locator('.toast', { hasText: 'converted to pixels' }).count();
+      const after = await page.evaluate(() => {
+        const l = window.__maginetic.doc.active;
+        const px = l.ctx.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+        const n = { red: 0, blue: 0, black: 0, at: null };
+        for (let i = 0; i < px.length; i += 4) {
+          if (px[i + 3] !== 255) continue;
+          const c = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
+          if (c === 0xff0000) n.red++;
+          else if (c === 0x0000ff) n.blue++;
+          else if (c === 0) {
+            n.black++;
+            const k = i / 4;
+            n.at ??= [l.x + (k % l.canvas.width), l.y + Math.floor(k / l.canvas.width)];
+          }
+        }
+        return n;
+      });
+      check(kind === 'raster' && toast > 0, 'Free Transform turns the type layer into pixels, and says so');
+      check(after.red === before.outline && after.blue === before.shadow && after.black === before.letter && same(after.at, [before.sample.letter[0] + 1, before.sample.letter[1]]), `with its outline and shadow, moved 1 px right (${after.red} outline px, ${after.blue} shadow px)`);
+      await page.keyboard.press('Control+z');
+      const back = await info();
+      check(back.kind === 'text' && back.text.outline === 2 && same(back.box, s0.box), 'Ctrl+Z makes it editable type again');
+    });
+
+    await part('cel opacity', async () => {
+      await page.keyboard.press('Alt+n');
+      await page.keyboard.press('Alt+n');
+      const s0 = await until(page, async () => {
+        const x = await info();
+        return x.frames === 3 && x;
+      });
+      check(same(s0.cels, [1, 1, 1]) && same(s0.outlines, [2, 2, 2]), `New Frame copies the outlined text onto each frame (${s0.frames} frames, outlines ${s0.outlines.join(', ')})`);
+      await toFrame(1);
+      await menu('Animation', 'Cel Properties…');
+      await celOpacity(50);
+      const s = await info();
+      const alphas = [(await pixelAt(0, letter))[3], (await pixelAt(1, letter))[3], (await pixelAt(2, letter))[3]];
+      check(same(s.cels, [1, 0.5, 1]), `Animation › Cel Properties sets this frame's cel to 50% (${s.cels.join(', ')})`);
+      check(alphas[0] === 255 && near(alphas[1], 128) && alphas[2] === 255, `and frame 2 shows at half strength (alpha ${alphas.join(', ')})`);
+      const chips = await page.locator('.tl-celrow .tl-cel').allTextContents();
+      const meta = await page.evaluate(() => document.querySelector('.layer-row.active .lr-meta')?.textContent ?? '');
+      check(same(chips, ['', '50%', '']) && meta.includes('Cel 50%'), `the timeline and the Layers panel show it (${chips.map((c) => c || '-').join(' ')}; "${meta}")`);
+      await page.keyboard.press('Control+z');
+      const undone = (await info()).cels;
+      await page.keyboard.press('Control+Shift+z');
+      const redone = (await info()).cels;
+      check(same(undone, [1, 1, 1]) && same(redone, [1, 0.5, 1]), 'Ctrl+Z and Ctrl+Shift+Z undo and redo it');
+
+      await page.locator('.tl-celrow .tl-cel').nth(2).dblclick();
+      await celOpacity(25);
+      const t = await info();
+      check(same(t.cels, [1, 0.5, 0.25]) && t.index === 2, `double-clicking a cel in the timeline opens Cel Properties for it (${t.cels.join(', ')})`);
+
+      // each frame's text is its own
+      await typeTool();
+      await clickDoc(...letter);
+      await editor();
+      await setOpt('Outline', 3);
+      await commitText();
+      const outlines = (await info()).outlines;
+      check(same(outlines, [2, 2, 3]), `an outline changed on frame 3 stays on that frame (${outlines.join(', ')} px)`);
+
+      await toFrame(0);
+      await cell(2).click({ modifiers: ['Shift'] });
+      await menu('Animation', 'Cel Properties…');
+      await page.waitForSelector('.dialog .form-hint');
+      const hint = await page.locator('.dialog .form-hint').textContent();
+      await celOpacity(80);
+      const all = (await info()).cels;
+      await page.keyboard.press('Control+z');
+      const back = (await info()).cels;
+      check(hint.includes('frames 1–3') && same(all, [0.8, 0.8, 0.8]) && same(back, [1, 0.5, 0.25]), `with frames 1–3 selected it changes them all as one step (${all.join(', ')}, then ${back.join(', ')})`);
+      await toFrame(1);
+    });
+
+    await part('cel opacity with a mask and an adjustment layer', async () => {
+      await menu('Layer', 'New Adjustment Layer', 'Invert');
+      await until(page, async () => (await info()).layers.length === 3);
+      const [a, b] = [await pixelAt(0, letter), await pixelAt(1, letter)];
+      check(same(a, [255, 255, 255, 255]) && b.slice(0, 3).every((v) => v >= 250) && near(b[3], 128), `the masked type layer at 50% on frame 2 inverts to half-strength white (${a} / ${b})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await info()).layers.length === 2);
+    });
+
+    let slices = null;
+    await part('slices: new, duplicate, copy and paste boxes', async () => {
+      await toFrame(1);
+      const newSlice = async (kind, [x, y, w, h]) => {
+        await menu('Pixel', 'Slices', 'New Slice…');
+        await page.waitForSelector('.dialog .slc-xywh');
+        if (kind) await page.locator('.dialog button', { hasText: new RegExp(`^${kind}$`) }).click();
+        const f = page.locator('.dialog .slc-xywh input.num');
+        for (const [i, v] of [x, y, w, h].entries()) {
+          await f.nth(i).fill(String(v));
+          await f.nth(i).press('Tab');
+        }
+        await dialogButton('Create').click();
+        await page.waitForSelector('.dialog', { state: 'detached' });
+      };
+      await newSlice(null, [4, 6, 10, 8]);
+      await newSlice('Hurtbox', [20, 30, 12, 16]);
+      let s = await info();
+      check(same(s.slices.map((x) => x.name), ['hitbox', 'hurtbox']) && same(s.slices[0].boxes, [null, [4, 6, 10, 8], null]) && same(s.slices[1].boxes[2], [20, 30, 12, 16]), `New Slice makes a hitbox on frame 2 only and a hurtbox on every frame (${s.slices.map((x) => x.name).join(', ')})`);
+
+      // two slices and none picked yet: the command asks which
+      await menu('Pixel', 'Slices', 'Duplicate Slice');
+      await page.waitForSelector('.dialog .dropdown');
+      await page.locator('.dialog .dropdown').click();
+      await menuItem('hurtbox').click();
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      s = await info();
+      check(same(s.slices.map((x) => x.name), ['hitbox', 'hurtbox', 'hurtbox copy']) && same(s.slices[2].boxes, s.slices[1].boxes), `Duplicate Slice copies the hurtbox with its boxes (${s.slices.map((x) => x.name).join(', ')})`);
+      await page.keyboard.press('Control+z');
+      const undone = (await info()).slices.length;
+      await page.keyboard.press('Control+Shift+z');
+      check(undone === 2 && (await info()).slices.length === 3, 'and Ctrl+Z / Ctrl+Shift+Z undo and redo it');
+
+      await menu('Pixel', 'Slices', 'Slices…');
+      await page.waitForSelector('.slc-dlg');
+      const item = (name) => page.locator('.slc-item', { has: page.locator('.slc-name', { hasText: new RegExp(`^${name}$`) }) });
+      await item('hurtbox').click();
+      await page.locator('.slc-list-btns button', { hasText: 'Duplicate' }).click();
+      await item('hurtbox').click();
+      await page.locator('.slc-props button', { hasText: 'This frame only' }).click();
+      const x = page.locator('.slc-props .slc-xywh input.num').first();
+      await x.fill('40');
+      await x.press('Tab');
+      await page.locator('.slc-props button', { hasText: 'Copy Box' }).click();
+      await page.locator('.slc-nav button', { hasText: '▶' }).click();
+      await page.locator('.slc-props button', { hasText: 'Paste Box' }).click();
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      s = await info();
+      const hurt = s.slices.find((q) => q.name === 'hurtbox');
+      check(same(s.slices.map((q) => q.name), ['hitbox', 'hurtbox', 'hurtbox copy 2', 'hurtbox copy']), `the Slices dialog duplicates a slice too (${s.slices.map((q) => q.name).join(', ')})`);
+      check(same(hurt?.boxes.map((b) => b?.[0]), [20, 40, 40]), `Copy Box and Paste Box carry a box from frame 2 to frame 3 (x ${hurt?.boxes.map((b) => b?.[0]).join(', ')})`);
+      await page.keyboard.press('Control+z');
+      const before = await info();
+      await page.keyboard.press('Control+Shift+z');
+      check(before.slices.length === 3 && same(before.slices[1].boxes.map((b) => b?.[0]), [20, 20, 20]) && (await info()).slices.length === 4, "the dialog's changes undo and redo as one step");
+
+      // the commands act on the slice picked last in the dialog
+      await toFrame(1);
+      await menu('Pixel', 'Slices', 'Copy Slice Box');
+      await toFrame(0);
+      await menu('Pixel', 'Slices', 'Paste Slice Box');
+      const pasted = (await info()).slices.find((q) => q.name === 'hurtbox');
+      await page.keyboard.press('Control+z');
+      const unpasted = (await info()).slices.find((q) => q.name === 'hurtbox');
+      check(same(pasted.boxes.map((b) => b?.[0]), [40, 40, 40]) && same(unpasted.boxes.map((b) => b?.[0]), [20, 40, 40]), `Copy Slice Box and Paste Slice Box do it from the menu (x ${pasted.boxes.map((b) => b?.[0]).join(', ')}), and Ctrl+Z undoes it`);
+      slices = (await info()).slices;
+    });
+
+    await part('slices follow the whole image', async () => {
+      if (!slices) throw new Error('no slices to follow');
+      const moved = (fn) => slices.map((s) => ({ name: s.name, boxes: s.boxes.map((b) => (b ? fn(b) : null)) }));
+      const now = async () => (await info()).slices;
+      const tryIt = async (what, run, fn, size) => {
+        await run();
+        const want = moved(fn);
+        const got = await until(page, async () => {
+          const x = await now();
+          return same(x, want) && x;
+        }, 3000);
+        const d = await info();
+        const shown = (got ?? d.slices).find((s) => s.name === 'hitbox').boxes.map((b) => (b ? b.join(',') : '-')).join(' ');
+        check(got && (!size || (d.w === size[0] && d.h === size[1])), `${what} moves the slices with the sprite, hidden keys staying hidden (hitbox ${shown})`);
+        await page.keyboard.press('Control+z');
+        const back = await until(page, async () => same(await now(), slices), 3000);
+        if (!back) check(false, `Ctrl+Z puts the slices back after ${what}`);
+      };
+      await tryIt('Flip Canvas Horizontal', () => menu('Image', 'Image Rotation', 'Flip Canvas Horizontal'), ([x, y, w, h]) => [64 - x - w, y, w, h]);
+      await tryIt('Rotate 90° clockwise', () => menu('Image', 'Image Rotation', '90° Clockwise'), ([x, y, w, h]) => [64 - y - h, x, h, w]);
+      await tryIt('Scale 400%', () => palette('scale 400%'), ([x, y, w, h]) => [x * 4, y * 4, w * 4, h * 4], [256, 256]);
+      await tryIt(
+        'Canvas Size (bottom right anchor)',
+        async () => {
+          await page.keyboard.press('Control+Alt+c');
+          await page.waitForSelector('.dialog .anchor-grid');
+          const f = page.locator('.dialog input.num');
+          await f.nth(0).fill('80');
+          await f.nth(0).press('Tab');
+          await f.nth(1).fill('72');
+          await f.nth(1).press('Tab');
+          await page.locator('.dialog .anchor-grid .anchor').nth(8).click();
+          await dialogButton('OK').click();
+          await page.waitForSelector('.dialog', { state: 'detached' });
+        },
+        ([x, y, w, h]) => [x + 16, y + 8, w, h],
+        [80, 72],
+      );
+      const trim = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        let x0 = Infinity;
+        let y0 = Infinity;
+        for (let i = 0; i < d.frames.length; i++) {
+          const px = d.renderFrame(i).getContext('2d').getImageData(0, 0, d.width, d.height).data;
+          for (let k = 0; k < d.width * d.height; k++) {
+            if (!px[k * 4 + 3]) continue;
+            x0 = Math.min(x0, k % d.width);
+            y0 = Math.min(y0, Math.floor(k / d.width));
+          }
+        }
+        return [x0, y0];
+      });
+      await tryIt('Trim', () => menu('Image', 'Trim', 'Trim Transparent Pixels'), ([x, y, w, h]) => [x - trim[0], y - trim[1], w, h]);
+    });
+
+    let saved = null;
+    await part('exports draw each cel with its opacity', async () => {
+      await toFrame(0);
+      saved = await info();
+      const sheet = path.join(profile, 'cels-sheet.png');
+      await answerSave(app, sheet);
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Export…').click();
+      await waitForFile(page, sheet);
+      const json = JSON.parse((await waitForFile(page, path.join(profile, 'cels-sheet.json')))?.toString() ?? 'null');
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const frames = json ? Object.values(json.frames) : [];
+      await answerOpen(app, sheet);
+      await page.keyboard.press('Control+o');
+      await until(page, async () => (await info())?.name === 'cels-sheet.png');
+      const inSheet = [];
+      for (const f of frames) inSheet.push((await pixelAt(0, [f.frame.x + letter[0] - f.spriteSourceSize.x, f.frame.y + letter[1] - f.spriteSourceSize.y]))[3]);
+      check(frames.length === 3 && inSheet[0] === 255 && near(inSheet[1], 128) && near(inSheet[2], 64), `the sprite sheet draws each frame's cel at its opacity (alpha ${inSheet.join(', ')})`);
+      await page.keyboard.press('Control+w');
+      await until(page, async () => (await info())?.name === saved.name);
+
+      const anim = path.join(profile, 'cels-anim.png');
+      await answerSave(app, anim);
+      await page.keyboard.press('Control+Alt+g');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog .opt-group button', { hasText: /^Animated PNG$/ }).click();
+      await dialogButton('Export…').click();
+      await waitForFile(page, anim);
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      await answerOpen(app, anim);
+      await page.keyboard.press('Control+o');
+      const back = await until(page, async () => {
+        const x = await info();
+        return x?.name === 'cels-anim.png' && x;
+      });
+      const inAnim = [];
+      for (let i = 0; i < (back?.frames ?? 0); i++) inAnim.push((await pixelAt(i, letter))[3]);
+      check(inAnim.length === 3 && inAnim[0] === 255 && near(inAnim[1], 128) && near(inAnim[2], 64), `so does the animated PNG (alpha ${inAnim.join(', ')})`);
+      await page.keyboard.press('Control+w');
+      await until(page, async () => (await info())?.name === saved.name);
+    });
+
+    await part('a .mgn round trip', async () => {
+      const file = path.join(profile, 'cels.mgn');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+Shift+s');
+      await waitForFile(page, file);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      const back = await until(page, async () => {
+        const x = await info();
+        return x?.name === 'cels.mgn' && x;
+      });
+      check(back && same(back.cels, [1, 0.5, 0.25]) && same(back.outlines, [2, 2, 3]) && back.kind === 'text' && back.text.shadow && same(back.mask, saved.mask), `the .mgn keeps the cel opacities, each frame's outline, the shadow and the mask (${back?.cels.join(', ')}; ${back?.outlines.join(', ')} px)`);
+      check(back && same(back.slices, saved.slices), `and the slices (${back?.slices.map((s) => s.name).join(', ')})`);
+    });
+
+    await part('an Aseprite round trip', async () => {
+      const before = [];
+      for (let i = 0; i < 3; i++) before.push(await pixelAt(i, letter));
+      const file = path.join(profile, 'cels.aseprite');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+Shift+s');
+      const bytes = await waitForFile(page, file);
+      check(bytes?.readUInt16LE(4) === 0xa5e0, 'Save As writes an Aseprite file');
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await until(page, async () => (await info())?.name === 'cels.aseprite');
+      const back = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.layers.find((x) => x.name.startsWith('HII'));
+        return l && { cels: d.frames.map((_, i) => d.celOpacityAt(l, i)) };
+      });
+      const after = [];
+      for (let i = 0; i < 3; i++) after.push(await pixelAt(i, letter));
+      check(back && near(back.cels[0], 1, 0.01) && near(back.cels[1], 0.5, 0.01) && near(back.cels[2], 0.25, 0.01), `Aseprite keeps each cel's opacity as its own (${back?.cels.map((v) => v.toFixed(3)).join(', ')})`);
+      check(after.every((p, i) => near(p[3], before[i][3], 1) && same(p.slice(0, 3), before[i].slice(0, 3))), `and every frame looks the same (alpha ${after.map((p) => p[3]).join(', ')})`);
+      check(same((await info()).slices.map((s) => s.name), saved.slices.map((s) => s.name)), 'with its slices');
+    });
+
+    await part('a PSD of one frame', async () => {
+      await toFrame(1);
+      const file = path.join(profile, 'cels.psd');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+Shift+s');
+      check((await waitForFile(page, file))?.subarray(0, 4).toString() === '8BPS', 'Save As writes a PSD');
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await until(page, async () => (await info())?.name === 'cels.psd');
+      const l = await page.evaluate(() => {
+        const x = window.__maginetic.doc.layers.find((q) => q.name.startsWith('HII'));
+        return x && { opacity: x.opacity, cel: x.celOpacity };
+      });
+      check(l && near(l.opacity * l.cel, 0.5, 0.01), `the PSD gives the layer frame 2's cel opacity (${l ? Math.round(l.opacity * l.cel * 100) : '-'}%)`);
+    });
+  } catch (err) {
+    check(false, `cels and text stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
 if (!only || only === 'gameart') await gameArt();
 if (!only || only === 'sprites') await spriteTools();
 if (!only || only === 'tutorials') await tutorials();
+if (!only || only === 'cels') await celsText();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');
