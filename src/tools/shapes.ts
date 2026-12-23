@@ -8,7 +8,7 @@ import { intersect, snapOut, union, type Point, type Rect } from '../core/geom';
 import { RasterLayer } from '../core/layer';
 import { bezierPixels, contourOutline, fillOutline, polygonSpans, polylinePixels, type Px, type Span } from '../core/shapes';
 import { snapPixelLine } from '../core/snap';
-import { mirrorRect, mirrorTransform, symmetryOrients } from '../core/symmetry';
+import { mirrorArea, mirrorRect, mirrorTransform, symmetryOrients } from '../core/symmetry';
 import type { CanvasView } from '../view/view';
 import { BufferTool } from './paint';
 import type { OptSpec, ToolPointer } from './tool';
@@ -16,25 +16,30 @@ import type { OptSpec, ToolPointer } from './tool';
 // ---------- symmetry for shapes ----------
 
 /**
- * Where a shape tool draws when symmetry is on: a scratch canvas whose picture `apply` then copies into the stroke
- * buffer once per symmetry image, turned and flipped about the canvas center. Null when symmetry is off.
+ * Where a shape tool draws when symmetry is on: a scratch canvas (in document coordinates) whose picture `apply`
+ * then copies into the stroke buffer once per symmetry image, turned and flipped about the canvas center. Null when
+ * symmetry is off. `apply` takes the shape's whole rect, off the canvas too, and returns the rect of its images.
  */
 export function mirrorTarget(doc: Doc): { ctx: Ctx; apply: (dst: Ctx, r: Rect) => Rect } | null {
   const orients = symmetryOrients(settings.symmetry);
   if (orients.length < 2) return null;
-  const src = scratchCanvas('shape-mirror', doc.width, doc.height);
+  // the scratch canvas covers all that an image can bring onto the canvas: on a canvas that isn't square, the
+  // diagonal and quarter-turn images bring a shape hanging over its edge back onto it, as they do a brush stroke
+  const area = mirrorArea(settings.symmetry, doc.width, doc.height);
+  const src = scratchCanvas('shape-mirror', area.w, area.h);
   src.ctx.clearRect(0, 0, src.canvas.width, src.canvas.height);
+  src.ctx.setTransform(1, 0, 0, 1, -area.x, -area.y);
   return {
     ctx: src.ctx,
     apply: (dst, r) => {
-      const b = intersect(snapOut(r), { x: 0, y: 0, w: src.canvas.width, h: src.canvas.height });
+      const b = intersect(snapOut(r), area);
       if (!b) return r;
       let out: Rect | null = null;
       dst.save();
       dst.imageSmoothingEnabled = false;
       for (const o of orients) {
         dst.setTransform(...mirrorTransform(o, doc.width, doc.height));
-        dst.drawImage(src.canvas, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
+        dst.drawImage(src.canvas, b.x - area.x, b.y - area.y, b.w, b.h, b.x, b.y, b.w, b.h);
         out = union(out, snapOut(mirrorRect(b, o, doc.width, doc.height)));
       }
       dst.restore();
@@ -135,8 +140,7 @@ abstract class MultiShapeTool extends BufferTool {
     if (this.drawn) buf.ctx.clearRect(this.drawn.x, this.drawn.y, this.drawn.w, this.drawn.h);
     const mirror = mirrorTarget(doc);
     const r = draw(mirror ? mirror.ctx : buf.ctx);
-    let b = r ? intersect(snapOut(r), doc.rect) : null;
-    if (b && mirror) b = intersect(mirror.apply(buf.ctx, b), doc.rect);
+    const b = r ? intersect(mirror ? mirror.apply(buf.ctx, r) : snapOut(r), doc.rect) : null;
     this.touched(union(this.drawn, b));
     this.drawn = b;
     this.view.requestOverlay();

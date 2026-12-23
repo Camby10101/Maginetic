@@ -3,7 +3,7 @@
 import type { App } from '../app/app';
 import { currentSwatches, settings, toolOptions, type Symmetry } from '../app/settings';
 import { cloneCanvas, createCanvas, scratchCanvas, type CanvasPair } from '../core/canvas';
-import { hsvToRgb, luma, rgbToHsv, toHex, type RGB } from '../core/color';
+import { hsvToRgb, luma, parseHex, rgbToHsv, toHex, type RGB } from '../core/color';
 import { applyStroke } from '../core/compositor';
 import type { Doc, StrokeLive } from '../core/doc';
 import { clamp, inflate, intersect, snapOut, union, type Rect } from '../core/geom';
@@ -95,11 +95,6 @@ const mod = (v: number, n: number) => ((v % n) + n) % n;
 /** Strokes wrap around the canvas edges while Tile Preview shows the copies (unless turned off). */
 export function wrapPainting(doc: Doc): { w: number; h: number } | null {
   return doc.view.tilePreview && settings.wrapPaint ? { w: doc.width, h: doc.height } : null;
-}
-
-/** Mirrored copies of a point for symmetry painting. */
-export function mirrorPoints(x: number, y: number, sym: Symmetry, W: number, H: number): [number, number][] {
-  return mirrorImages(x, y, sym, W, H).map((m) => [m.x, m.y]);
 }
 
 // ---------- stroke engine ----------
@@ -574,6 +569,7 @@ export class PixelPlotter {
     }
     // dithered, shaded or wrapping: pixel by pixel, wherever the brush has paint
     const level = DITHER_INKS[ink];
+    const bg = ink === 'dither2' && this.o.color2 ? parseHex(this.o.color2) : null;
     for (let yy = 0; yy < p.height; yy++) {
       for (let xx = 0; xx < p.width; xx++) {
         const i = (yy * p.width + xx) * 4;
@@ -586,13 +582,15 @@ export class PixelPlotter {
           py = mod(py, wrap.h);
         }
         if (level !== undefined && !ditherOn(level, px, py)) continue;
-        const own = `rgba(${p.data[i]},${p.data[i + 1]},${p.data[i + 2]},${(a / 255).toFixed(3)})`;
+        const alpha = (a / 255).toFixed(3);
+        const own = `rgba(${p.data[i]},${p.data[i + 1]},${p.data[i + 2]},${alpha})`;
         if (ink === 'lighten' || ink === 'darken') {
           const c = this.shadeAt(px, py, ink === 'lighten' ? 1 : -1);
           if (!c) continue;
           ctx.fillStyle = c;
         } else if (ink === 'dither2') {
-          ctx.fillStyle = ditherOn(0.5, px, py) ? own : (this.o.color2 ?? own);
+          // the background colour's pixels keep the brush's alpha too, so a soft edge stays soft
+          ctx.fillStyle = ditherOn(0.5, px, py) || !bg ? own : `rgba(${bg.r},${bg.g},${bg.b},${alpha})`;
         } else {
           ctx.fillStyle = own;
         }
@@ -605,20 +603,27 @@ export class PixelPlotter {
     this.touched(wx + f.w <= wrap.w && wy + f.h <= wrap.h ? { x: wx, y: wy, w: f.w, h: f.h } : { x: 0, y: 0, w: wrap.w, h: wrap.h });
   }
 
+  /**
+   * The pixel the tip goes on in each symmetry image of pixel (x, y). The tip's square is mirrored as a whole: a tip
+   * of even size has its extra row and column right and below its pixel, so its mirror image is not simply the tip
+   * put down on the mirrored pixel.
+   */
+  private images(x: number, y: number): [number, number][] {
+    const f = this.footprint(x, y);
+    return symmetryOrients(settings.symmetry).map((o) => {
+      const m = mirrorRect(f, o, this.doc.width, this.doc.height);
+      return [Math.round(m.x) + x - f.x, Math.round(m.y) + y - f.y];
+    });
+  }
+
   private plot(x: number, y: number) {
     if (this.o.stamp) return this.plotStamp(x, y, this.o.stamp);
-    for (const [px, py] of mirrorPoints(x + 0.5, y + 0.5, settings.symmetry, this.doc.width, this.doc.height)) {
-      const ix = Math.floor(px);
-      const iy = Math.floor(py);
-      this.plotOne(ix, iy);
-    }
+    for (const [ix, iy] of this.images(x, y)) this.plotOne(ix, iy);
   }
 
   private unplot(x: number, y: number) {
     const wrap = this.o.wrap;
-    for (const [px, py] of mirrorPoints(x + 0.5, y + 0.5, settings.symmetry, this.doc.width, this.doc.height)) {
-      let ix = Math.floor(px);
-      let iy = Math.floor(py);
+    for (let [ix, iy] of this.images(x, y)) {
       if (wrap) {
         ix = mod(ix, wrap.w);
         iy = mod(iy, wrap.h);

@@ -624,8 +624,9 @@ export class ShapeTool extends BufferTool {
         if (style !== 'fill') this.pixelEllipse(ctx, x, y, W, H, strokeCol, Math.max(1, Math.round(w)));
       }
     }
+    // (the images are made from all of the shape: a part off the canvas can land on it turned)
+    if (mirror) bounds = mirror.apply(buf, bounds);
     bounds = intersect(bounds, doc.rect) ?? bounds;
-    if (mirror) bounds = intersect(mirror.apply(buf, bounds), doc.rect) ?? bounds;
     this.touched(union2(this.last, bounds));
     this.last = bounds;
   }
