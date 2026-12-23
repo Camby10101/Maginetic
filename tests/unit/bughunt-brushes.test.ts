@@ -2,6 +2,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { App } from '../../src/app/app';
 import { settings } from '../../src/app/settings';
+import { starterSets } from '../../src/app/starterbrushes';
+import { thumbFrame, type LibBrush } from '../../src/core/brushlib';
 import type { Doc } from '../../src/core/doc';
 import type { Rect } from '../../src/core/geom';
 import type { ToolPointer } from '../../src/tools/tool';
@@ -95,5 +97,29 @@ describe('pixel eraser cursor', () => {
     eraser.opts.mode = 'brush';
     expect(eraser.brushSize()).toBe(200);
     Object.assign(eraser.opts, before);
+  });
+});
+
+describe('animated brush thumbnails', () => {
+  const opaque = (f: Uint8ClampedArray) => f.filter((_, i) => i % 4 === 3 && f[i] > 0).length;
+
+  it('show the fullest frame, so the Sparkles set\'s Twinkle is a star and not the single pixel it starts as', () => {
+    const sparkles = starterSets().find((s) => s.starter === 'sparkles')!.set;
+    const twinkle = sparkles.brushes.find((b) => b.name === 'Twinkle')!;
+    expect(opaque(twinkle.frames[0])).toBe(1);
+    const k = thumbFrame(twinkle);
+    expect(opaque(twinkle.frames[k])).toBe(Math.max(...twinkle.frames.map(opaque)));
+    expect(opaque(twinkle.frames[k])).toBeGreaterThan(9);
+  });
+
+  it('keep a still brush on its frame, and the first of equally full frames', () => {
+    for (const s of starterSets()) for (const b of s.set.brushes) if (b.frames.length === 1) expect(thumbFrame(b), b.name).toBe(0);
+    const px = (n: number) => {
+      const f = new Uint8ClampedArray(16);
+      for (let i = 0; i < n; i++) f[i * 4 + 3] = 255;
+      return f;
+    };
+    const b: LibBrush = { id: 'b', name: 'B', w: 2, h: 2, frames: [px(1), px(3), px(2), px(3)] };
+    expect(thumbFrame(b)).toBe(1);
   });
 });

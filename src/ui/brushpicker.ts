@@ -5,7 +5,7 @@ import '../styles/brushes.css';
 import type { App } from '../app/app';
 import { activeBrush, activeSet, brushOrient, brushSets, deleteBrush, selectBrush, updateBrushSet } from '../app/brushes';
 import { item } from '../app/commands';
-import { ALIGN_MODES, brushFrame, COLOR_MODES, FRAMES_MODES, type BrushSet, type LibBrush, type StrokeSettings } from '../core/brushlib';
+import { ALIGN_MODES, brushFrame, COLOR_MODES, FRAMES_MODES, thumbFrame, type BrushSet, type LibBrush, type StrokeSettings } from '../core/brushlib';
 import { orientPixels, type BrushPixels } from '../core/brushes';
 import { createCanvas } from '../core/canvas';
 import type { OptSpec } from '../tools/tool';
@@ -79,8 +79,8 @@ export function brushThumb(p: BrushPixels, size = 24, key?: string): HTMLCanvasE
   return out.canvas;
 }
 
-/** A library brush's picture (frame k, turned by `o`). */
-export function libThumb(b: LibBrush, size = 24, o = 0, k = 0): HTMLCanvasElement {
+/** A library brush's picture (frame k, turned by `o`): an animated brush shows its fullest frame unless told. */
+export function libThumb(b: LibBrush, size = 24, o = 0, k = thumbFrame(b)): HTMLCanvasElement {
   const p = brushFrame(b, k);
   return brushThumb(o ? orientPixels(p, o) : p, size, `${b.id}|${k}|${o}`);
 }

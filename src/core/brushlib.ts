@@ -155,6 +155,20 @@ export function brushFrame(b: LibBrush, k = 0): BrushPixels {
 }
 
 /**
+ * The frame a brush's thumbnail shows: an animated brush's fullest frame (the first with the most pixels), as one
+ * that starts small, like a twinkle from a single pixel, would otherwise show as a dot.
+ */
+export function thumbFrame(b: LibBrush): number {
+  if (b.frames.length < 2) return 0;
+  const counts = b.frames.map((f) => {
+    let n = 0;
+    for (let i = 3; i < f.length; i += 4) if (f[i]) n++;
+    return n;
+  });
+  return counts.indexOf(Math.max(...counts));
+}
+
+/**
  * The pixels a brush paints with in a colour mode: its own, every pixel the foreground colour, or its shades on the
  * foreground colour's ramp (`ramps` are the palette's; without them, or for a colour in none, the shades are free).
  */
