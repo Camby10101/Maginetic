@@ -1,6 +1,7 @@
 // Color panel (HSV picker for the foreground/background colour) and Swatches panel (palettes).
 import type { App } from '../../app/app';
 import { chipMenu, copyHexCode, pasteHexSwatches } from '../../app/colorcodes';
+import { setPanelHarmony } from '../../app/colorwheel';
 import { currentRamps, fitRamps, newRampName, rampsArranged, replaceSwatch, resetRamps, setRamps, swatchesReplaced, swatchRemoved } from '../../app/ramps';
 import { currentSwatches, saveSettings, settings } from '../../app/settings';
 import { flattenToCanvas } from '../../core/doc';
@@ -31,7 +32,9 @@ export class ColorPanel implements PanelContent {
     this.picker = new ColorPicker(app.fg, (c) => {
       if (this.target === 'fg') app.setFg(c);
       else app.setBg(c);
-    }, { fluid: true, height: 118 });
+    }, { fluid: true, height: 118, harmony: (c, bg) => (bg ? app.setBg(c) : app.setFg(c)) });
+    // the colour wheel's harmony, for Add Harmony to Swatches in the menus
+    setPanelHarmony(() => this.picker.harmony());
     this.fgChip = h('div', { class: 'cpanel-chip fg', dataset: { tip: 'Edit the foreground color' } });
     this.bgChip = h('div', { class: 'cpanel-chip bg', dataset: { tip: 'Edit the background color' } });
     this.fgChip.addEventListener('click', () => this.setTarget('fg'));

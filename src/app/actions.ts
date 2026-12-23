@@ -69,6 +69,7 @@ import { defineBrush, hasCustomBrush, orientBrush, restoreStarterBrushes } from 
 import { defineBrushesFromGrid, defineBrushesFromTiles, defineBrushFromFrames, exportBrushSet, importBrushFiles, importBrushFolder } from './brushimport';
 import { copy, cut, newDocumentFromSelection, paste, pasteNewDocument, placeImage } from './clipboard';
 import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
+import { colorPickerItems, colorWheelCommands } from './colorwheel';
 import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
@@ -821,6 +822,7 @@ export function registerCommands() {
   for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
   list.push(...tilemapCommands(() => shellHooks.showPanel('tileset')));
   list.push(...lightCommands());
+  list.push(...colorWheelCommands(() => shellHooks.showPanel('color')));
 
   defineCommands(list);
 }
@@ -1085,6 +1087,7 @@ export const MENUS: MenuDef[] = [
       item('pixel.colorRamp'),
       item('pixel.lospec'),
       item('pixel.colorCycle'),
+      { label: 'Color Picker', icon: 'color', submenu: () => colorPickerItems() },
       sep,
       ...filterGroup('Pixel Art'),
       item('filter.mosaic'),

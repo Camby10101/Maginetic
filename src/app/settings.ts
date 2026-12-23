@@ -58,6 +58,11 @@ export interface Settings {
   exportQuality: number;
   exportScale: number;
   colorMode: 'hsv' | 'rgb';
+  /**
+   * The colour picker: the HSV square or a wheel (RGB, RYB or normal map), the harmony drawn on the colour wheels, and
+   * the wheel's options (see app/colorwheel.ts).
+   */
+  colorWheel: { view: 'square' | 'wheel'; model: 'rgb' | 'ryb' | 'normal'; harmony: string; discrete: boolean; flipY: boolean };
   /** Onion skin: faint copies of the frames before (red) and after (blue) the current one. */
   onion: { on: boolean; before: number; after: number; opacity: number; tint: boolean };
   /** Playback stays inside the tag the current frame is in. */
@@ -123,6 +128,7 @@ export const DEFAULT_SETTINGS: Settings = {
   exportQuality: 90,
   exportScale: 1,
   colorMode: 'hsv',
+  colorWheel: { view: 'square', model: 'rgb', harmony: 'none', discrete: false, flipY: false },
   onion: { on: false, before: 1, after: 1, opacity: 0.4, tint: true },
   playTag: true,
   sheet: { layout: 'horizontal', columns: 0, spacing: 0, border: 0, scale: 1, data: 'hash', normals: false, trim: true, merge: true, extrude: 0, ignoreEmpty: false, pow2: false },

@@ -39,10 +39,13 @@
 //      painting, frames and playback, Bake Light to New Layer (a frame and all frames, one undo step each), light bands
 //      and snapping to the Swatches panel's colours, a .mgn round trip, a normal map on a layer, switching documents,
 //      the panel closed and opened again, and a big photo.
+//   15. Color wheel: the RGB, RYB and discrete wheels clicked at known places, the arrow keys, the hex and channel
+//      fields and the background chip with a wheel, a harmony's dots, Add Harmony to Swatches and its undo, the
+//      normal map wheel (flat middle, right, up, Green Down), the color dialog, and the wheel kept after a restart.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes` or `... light` runs one
-// scenario.
+// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`
+// or `... wheel` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -4971,6 +4974,268 @@ async function lightPreview() {
   }
 }
 
+async function colorWheel() {
+  console.log('\ncolor wheel');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  let { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu').count()); i++) await page.keyboard.press('Escape');
+  };
+  const menuItem = (name) => page.locator('.menu .menu-item', { has: page.locator('.mi-label', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) });
+  /** Opens the menu beside the Color panel's hex code and clicks each item in turn (a submenu opens on its click). */
+  const pickerMenu = async (...names) => {
+    await page.locator('.color-panel .cp-view').click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const palette = async (text) => {
+    await page.keyboard.press('Control+Shift+p');
+    await page.locator('.cmdp-input').fill(text);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.cmdp-layer', { state: 'detached' });
+  };
+  const hex = (c) => `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  const colors = () => page.evaluate(() => ({ fg: { ...window.__maginetic.fg }, bg: { ...window.__maginetic.bg } }));
+  const setFg = (code) => page.evaluate((n) => window.__maginetic.setFg({ r: n >> 16, g: (n >> 8) & 255, b: n & 255 }), parseInt(code.slice(1), 16));
+  /** The foreground (or background) color once each channel is within `tol` of `want`, or as it is after waiting. */
+  const colorNear = async (which, want, tol = 0) => {
+    const near = (c) => Math.abs(c.r - want[0]) <= tol && Math.abs(c.g - want[1]) <= tol && Math.abs(c.b - want[2]) <= tol;
+    await until(page, async () => near((await colors())[which]), 5000);
+    const c = (await colors())[which];
+    return { ok: near(c), hex: hex(c), c };
+  };
+  const pickerClass = () => page.locator('.color-panel .color-picker').getAttribute('class');
+  /** The Color panel's wheel on screen, once drawn: its middle and radius. */
+  const wheel = () =>
+    until(
+      page,
+      async () => {
+        const w = page.locator('.color-panel .cp-wheel');
+        const b = await w.boundingBox();
+        const r = Number(await w.getAttribute('data-radius'));
+        return b && r > 0 ? { x: b.x + b.width / 2, y: b.y + b.height / 2, r } : null;
+      },
+      15000,
+    );
+  /** Clicks the wheel at an angle (degrees, counter-clockwise from the right) and a distance from the middle (radii). */
+  const clickWheel = async (angle, dist, o = {}) => {
+    const w = await wheel();
+    const a = (angle * Math.PI) / 180;
+    await page.mouse.click(w.x + Math.cos(a) * dist * w.r, w.y - Math.sin(a) * dist * w.r, o);
+  };
+  const underText = () => page.locator('.color-panel .cp-under').textContent();
+  const harmonySwatches = () => page.locator('.color-panel .cp-hsw').evaluateAll((els) => els.map((e) => e.dataset.tip));
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}'));
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page), 15000);
+
+    await part('the RGB and RYB wheels', async () => {
+      await setFg('#ff0000');
+      await pickerMenu('RGB Wheel');
+      const cls = await pickerClass();
+      check(cls.includes('as-wheel') && (await page.locator('.color-panel .cp-wheel').isVisible()) && !(await page.locator('.color-panel .cp-sv').isVisible()), `the RGB wheel takes the square's place (${cls})`);
+      await clickWheel(90, 1.04);
+      let got = await colorNear('fg', [0, 255, 0], 8);
+      check(got.ok, `the top of the RGB wheel is green (${got.hex})`);
+      await clickWheel(330, 1.04);
+      got = await colorNear('fg', [255, 0, 0], 8);
+      check(got.ok, `red is at four o'clock (${got.hex})`);
+      await clickWheel(0, 0);
+      got = await colorNear('fg', [255, 255, 255]);
+      check(got.ok, `the middle is white at full brightness (${got.hex})`);
+      await clickWheel(0, 0.5);
+      got = await colorNear('fg', [255, 191, 128], 10);
+      check(got.ok, `half way to the right is a pale orange (${got.hex})`);
+
+      await pickerMenu('Discrete Wheel');
+      await clickWheel(90, 0.95);
+      got = await colorNear('fg', [0, 255, 0]);
+      check(got.ok, `the discrete wheel's top cell is exactly green (${got.hex})`);
+      await clickWheel(180, 0.95);
+      got = await colorNear('fg', [0, 128, 255]);
+      check(got.ok, `its left cell is azure (${got.hex})`);
+      await clickWheel(270, 0.58);
+      got = await colorNear('fg', [255, 102, 255]);
+      check(got.ok, `the fourth ring at the bottom is magenta at 60% saturation (${got.hex})`);
+      await setFg('#ffffff');
+      await page.locator('.color-panel .cp-wheel').focus();
+      await page.keyboard.press('ArrowUp');
+      got = await colorNear('fg', [204, 255, 204]);
+      check(got.ok, `the Up arrow moves from the middle into the next cell up (${got.hex})`);
+      await pickerMenu('Discrete Wheel');
+      const before = (await colors()).fg;
+      await page.locator('.color-panel .cp-wheel').focus();
+      await page.keyboard.press('ArrowLeft');
+      const moved = (await colors()).fg;
+      check(hex(moved) !== hex(before), `the arrows move the marker on a smooth wheel too (${hex(before)} to ${hex(moved)})`);
+
+      await setFg('#ff0000');
+      await page.locator('.color-panel .cp-val').focus();
+      await page.keyboard.press('ArrowDown');
+      got = await colorNear('fg', [252, 0, 0], 1);
+      check(got.ok, `the Down arrow on the brightness strip takes 1% off (${got.hex})`);
+
+      await pickerMenu('RYB Wheel');
+      await clickWheel(90, 1.04);
+      got = await colorNear('fg', [255, 255, 0], 10);
+      check(got.ok, `the top of the RYB wheel is yellow, the painter's way (${got.hex})`);
+      await clickWheel(210, 1.04);
+      got = await colorNear('fg', [0, 0, 255], 10);
+      check(got.ok, `and blue is at eight o'clock (${got.hex})`);
+    });
+
+    await part('the fields, the chips and the menu', async () => {
+      await pickerMenu('RGB Wheel');
+      const hexField = page.locator('.color-panel .cp-hex');
+      await hexField.fill('3060c0');
+      await hexField.press('Enter');
+      let got = await colorNear('fg', [0x30, 0x60, 0xc0]);
+      check(got.ok, `a hex code typed with the wheel showing sets the foreground (${got.hex})`);
+      const red = page.locator('.color-panel .cp-fields input.num').nth(3);
+      await red.fill('10');
+      await red.press('Enter');
+      got = await colorNear('fg', [10, 0x60, 0xc0]);
+      check(got.ok, `so does a channel field (${got.hex})`);
+      await page.locator('.color-panel .cpanel-chip.bg').click();
+      const fg = (await colors()).fg;
+      await clickWheel(90, 1.04);
+      const bg = await colorNear('bg', [0, 255, 0], 12);
+      check(bg.ok && hex((await colors()).fg) === hex(fg), `with the background chip chosen the wheel sets the background (${bg.hex}, foreground ${hex((await colors()).fg)})`);
+      await page.locator('.color-panel .cpanel-chip.fg').click();
+      await palette('HSV Square');
+      // (the palette runs its command once it has closed)
+      const square = await until(page, async () => !(await pickerClass()).includes('as-wheel') && (await page.locator('.color-panel .cp-sv').isVisible()), 15000);
+      check(square, `HSV Square from the Command Palette brings the square back (${await pickerClass()})`);
+      await page.locator('.menu-btn', { hasText: 'Pixel' }).click();
+      await menuItem('Color Picker').click();
+      await menuItem('RYB Wheel').click();
+      const model = await until(page, async () => (await pickerClass()).includes('as-wheel') && (await stored()).colorWheel?.model === 'ryb', 15000);
+      check(model, `Pixel › Color Picker › RYB Wheel shows the RYB wheel (${await pickerClass()})`);
+    });
+
+    await part('harmonies', async () => {
+      await setFg('#c83c3c');
+      await pickerMenu('RGB Wheel');
+      await pickerMenu('Harmony', 'Triadic');
+      const shown = await until(page, async () => ((await harmonySwatches()).length === 3 ? harmonySwatches() : null), 15000);
+      check(shown?.join() === '#C83C3C,#3CC83C,#3C3CC8', `a triadic harmony shows its colors under the wheel (${shown?.join(', ')})`);
+      // the dots: the harmony's hues a third of the way round from each other, as saturated as the color (70%)
+      await clickWheel(90, 0.7);
+      let got = await colorNear('fg', [0x3c, 0xc8, 0x3c]);
+      check(got.ok, `clicking the harmony's green dot sets the foreground (${got.hex})`);
+      const still = await harmonySwatches();
+      check(still.join() === '#C83C3C,#3CC83C,#3C3CC8', `and the harmony stays where it was (${still.join(', ')})`);
+      await clickWheel(210, 0.7, { button: 'right' });
+      got = await colorNear('bg', [0x3c, 0x3c, 0xc8]);
+      const fg = hex((await colors()).fg);
+      check(got.ok && fg === '#3cc83c', `right-clicking the blue dot sets the background (${got.hex}) and leaves the foreground (${fg})`);
+      await page.locator('.color-panel .cp-hsw').first().click({ modifiers: ['Alt'] });
+      got = await colorNear('bg', [0xc8, 0x3c, 0x3c]);
+      check(got.ok, `Alt-clicking the harmony's first swatch under the wheel sets the background (${got.hex})`);
+
+      const s0 = await steps();
+      const before = await stored();
+      await page.getByRole('button', { name: 'Add Harmony to Swatches' }).click();
+      const after = await until(page, async () => {
+        const s = await stored();
+        return ['#c83c3c', '#3cc83c', '#3c3cc8'].every((c) => s.swatches?.includes(c)) ? s : null;
+      }, 15000);
+      const label = await page.evaluate(() => {
+        const h = window.__maginetic.doc.history;
+        return h.entries[h.index - 1]?.label;
+      });
+      check(!!after && after.palette === 'custom' && (await steps()) === s0 + 1 && label === 'Add Harmony to Swatches', `Add Harmony to Swatches adds the three colors to My Swatches as one step (${after?.swatches?.join(' ')}, ${after?.palette}, ${label})`);
+      await page.locator('.panel-tab', { hasText: /^Swatches$/ }).click();
+      const tips = await page.locator('.swatches-panel .swatch').evaluateAll((els) => els.map((e) => e.dataset.tip));
+      check(['#C83C3C', '#3CC83C', '#3C3CC8'].every((c) => tips.includes(c)), `the Swatches panel shows them (${tips.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      const undone = await until(page, async () => {
+        const s = await stored();
+        return !s.swatches?.includes('#3cc83c') ? s : null;
+      }, 15000);
+      check(!!undone && undone.swatches.join() === (before.swatches ?? []).join() && undone.palette === before.palette && (await steps()) === s0, `undo takes them out again and goes back to the palette before (${undone?.swatches?.join(' ')}, ${undone?.palette})`);
+      await page.locator('.panel-tab', { hasText: /^Color$/ }).click();
+      await page.getByRole('button', { name: 'Add Harmony to Swatches' }).click();
+      await page.getByRole('button', { name: 'Add Harmony to Swatches' }).click();
+      const toast = await until(page, async () => ((await page.locator('.toast', { hasText: 'already' }).count()) ? page.locator('.toast', { hasText: 'already' }).last().textContent() : null));
+      check(!!toast && (await steps()) === s0 + 1, `adding the same harmony twice adds nothing the second time (${toast})`);
+    });
+
+    await part('the normal map wheel', async () => {
+      await pickerMenu('Normal Map Wheel');
+      const cls = await pickerClass();
+      check(cls.includes('as-normal') && !(await page.locator('.color-panel .cp-val').isVisible()), `the normal map wheel shows, without the brightness strip (${cls})`);
+      await clickWheel(0, 0);
+      let got = await colorNear('fg', [128, 128, 255]);
+      check(got.ok, `its middle is the flat normal 128, 128, 255 (${got.c.r}, ${got.c.g}, ${got.c.b})`);
+      let text = await underText();
+      check(/Faces you/.test(text) && /Tilt 0°/.test(text), `which faces you, it says (${text})`);
+      await clickWheel(0, 0.5);
+      got = await colorNear('fg', [191, 128, 238], 4);
+      text = await underText();
+      const angle = Number(/Angle (\d+)°/.exec(text)?.[1]);
+      check(got.ok && Math.min(angle, 360 - angle) <= 2 && /Tilt 30°/.test(text), `half way to the right is a normal leaning 30° to the right (${got.c.r}, ${got.c.g}, ${got.c.b}; ${text})`);
+      await clickWheel(0, 1.04);
+      got = await colorNear('fg', [255, 128, 128], 3);
+      check(got.ok && /Tilt 90°/.test(await underText()), `the rim on the right points right, edge-on (${got.c.r}, ${got.c.g}, ${got.c.b}; ${await underText()})`);
+      await clickWheel(90, 1.04);
+      got = await colorNear('fg', [128, 255, 128], 3);
+      check(got.ok, `the top points up, green up (${got.c.r}, ${got.c.g}, ${got.c.b})`);
+      await pickerMenu('Normal Map Green Down (DirectX, Unreal)');
+      await clickWheel(90, 1.04);
+      got = await colorNear('fg', [128, 0, 128], 3);
+      text = await underText();
+      check(got.ok && /Angle 90°/.test(text), `with Green Down the top is green down, and still reads as up (${got.c.r}, ${got.c.g}, ${got.c.b}; ${text})`);
+    });
+
+    await part('the color dialog', async () => {
+      await page.locator('.toolbox .chip.fg').click();
+      await page.waitForSelector('.color-dialog');
+      const cls = await page.locator('.color-dialog .color-picker').getAttribute('class');
+      const focused = await page.evaluate(() => document.activeElement?.classList.contains('cp-hex'));
+      check(cls.includes('as-wheel') && cls.includes('as-normal') && focused, `the color dialog shows the same wheel, with the hex code ready to type (${cls}, hex focused: ${focused})`);
+      await page.locator('.color-dialog .cp-hex').fill('ff8000');
+      await page.locator('.color-dialog .cp-hex').press('Enter');
+      await page.locator('.dialog').getByRole('button', { name: 'OK', exact: true }).click();
+      const got = await colorNear('fg', [255, 128, 0]);
+      check(got.ok, `and its hex code still sets the color (${got.hex})`);
+    });
+
+    await part('after a restart', async () => {
+      const kept = await until(page, async () => {
+        const w = (await stored()).colorWheel;
+        return w?.view === 'wheel' && w.model === 'normal' && w.flipY && w.harmony === 'triadic' ? w : null;
+      }, 15000);
+      check(!!kept, `the wheel is kept in the settings (${JSON.stringify((await stored()).colorWheel)})`);
+      await shutdown(app);
+      ({ app, page } = await launch(profile));
+      await page.waitForSelector('.welcome', { timeout: 20000 });
+      await page.locator('.welcome .btn.preset').first().click();
+      await until(page, () => docInfo(page), 15000);
+      const cls = await until(page, async () => {
+        const c = await pickerClass();
+        return c?.includes('as-normal') ? c : null;
+      }, 15000);
+      check(!!cls?.includes('as-wheel'), `the normal map wheel is still shown after a restart (${cls ?? await pickerClass()})`);
+      await clickWheel(90, 1.04);
+      const got = await colorNear('fg', [128, 0, 128], 3);
+      check(got.ok, `and still paints green down (${got.c.r}, ${got.c.g}, ${got.c.b})`);
+    });
+  } catch (err) {
+    check(false, `color wheel stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -4985,6 +5250,7 @@ if (!only || only === 'ramps') await rampTools();
 if (!only || only === 'shading') await shading();
 if (!only || only === 'brushes') await brushes();
 if (!only || only === 'light') await lightPreview();
+if (!only || only === 'wheel') await colorWheel();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');
