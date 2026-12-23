@@ -6,6 +6,16 @@ let tipTimer: number | undefined;
 let tipFor: HTMLElement | null = null;
 let lastHide = 0;
 
+/**
+ * The shortcut a tooltip shows, from the command or tool named in data-tip-cmd or the key written in data-tip-key. The
+ * keymap (app/keys.ts) sets it, as shortcuts can be changed; until then the written key is shown.
+ */
+let tipShortcut: (cmd: string | undefined, written: string | undefined) => string | undefined = (_cmd, written) => written;
+
+export function setTipShortcuts(fn: (cmd: string | undefined, written: string | undefined) => string | undefined) {
+  tipShortcut = fn;
+}
+
 function hideTip() {
   window.clearTimeout(tipTimer);
   tipTimer = undefined;
@@ -22,7 +32,7 @@ function showTip(target: HTMLElement) {
   if (!text || !target.isConnected) return;
   hideTip();
   tipFor = target;
-  const key = target.dataset.tipKey;
+  const key = tipShortcut(target.dataset.tipCmd, target.dataset.tipKey);
   const sub = target.dataset.tipSub;
   tipEl = h('div', { class: 'tooltip' }, text, key ? h('span', { class: 'tt-key' }, fmtKey(key)) : null, sub ? h('span', { class: 'tt-sub' }, sub) : null);
   document.body.appendChild(tipEl);

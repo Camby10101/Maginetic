@@ -1,7 +1,7 @@
 // Command palette (Ctrl+Shift+P): type a few letters of any menu command and press Enter. It reads the live menus, so
 // it offers what they offer right now, with their paths, shortcuts and ticks; commands that can't run at the moment are
 // dimmed. Recently used commands come first. Typing a shortcut ("ctrl+shift+s", "shift f1") finds the command it runs.
-import { commands as registry, normalizeCombo, runCommand, type Command } from '../app/commands';
+import { comboOf, commandForCombo, commands as registry, normalizeCombo, runCommand, type Command } from '../app/commands';
 import { fuzzyFilter, type FuzzyMatch } from '../app/fuzzy';
 import '../styles/cmdpalette.css';
 import { fmtKey, h, reveal } from './dom';
@@ -76,7 +76,8 @@ export function paletteEntries(menus: MenuSource[], list: Iterable<Command> = re
         if (depth < 4) walk(val(it.submenu, [] as MenuItem[]), [...path, clean(it.label)], off, depth + 1);
         return;
       }
-      const ids = find(it);
+      // items made by item() name their command; the others are known by shortcut or label
+      const ids = it.command && byId.has(it.command) ? [it.command] : find(it);
       for (const id of ids) placed.add(id);
       const cmd = ids.length === 1 ? ids[0] : null;
       if (off || !it.action) return;
@@ -444,8 +445,8 @@ export function openCommandPalette(menus: MenuSource[], whyOff?: (e: PaletteEntr
     else if (e.key === 'Enter') {
       e.preventDefault();
       run(at);
-    } else if (mod && e.shiftKey && e.code === 'KeyP') {
-      // the palette's own shortcut again: start a new search
+    } else if ((mod || e.altKey || /^F\d+$/.test(e.key)) && commandForCombo(comboOf(e)) === 'help.commandPalette') {
+      // the palette's own shortcut again (whichever it is now, unless it is a key for typing): start a new search
       e.preventDefault();
       input.select();
     } else if (e.key === 'Alt') {

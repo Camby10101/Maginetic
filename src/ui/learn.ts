@@ -486,7 +486,8 @@ class TutorialsWindow {
       }
       void runCommand(t.command).then(() => sync());
     }, { small: true, icon: opens ? 'open' : c?.icon ?? 'play', tip: opens ? 'Opens it as a new document' : undefined });
-    if (c?.key) b.dataset.tipKey = c.key;
+    // the command's shortcut as it is when the tip shows, as shortcuts can be changed
+    if (c && t.command) b.dataset.tipCmd = t.command;
     // toggles (Value Check, Onion Skin, Tile Preview) show whether they are on
     const sync = () => {
       if (c?.checked) b.classList.toggle('on', !!c.checked());

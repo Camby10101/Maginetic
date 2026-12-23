@@ -5,22 +5,54 @@ import { toast } from '../ui/feedback';
 export interface Command {
   id: string;
   label: string;
-  /** Shortcut, e.g. "Mod+Shift+S". Extra bindings go in `keys`. */
+  /**
+   * Shortcut, e.g. "Mod+Shift+S". Extra bindings go in `keys`. These are the defaults: once the keymap is installed
+   * (app/keys.ts) both hold the shortcuts in use, which Edit › Keyboard Shortcuts can change.
+   */
   key?: string;
   keys?: string[];
   icon?: string;
   run: () => unknown;
   enabled?: () => boolean;
   checked?: () => boolean;
+  /** Runs once while its key is held down, not again as the key repeats (toggles always do). */
+  once?: boolean;
 }
 
 export const commands = new Map<string, Command>();
 const byKey = new Map<string, string>();
+/** Each command's shortcuts as its definition gives them, before any changes in Edit › Keyboard Shortcuts. */
+const defaultKeys = new Map<string, string[]>();
+/** Set by the keymap (app/keys.ts) to give commands defined later the user's shortcuts too. */
+let keymapHook: (() => void) | null = null;
 
 export function defineCommands(list: Command[]) {
   for (const c of list) {
+    // a command defined again as the same object already holds the keymap's shortcuts, not its own
+    if (commands.get(c.id) !== c || !defaultKeys.has(c.id)) defaultKeys.set(c.id, [c.key, ...(c.keys ?? [])].filter((k): k is string => !!k));
     commands.set(c.id, c);
     for (const k of [c.key, ...(c.keys ?? [])]) if (k) byKey.set(normalizeCombo(k), c.id);
+  }
+  keymapHook?.();
+}
+
+/** A command's shortcuts as its definition gives them. */
+export function defaultKeysOf(id: string): string[] {
+  return defaultKeys.get(id) ?? [];
+}
+
+/**
+ * Gives every command the shortcuts it has now (the keymap's: the defaults with the user's changes), so the menus, the
+ * Command Palette and tooltips show them and key presses find them. `hook` runs again whenever commands are defined.
+ */
+export function useCommandKeys(keysOf: (id: string) => string[], hook: () => void) {
+  keymapHook = hook;
+  byKey.clear();
+  for (const c of commands.values()) {
+    const list = keysOf(c.id);
+    c.key = list[0];
+    c.keys = list.length > 1 ? list.slice(1) : undefined;
+    for (const k of list) if (!byKey.has(k)) byKey.set(k, c.id);
   }
 }
 
@@ -52,6 +84,7 @@ export function item(id: string, over: Partial<MenuItem> = {}): MenuItem {
   return {
     label: c.label,
     key: c.key,
+    command: id,
     icon: c.icon,
     disabled: () => !!c.enabled && !c.enabled(),
     checked: c.checked ? () => c.checked!() : undefined,
@@ -113,8 +146,9 @@ export function commandForCombo(combo: string): string | undefined {
   return byKey.get(combo);
 }
 
-export function allShortcuts(): { id: string; label: string; key: string }[] {
-  const out: { id: string; label: string; key: string }[] = [];
-  for (const c of commands.values()) if (c.key) out.push({ id: c.id, label: c.label.replace(/…$/, ''), key: c.key });
+/** Every command with a shortcut: `key` is the one menus show, `keys` all of them. */
+export function allShortcuts(): { id: string; label: string; key: string; keys: string[] }[] {
+  const out: { id: string; label: string; key: string; keys: string[] }[] = [];
+  for (const c of commands.values()) if (c.key) out.push({ id: c.id, label: c.label.replace(/…$/, ''), key: c.key, keys: [c.key, ...(c.keys ?? [])] });
   return out;
 }
