@@ -1,0 +1,55 @@
+{
+  "title": "The Grass set: picked at random, flipped and scattered",
+  "w": 64, "h": 20,
+  "palette": { "a": "#cd683d", "b": "#e6904e", "c": "#7a3045", "d": "#9e4539", "e": "#cddf6c", "f": "#91db69", "g": "#1ebc73", "h": "#239063", "i": "#165a4c" },
+  "layers": [
+    { "name": "Ground", "cels": [
+      [
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "abbbbabbbbabbbbabbbbabbbbabbbbabbbbabbbbabbbbabbbbabbbbabbbbabbb",
+        "aaacaaaaaaaaaaaaaaacaaaaaaaaaaaaaaacaaaaaaaaaaaaaaacaaaaaaaaaaaa",
+        "aaaaaaaaaaaaabaaaaaaaaaaaaaaabaaaaaaaaaaaaaaabaaaaaaaaaaaaaaabaa",
+        "aaaaadddaaaabddaaaaaadddaaaabddaaaaaadddaaaabddaaaaaadddaaaabdda",
+        "aaaaaaaaaaaaacaaaaaaaaaaaaaaacaaaaaaaaaaaaaaacaaaaaaaaaaaaaaacaa",
+        "aabaaaaaaaaaaaaaaabaaaaaaaaaaaaaaabaaaaaaaaaaaaaaabaaaaaaaaaaaaa",
+        "addaaaaaabaaaaadaddaaaaaabaaaaadaddaaaaaabaaaaadaddaaaaaabaaaaad",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaabbaaaaaaaaaaaaaabbaaaaaaaaaaaaaabbaaaaaaaaaaaaaabbaaaaaaaa"
+      ]
+    ] },
+    { "name": "Grass", "cels": [
+      [
+        "................................................................",
+        "..........e..............e......................................",
+        "...........e..............e.....................................",
+        "...........f...eee....ee..f...e........e........................",
+        ".......ef..f..ee.ff..fffeef...f..e.....e.e......................",
+        ".e....ff.ge.fefff.ffff.fg.ef.f...f....ff.ee.e.ee.......e........",
+        ".e..eff.fg.ef.f.ffgffgffgf.f.f.e.ff.e.fffff.ee.ff......e.....e..",
+        "ff..ffgffgfgf.g.ggffgfggg.gf.e.efgfgf.gfgffefff.ff..e..ff....f..",
+        "gf.gfgfgggfgfgffggfgghgggfgfgfgffghgghgggfggffffgff.feffg.e.ff..",
+        "gf.fgghgggggfggfghghhghggggfggghhghhhhghgghgg.ggfgfffg.fg.fgfg.e",
+        "gghghhghgghhghhgiiiiiiiighhghhiiiiiiiihhhghhh.gghggfgghgghgghgf.",
+        "hghhiiiii.iiiii..........iiiii.........iiiii..ghghhghhhghhhhhgh.",
+        "iiii..........................................iiiiihiiiiiiiiii..",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................"
+      ]
+    ] }
+  ]
+}

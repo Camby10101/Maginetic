@@ -710,6 +710,57 @@ export const LESSONS: Lesson[] = [
     ],
   },
   {
+    id: 'brushes',
+    group: 'The world',
+    title: 'Brushes for ground cover',
+    blurb: 'Grass, flowers, stones and stars, a stroke at a time.',
+    steps: [
+      {
+        title: 'A brush is a picture',
+        text: [
+          'Draw a tuft of grass, select it and choose **Edit › Define Brush from Selection** (`Ctrl+Alt+B`). The Pencil, Brush, Spray and Eraser then paint with it, and `Shift+X` flips it.',
+          'A brush paints in its own colours. In the **Brushes** panel a set of brushes can paint in the foreground colour instead (**Tint**), or move their shades onto the foreground colour’s ramp (**Ramp**), so one tuft makes spring or autumn grass.',
+        ],
+        figures: [{ art: 'brush-tuft', caption: 'Its own colours, Tint and Ramp' }],
+        try: [{ label: 'Open the tufts', open: 'brush-tuft' }],
+      },
+      {
+        title: 'Sets that pick at random',
+        text: [
+          'One brush stamped again and again reads as a pattern, and nothing in nature repeats like that. A **brush set** holds several brushes and picks one at random for each stamp, flipping some and scattering them a little, so one stroke lays a strip of ground cover that looks grown.',
+          'The **Brushes** panel (**Window › Brushes**) has starter sets of grass, leaves, flowers, pebbles, sparkles, bricks and stone, and dither textures. A set’s **Set Options…** say how it picks, spaces and scatters its stamps.',
+        ],
+        figures: [
+          { art: 'brush-ground-one', mark: 'bad', caption: 'One tuft, again and again' },
+          { art: 'brush-ground-set', mark: 'good', caption: 'The Grass set: picked at random, flipped, scattered' },
+        ],
+      },
+      {
+        title: 'A stroke for each layer',
+        text: [
+          'Build a patch of ground a stroke at a time, each on a layer of its own: grass, then flowers, then a few stones in front. Keep the tall and bright things few, so they stand out and the patch stays calm enough to play in front of.',
+        ],
+        figures: [{ art: 'brush-meadow', caption: 'Grass, flowers and stones, a stroke each' }],
+        try: [{ label: 'Open the meadow', open: 'brush-meadow' }],
+      },
+      {
+        title: 'Specks and stars with the Spray',
+        text: [
+          'The **Spray** (`Shift+B` from the Pencil) sprinkles dots over a circle for as long as you hold the button down: stars, snow, dust and gravel. Given a brush it sprays that instead, so the Sparkles set adds a few bright stars among the dots.',
+        ],
+        figures: [{ art: 'brush-stars', caption: 'Dots from the Spray, then a few sparkles' }],
+        try: [{ label: 'Open the night sky', open: 'brush-stars' }],
+      },
+      {
+        title: 'Bring your own',
+        text: [
+          '**Edit › Import Brushes…** makes brushes of pictures: whole, each separate shape, or the cells of a grid. Pictures named with a `~` in front make a set that picks at random, and **Import Brush Folder…** makes a set of each folder. **Export Brush Set…** saves a set as one .zip to share.',
+        ],
+        try: [{ label: 'Import Brushes…', command: 'edit.importBrushes' }],
+      },
+    ],
+  },
+  {
     id: 'export',
     group: 'Into your game',
     title: 'Getting art into a game',

@@ -1,0 +1,63 @@
+{
+  "title": "Stars: the Spray, then a few sparkles",
+  "w": 64, "h": 24,
+  "palette": { "a": "#323353", "b": "#484a77", "c": "#3e3546", "d": "#2e222f", "e": "#8fd3ff", "f": "#ffffff", "g": "#cd683d", "h": "#c7dcd0", "i": "#fbff86", "j": "#fbb954" },
+  "layers": [
+    { "name": "Sky", "cels": [
+      [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "babababababababababababababababababababababababababababababababa",
+        "abbbabbbabbbabbbabbbabbbabbbabbbabbbabbbabbbabbbabbbabbbabbbabbb",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcccccccccbbbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcccdddddddddccbbbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbccddddddddddddddccbbbbbbbbbbbb",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbcccddddddddddddddddddcccbbbbbbbbb",
+        "ccbbbbbbbbbbcccccccccccccccccccddddddddddddddddddddddddccccbbbbb",
+        "ddccccccccccdddddddddddddddddddddddddddddddddddddddddddddddccccc",
+        "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      ]
+    ] },
+    { "name": "Stars", "cels": [
+      [
+        "..............................................e.f...............",
+        ".....f..................f..............................g....e...",
+        "h.........g.....f......................................i........",
+        "..........j...............f..........................gifig......",
+        "..........i.......................h.........h..........i........",
+        "....h..gjifijg.........................................g........",
+        "..........i.........................e...........................",
+        "h.........j..........h..h.h..............g......e...............",
+        "..........g.....f........................i...........f..........",
+        ".......................................gifig....................",
+        ".f...............f.......................i..................h...",
+        ".....h...h................j.........f....g..........e...h.......",
+        ".........................jfj...............................h....",
+        "........h.................j.......f..............e..............",
+        "................................................................",
+        "..................e.....................................e......h",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................",
+        "................................................................"
+      ]
+    ] }
+  ]
+}
