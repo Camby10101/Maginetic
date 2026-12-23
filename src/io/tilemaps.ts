@@ -18,7 +18,7 @@ import {
   type Tilemap,
 } from '../core/tilemap';
 import { celKeys, tilemapInStep, verifyTilemap } from '../core/tilesync';
-import type { AseTilemap, AseTileset, AseWriteCel, AseWriteInput, AseWriteLayer } from './aseprite';
+import { celOpacityFromByte, celOpacityToByte, type AseTilemap, type AseTileset, type AseWriteCel, type AseWriteInput, type AseWriteLayer } from './aseprite';
 import { FLIP_H, FLIP_V, tilesetImage, type TileCut } from './gamedata';
 
 const mod = (a: number, m: number) => ((a % m) + m) % m;
@@ -63,8 +63,9 @@ function drawAseCel(c: AseTilemap, tiles: readonly Uint8ClampedArray[], tw: numb
   if (w < 1 || h < 1 || w > 30_000 || h > 30_000 || w * h > 200_000_000) return null;
   const img = new ImageData(w, h);
   const out = new Uint32Array(img.data.buffer);
-  // cel opacity and a cel off the grid change what the cells show: their tiles are then worked out from the pixels
-  const keep = c.opacity >= 255 && mod(c.x - ox, tw) === 0 && mod(c.y - oy, th) === 0;
+  // a cel off the grid changes what the cells show: its tiles are then worked out from the pixels
+  // (cel opacity stays the cel's own, as in Aseprite, so it leaves the pixels and tiles as they are)
+  const keep = mod(c.x - ox, tw) === 0 && mod(c.y - oy, th) === 0;
   const col0 = Math.round((c.x - ox) / tw);
   const row0 = Math.round((c.y - oy) / th);
   const cells: [number, number][] = [];
@@ -89,10 +90,6 @@ function drawAseCel(c: AseTilemap, tiles: readonly Uint8ClampedArray[], tw: numb
       // tiles here flip on x and y only: a diagonal flip is worked out again from the pixels
       if (keep && !(v & TILE_FLIP_D)) cells.push([cellKey(col0 + tx, row0 + ty), (v & (TILE_INDEX | TILE_FLIP_X | TILE_FLIP_Y)) >>> 0]);
     }
-  }
-  if (c.opacity < 255) {
-    const f = c.opacity / 255;
-    for (let i = 3; i < img.data.length; i += 4) img.data[i] = Math.round(img.data[i] * f);
   }
   const k = createCanvas(w, h);
   k.ctx.putImageData(img, 0, 0);
@@ -132,7 +129,7 @@ export function openAseTilemap(doc: Doc, r: RasterLayer, ts: AseTileset, cels: R
     }
     if (!m || !canvas) return emptyCel();
     if (m.grid) maps.set(key, m.grid);
-    return { ...emptyCel(), canvas, x: c.x, y: c.y };
+    return { ...emptyCel(), canvas, x: c.x, y: c.y, opacity: celOpacityFromByte(c.opacity) };
   };
   const sources = frames.map((_, f) => {
     const c = cels.get(f);
@@ -181,20 +178,22 @@ export function writeAseTilemap(
   if (list.some((c) => c.mask)) warnings.add('Turned-off layer masks were left out.');
   layer.tileset = tilesets.length;
   tilesets.push({ name: l.name, tileW: tm.tileW, tileH: tm.tileH, tiles: tm.tiles.map((t) => new Uint8Array(t.buffer, t.byteOffset, t.length)) });
-  const put = (frame: number, g: TileGrid | undefined) => {
+  // cel opacity is Aseprite's own (Cel Properties), as for image cels; linked cels share their cel's
+  const put = (frame: number, g: TileGrid | undefined, opacity: number) => {
     if (!g) return false;
     const x = tm.ox + g.x * tm.tileW;
     const y = tm.oy + g.y * tm.tileH;
-    cels.push({ layer: li, frame, x, y, width: 0, height: 0, rgba: new Uint8Array(0), tiles: { width: g.w, height: g.h, cells: g.cells } });
+    cels.push({ layer: li, frame, x, y, width: 0, height: 0, rgba: new Uint8Array(0), opacity, tiles: { width: g.w, height: g.h, cells: g.cells } });
     return true;
   };
   if (shared) {
     // the same tiles on every frame: linked cels, as Aseprite stores them
-    if (put(0, tm.maps.get(celKeys(doc, l)[0]))) {
-      for (let f = 1; f < doc.frames.length; f++) cels.push({ layer: li, frame: f, x: 0, y: 0, width: 0, height: 0, rgba: new Uint8Array(0), linkTo: 0 });
+    const opacity = celOpacityToByte(l.celOpacity);
+    if (put(0, tm.maps.get(celKeys(doc, l)[0]), opacity)) {
+      for (let f = 1; f < doc.frames.length; f++) cels.push({ layer: li, frame: f, x: 0, y: 0, width: 0, height: 0, rgba: new Uint8Array(0), linkTo: 0, opacity });
     }
   } else {
-    doc.frames.forEach((fr, f) => put(f, tm.maps.get(fr.id)));
+    doc.frames.forEach((fr, f) => put(f, tm.maps.get(fr.id), celOpacityToByte(l.cels.get(fr.id)?.opacity)));
   }
   return true;
 }

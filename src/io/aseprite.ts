@@ -871,6 +871,10 @@ export function readAseprite(bytes: Uint8Array): AseFile {
   return parser.finish({ width, height, transparentIndex, grid: grid.w && grid.h ? grid : null });
 }
 
+/** A cel opacity byte as Maginetic keeps it (0–1), and back. */
+export const celOpacityFromByte = (b: number) => Math.max(0, Math.min(255, Math.round(Number.isFinite(b) ? b : 255))) / 255;
+export const celOpacityToByte = (v: number | undefined) => Math.max(0, Math.min(255, Math.round((v ?? 1) * 255)));
+
 // ---------- writing ----------
 
 export interface AseWriteLayer {

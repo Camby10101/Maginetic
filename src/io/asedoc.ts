@@ -5,7 +5,16 @@ import { Doc, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc'
 import { uid } from '../core/events';
 import { applyCel, celOf, emptyCel, isRaster, RasterLayer, type BlendMode, type Cel } from '../core/layer';
 import { validSlices } from '../core/slices';
-import { ASE_BLEND_MODES, readAseprite, writeAseprite, type AseCel, type AseWriteCel, type AseWriteLayer } from './aseprite';
+import {
+  ASE_BLEND_MODES,
+  celOpacityFromByte,
+  celOpacityToByte,
+  readAseprite,
+  writeAseprite,
+  type AseCel,
+  type AseWriteCel,
+  type AseWriteLayer,
+} from './aseprite';
 import { openAseTilemap, writeAseTilemap, type AseTilesets } from './tilemaps';
 
 const BLENDS = new Set<string>([
@@ -26,9 +35,7 @@ function celCanvas(c: AseCel): HTMLCanvasElement | null {
   return k.canvas;
 }
 
-/** A cel opacity byte as Maginetic keeps it (0–1), and back. */
-export const celOpacityFromByte = (b: number) => clamp(Math.round(Number.isFinite(b) ? b : 255), 0, 255) / 255;
-export const celOpacityToByte = (v: number | undefined) => clamp(Math.round((v ?? 1) * 255), 0, 255);
+export { celOpacityFromByte, celOpacityToByte };
 
 export interface AseImport {
   doc: Doc;

@@ -2907,7 +2907,9 @@ async function tilemaps() {
       layerName = t?.name ?? '';
       check(t && t.w === 8 && t.h === 8 && t.count === 0 && t.mode === 'auto', `it makes a tilemap layer of 8 x 8 px tiles in Auto mode (${t ? `${t.name}, ${t.w} x ${t.h}, ${t.mode}` : 'none'})`);
       check(await page.locator('.tileset-panel').isVisible(), 'and shows the Tileset panel');
-      check((await page.locator('.layer-row.active .lr-flags [data-tip="Tilemap layer"]').count()) === 1, 'the Layers panel marks it as a tilemap layer');
+      // panels redraw on the next animation frame after a change
+      const marked = await until(page, async () => (await page.locator('.layer-row.active .lr-flags [data-tip="Tilemap layer"]').count()) === 1);
+      check(marked, 'the Layers panel marks it as a tilemap layer');
     });
 
     await part('tiles made as you draw', async () => {
@@ -2923,7 +2925,12 @@ async function tilemaps() {
       await strokeDoc(page, 25.5, 3.5, 25.5, 6.5);
       t = await tiles();
       check(t?.count === 2 && same(t.cells, ['0,0:1', '1,0:1', '2,0:1x', '3,0:2']) && same(t.uses, [3, 1]), `a new shape makes tile 2 (${show(t)}, used ${t?.uses.join(' and ')} times)`);
-      const shown = await page.locator('.tileset-panel .ts-tile').evaluateAll((els) => els.map((e) => `${e.dataset.tile}:${e.querySelector('.ts-uses')?.textContent ?? ''}`));
+      // the panel redraws on the next animation frame after a change
+      let shown = [];
+      await until(page, async () => {
+        shown = await page.locator('.tileset-panel .ts-tile').evaluateAll((els) => els.map((e) => `${e.dataset.tile}:${e.querySelector('.ts-uses')?.textContent ?? ''}`));
+        return same(shown, ['0:', '1:×3', '2:×1']);
+      });
       check(same(shown, ['0:', '1:×3', '2:×1']), `the Tileset panel shows the empty tile and both tiles with their use counts (${shown.join(' ')})`);
       await page.keyboard.press('Control+z');
       t = await tiles();
@@ -3008,6 +3015,18 @@ async function tilemaps() {
     });
 
     await part('an Aseprite round trip', async () => {
+      // a tilemap cel with an opacity of its own (Cel Properties) keeps it in the file, its tiles as they are
+      const celOpacities = () =>
+        page.evaluate((name) => {
+          const d = window.__maginetic.doc;
+          const l = d.layers.find((x) => x.name === name);
+          return l ? d.frames.map((_, i) => Math.round(d.celOpacityAt(l, i) * 255)) : [];
+        }, layerName);
+      await page.evaluate((name) => {
+        const d = window.__maginetic.doc;
+        d.setCelOpacity(d.layers.find((x) => x.name === name), [1], 0.5);
+      }, layerName);
+      const opacities = await celOpacities();
       const file = path.join(profile, 'tiles.aseprite');
       await answerSave(app, file);
       await page.keyboard.press('Control+Shift+s');
@@ -3033,6 +3052,8 @@ async function tilemaps() {
       await page.waitForFunction(() => window.__maginetic.doc?.name === 'tiles.aseprite');
       const back = await tiles(layerName);
       check(back && saved && same({ ...back, mode: saved.mode }, saved), `it reopens as a tilemap layer with the same tiles and cells (${show(back)})`);
+      const opened = await celOpacities();
+      check(same(opacities, [255, 128]) && same(opened, opacities), `and its cels keep their cel opacity (${opened.join(', ')} of 255)`);
     });
 
     await part('the Tiled export', async () => {
@@ -3073,6 +3094,8 @@ async function tilemaps() {
     });
 
     await part('converting layers', async () => {
+      // the duplicate's row goes once the Layers panel redraws
+      await until(page, async () => (await page.locator('.layer-row', { hasText: layerName }).count()) === 1);
       await page.locator('.layer-row', { hasText: layerName }).click();
       const t0 = await tiles();
       await menu('Layer', 'Convert to Normal Layer');
