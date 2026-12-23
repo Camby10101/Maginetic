@@ -104,9 +104,9 @@ export interface GroupChoice {
 export function groupPicker(d: Doc, tag: Tag | null): { el: HTMLElement; value: (tagName: string) => GroupChoice } {
   const NEW = '+new';
   let pick = tag?.group && d.tagGroups.some((g) => g.id === tag.group) ? tag.group : '';
+  // the new group's name box is only there while New Group is picked, so the dialog's other text boxes stay its only ones
   const name = h('input', { class: 'input', type: 'text', spellcheck: false, maxLength: 64, placeholder: 'Group name' });
   name.style.width = '120px';
-  name.style.display = 'none';
   let typed = false;
   name.addEventListener('input', () => (typed = true));
   const which = new Dropdown<string>(
@@ -114,8 +114,9 @@ export function groupPicker(d: Doc, tag: Tag | null): { el: HTMLElement; value: 
     pick,
     (v) => {
       pick = v;
-      name.style.display = v === NEW ? '' : 'none';
-      if (v === NEW) {
+      if (v !== NEW) name.remove();
+      else {
+        el.append(name);
         if (!typed) name.value = groupName(tag ? [tag] : [], d.tagGroups);
         name.focus();
         name.select();
@@ -123,9 +124,9 @@ export function groupPicker(d: Doc, tag: Tag | null): { el: HTMLElement; value: 
     },
     150,
   );
+  const el = h('span', { class: 'inline-group' }, which.el);
   which.el.dataset.tip = 'Tag group';
   which.el.dataset.tipSub = 'Groups fold into one row of the timeline, and sprite sheets can be split by them.';
-  const el = h('span', { class: 'inline-group' }, which.el, name);
   return {
     el,
     value: (tagName) => {
