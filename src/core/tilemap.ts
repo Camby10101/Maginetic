@@ -4,6 +4,7 @@
 // tested, on plain RGBA arrays.
 
 import type { Rect } from './geom';
+import type { TerrainSet } from './terrain';
 
 export type TileMode = 'auto' | 'manual';
 
@@ -45,6 +46,8 @@ export interface Tilemap {
   readonly tiles: readonly Uint8ClampedArray[];
   /** Tile numbers per cel: by frame id, or SHARED. */
   readonly maps: ReadonlyMap<string, TileGrid>;
+  /** The terrain some of the tiles make, for the Terrain Brush and exports (see terrain.ts). Its tiles never drop out. */
+  readonly terrain?: TerrainSet | null;
 }
 
 export function emptyTilemap(tileW: number, tileH: number, mode: TileMode = 'auto'): Tilemap {
@@ -524,13 +527,15 @@ export function reconcile(tm: Tilemap, checks: readonly CelCheck[], live?: Reado
   }
 
   let out = tiles;
+  let terrain = tm.terrain;
   if (tm.mode === 'auto') {
-    // tiles this change left unused drop out, and the rest close up
+    // tiles this change left unused drop out, and the rest close up (a terrain's tiles stay: the
+    // Terrain Brush puts them down again)
     const keep = new Array<number>(tiles.length + 1).fill(0);
     let next = 0;
     let dropped = false;
     for (let t = 1; t <= tiles.length; t++) {
-      if (t <= orig.length && usedBefore[t] > 0 && counts[t] <= 0) {
+      if (t <= orig.length && usedBefore[t] > 0 && counts[t] <= 0 && !terrain?.tiles.has(t)) {
         dropped = true;
         continue;
       }
@@ -545,9 +550,20 @@ export function reconcile(tm: Tilemap, checks: readonly CelCheck[], live?: Reado
         });
         grids.set(key, { ...g, cells });
       }
+      if (terrain) terrain = renumberTerrain(terrain, keep);
       changed = true;
     }
   }
   if (!changed && out.length === orig.length && out.every((t, i) => t === orig[i])) return { tilemap: tm, writes };
-  return { tilemap: { ...tm, tiles: out, maps: grids }, writes };
+  return { tilemap: { ...tm, tiles: out, maps: grids, ...(terrain === undefined ? {} : { terrain }) }, writes };
+}
+
+/** A terrain with its tiles renumbered (keep[old] = new, 0: gone); null when none are left. */
+export function renumberTerrain(t: TerrainSet, keep: readonly number[]): TerrainSet | null {
+  const tiles = new Map<number, number>();
+  for (const [n, m] of t.tiles) {
+    const k = keep[n] ?? 0;
+    if (k > 0) tiles.set(k, m);
+  }
+  return tiles.size ? { ...t, tiles } : null;
 }
