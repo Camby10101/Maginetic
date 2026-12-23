@@ -7,6 +7,7 @@ import type { Rect } from '../../src/core/geom';
 import { RasterLayer } from '../../src/core/layer';
 import { cellKey, cellsBox, emptyTilemap, gridValue, reconcile, renderTile, SHARED, withMode, type CelCheck, type Tilemap } from '../../src/core/tilemap';
 import { setTilemap, tilemapInStep } from '../../src/core/tilesync';
+import { tileWindow } from '../../src/ui/panels/tileset';
 import { image, pixel, setPixel } from './helpers';
 
 type RGBA = [number, number, number, number];
@@ -279,5 +280,44 @@ describe('bug hunt: Manual mode edits reach every use of the tile', () => {
     doc.history.undo();
     expect(alphaAt(doc, l, 0, 31, 31)).toBe(0);
     expect(tilemapInStep(doc, l)).toBe(true);
+  });
+});
+
+describe('bug hunt: the Tileset panel only makes buttons for the tiles in sight', () => {
+  // buttons are 34 px with 3 px between them
+  it('works out the columns and the rows in sight, with two more each way', () => {
+    // 21 buttons (the empty tile and 20 tiles), 3 columns in 120 px, 100 px high, at the top
+    expect(tileWindow(21, 120, 100, 0)).toEqual({ cols: 3, rows: 7, first: 0, last: 5, above: 0, below: 2 * 37 - 3 });
+    // scrolled to the end: no space below
+    const end = tileWindow(21, 120, 100, 7 * 37 - 3 - 100);
+    expect(end.last).toBe(7);
+    expect(end.below).toBe(0);
+    // too narrow for one column still shows one
+    expect(tileWindow(5, 10, 100, 0).cols).toBe(1);
+    // a few tiles: all of them
+    expect(tileWindow(4, 300, 200, 0)).toMatchObject({ first: 0, last: 1, above: 0, below: 0 });
+  });
+
+  it('keeps the grid as tall as every tile would make it, and covers what is in sight, wherever it is scrolled', () => {
+    for (const count of [1, 7, 100, 4223, 16385]) {
+      for (const width of [34, 120, 250]) {
+        const height = 300;
+        const all = tileWindow(count, width, height, 0);
+        const full = all.rows * 37 - 3;
+        for (const top of [0, 37, 500, 1234.5, full - height, full + 50]) {
+          const w = tileWindow(count, width, height, top);
+          const shown = w.last > w.first ? (w.last - w.first) * 37 - 3 : 0;
+          // the space above and below, the rows shown, and the gaps between them
+          const parts = [w.above, shown, w.below].filter((x) => x > 0);
+          expect(parts.reduce((a, b) => a + b, 0) + 3 * (parts.length - 1)).toBe(full);
+          if (top <= full - height) {
+            expect(w.first * 37).toBeLessThanOrEqual(Math.max(0, top));
+            expect(Math.min(w.last * 37, full)).toBeGreaterThanOrEqual(Math.min(top + height, full));
+          }
+          // never many more than the rows in sight
+          expect(w.last - w.first).toBeLessThanOrEqual(Math.ceil(height / 37) + 5);
+        }
+      }
+    }
   });
 });

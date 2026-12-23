@@ -29,6 +29,12 @@
   min-height: 0;
   padding: 2px;
   overflow-y: auto;
+  /* (the space for tiles out of sight changes as it scrolls: the browser must not scroll to make up for it) */
+  overflow-anchor: none;
+}
+/* rows of tiles out of sight (the Tileset panel only makes buttons for the tiles in sight) */
+.ts-space {
+  grid-column: 1 / -1;
 }
 .ts-tile {
   position: relative;
