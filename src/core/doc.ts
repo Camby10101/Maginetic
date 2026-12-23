@@ -31,6 +31,7 @@ import {
   type TextStyle,
 } from './layer';
 import { Selection, type SelSnapshot } from './selection';
+import { settleTilemaps } from './tilesync';
 
 /** A stroke being painted: dabs accumulate in `buffer` (doc coords) and are previewed live. */
 export interface StrokeLive {
@@ -249,6 +250,7 @@ export class Doc {
       const i = this.frames.findIndex((f) => f.id === id);
       if (i >= 0) this.gotoFrame(i);
     };
+    this.history.settle = (e, merged) => settleTilemaps(this, e, merged);
     this.compositor = new Compositor(this);
   }
 
@@ -346,6 +348,11 @@ export class Doc {
       this.stampAll++;
     }
     return `${this.stampAll}.${this.stamps.get(id) ?? 0}`;
+  }
+
+  /** Marks every frame as changed, for caches of frame renders (an edit reached other frames' cels in place). */
+  touchFrames() {
+    this.stampAll++;
   }
 
   // ---------- animation frames ----------

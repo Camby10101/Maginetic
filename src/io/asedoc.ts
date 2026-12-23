@@ -6,6 +6,7 @@ import { uid } from '../core/events';
 import { applyCel, celOf, emptyCel, isRaster, RasterLayer, type BlendMode, type Cel } from '../core/layer';
 import { validSlices } from '../core/slices';
 import { ASE_BLEND_MODES, readAseprite, writeAseprite, type AseCel, type AseWriteCel, type AseWriteLayer } from './aseprite';
+import { openAseTilemap, writeAseTilemap, type AseTilesets } from './tilemaps';
 
 const BLENDS = new Set<string>([
   'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light',
@@ -95,7 +96,8 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
       if (ase.layers.some((x, j) => parents[j] === i)) warnings.add('Layer groups were flattened into separate layers.');
       return;
     }
-    if (al.type !== 0) return; // tilemaps: the reader has warned
+    const tileset = al.type === 2 ? ase.tilesets.find((t) => t.id === al.tileset) : undefined;
+    if (al.type !== 0 && !tileset) return; // tilemaps whose tileset is missing: the reader has warned
     const r = new RasterLayer((al.name || `Layer ${doc.layers.length + 1}`).slice(0, 128), 1, 1);
     r.visible = shown(i);
     r.reference = al.reference;
@@ -108,6 +110,11 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
     else {
       r.blend = 'normal';
       warnings.add(`The "${blend}" blend mode is not supported; Normal was used.`);
+    }
+    if (tileset) {
+      openAseTilemap(doc, r, tileset, new Map(ase.tilemaps.filter((m) => m.layer === i && m.frame >= 0 && m.frame <= last).map((m) => [m.frame, m])), frames, warnings);
+      doc.layers.push(r);
+      return;
     }
 
     const cels = byLayer.get(i) ?? new Map<number, AseCel>();
@@ -219,7 +226,9 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
   if (raster.length < doc.layers.length) warnings.add('Adjustment layers were left out (Aseprite has none).');
   const layers: AseWriteLayer[] = raster.map((l) => ({ name: l.name, visible: l.visible, opacity: Math.round(l.opacity * 255), blend: aseBlend(l.blend), reference: l.reference, locked: l.locked }));
   const cels: AseWriteCel[] = [];
+  const tilesets: AseTilesets = [];
   raster.forEach((l, li) => {
+    if (writeAseTilemap(doc, l, li, layers[li], tilesets, cels, warnings)) return;
     if (!l.animated || doc.frames.length === 1) {
       const g = grabCel(celOf(l), warnings);
       if (!g) return;
@@ -250,6 +259,7 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
     slices: doc.slices.map(({ name, color, keys }) => ({ name, color, keys })),
     palette: palette.slice(0, 256),
     grid: o.grid,
+    tilesets,
   });
   return { bytes, warnings: [...warnings] };
 }

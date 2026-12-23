@@ -17,7 +17,23 @@ export interface HistoryEntry {
    * Set by History.push when left undefined.
    */
   frame?: string | null;
+  /** Changes made in step with this one (tilemaps keeping up with pixels): undone before it, redone after it. */
+  riders?: HistoryRider[];
 }
+
+export interface HistoryRider {
+  undo(): void;
+  redo(): void;
+  bytes: number;
+}
+
+const undoRiders = (e: HistoryEntry) => {
+  if (e.riders) for (let i = e.riders.length - 1; i >= 0; i--) e.riders[i].undo();
+};
+const redoRiders = (e: HistoryEntry) => {
+  if (e.riders) for (const r of e.riders) r.redo();
+};
+const sizeOf = (e: HistoryEntry) => e.bytes + (e.riders?.reduce((s, r) => s + r.bytes, 0) ?? 0);
 
 export class FnEntry implements HistoryEntry {
   frame?: string | null;
@@ -64,8 +80,8 @@ export class PixelEntry implements HistoryEntry {
   frame?: string | null;
   constructor(
     public label: string,
-    private target: PixelTarget,
-    private rect: Rect,
+    readonly target: PixelTarget,
+    readonly rect: Rect,
     private before: ImageData,
     private after: ImageData,
     public icon?: string,
@@ -105,6 +121,8 @@ export class History {
   frameOf?: () => string | null;
   /** Makes a frame current before an entry made on it is undone or redone. */
   gotoFrame?: (id: string) => void;
+  /** Runs after an entry is pushed (merged: folded into the last one), to add riders keeping other state in step. */
+  settle?: (e: HistoryEntry, merged: boolean) => void;
 
   constructor(public baseLabel: string) {}
 
@@ -121,11 +139,13 @@ export class History {
     this.entries.length = this.index;
     const last = this.entries[this.index - 1];
     if (last && e.mergeKey && last.mergeKey === e.mergeKey && last.frame === e.frame && last.mergeWith?.(e)) {
+      this.settle?.(last, true);
       this.onChange();
       return;
     }
     this.entries.push(e);
     this.index++;
+    this.settle?.(e, false);
     this.trim();
     this.onChange();
   }
@@ -139,6 +159,7 @@ export class History {
     this.index--;
     const e = this.entries[this.index];
     this.visit(e);
+    undoRiders(e);
     e.undo();
     this.onChange();
   }
@@ -148,6 +169,7 @@ export class History {
     const e = this.entries[this.index];
     this.visit(e);
     e.redo();
+    redoRiders(e);
     this.index++;
     this.onChange();
   }
@@ -158,22 +180,24 @@ export class History {
       this.index--;
       const e = this.entries[this.index];
       this.visit(e);
+      undoRiders(e);
       e.undo();
     }
     while (this.index < i) {
       const e = this.entries[this.index];
       this.visit(e);
       e.redo();
+      redoRiders(e);
       this.index++;
     }
     this.onChange();
   }
 
   private trim() {
-    let total = this.entries.reduce((s, e) => s + e.bytes, 0);
+    let total = this.entries.reduce((s, e) => s + sizeOf(e), 0);
     while (this.entries.length > 1 && (this.entries.length > this.limit || total > this.byteLimit)) {
       const dropped = this.entries.shift()!;
-      total -= dropped.bytes;
+      total -= sizeOf(dropped);
       this.index--;
       this.trimmed = true;
     }

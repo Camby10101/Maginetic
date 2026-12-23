@@ -25,6 +25,7 @@ import { countColors, medianCut, quantize, type Dither } from '../core/palette';
 import { validSlices, type Slice } from '../core/slices';
 import { isAseprite } from './aseprite';
 import { decodeQOI, encodeQOI, isQOI } from './qoi';
+import { openMgnTiles, saveMgnTiles, type MgnTilemap } from './tilemaps';
 
 // ---------- basics ----------
 
@@ -124,6 +125,8 @@ interface MgnLayer {
   reference?: boolean;
   /** Frame 0's cel opacity, or the one cel's of a shared layer, 0–1 (0.6); missing: 1. */
   celOpacity?: number;
+  /** A tilemap layer's tiles (0.6). */
+  tilemap?: MgnTilemap;
 }
 
 interface MgnDoc {
@@ -210,6 +213,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
           e.cels.push(mc);
         }
       }
+      if (l.tilemap) e.tilemap = await saveMgnTiles(doc, l, i, files, encodePNG);
     } else {
       e.adj = l.adj;
     }
@@ -328,6 +332,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
         // a shared layer, or a file without frames: frame 0's pixels everywhere
         applyCel(r, c0);
       }
+      if (e.tilemap) await openMgnTiles(doc, r, e.tilemap, files, (b) => canvasFromPNG(b));
       layer = r;
     }
     layer.visible = e.visible !== false;
@@ -519,6 +524,7 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
   if (doc.frames.length > 1) {
     warnings.push(`PSD files have no frames, so only frame ${doc.frameIndex + 1} of ${doc.frames.length} was saved. Keep a .mgn copy for the animation.`);
   }
+  if (doc.layers.some((l) => isRaster(l) && l.tilemap)) warnings.push('PSD files have no tilemaps, so tilemap layers were saved as ordinary pixel layers. Keep a .mgn copy for the tiles.');
   const children: PsdLayer[] = [];
   for (const l of doc.layers) {
     if (!isRaster(l)) {

@@ -1,0 +1,87 @@
+/* Tileset panel: the active tilemap layer's tiles. */
+.tileset-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: 100%;
+  box-sizing: border-box;
+}
+.ts-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.ts-info {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--c-text-faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 34px);
+  align-content: start;
+  gap: 3px;
+  flex: 1;
+  min-height: 0;
+  padding: 2px;
+  overflow-y: auto;
+}
+.ts-tile {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--c-line-dark);
+  cursor: pointer;
+}
+.ts-tile canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.ts-tile:hover {
+  z-index: 1;
+  outline: 1px solid var(--c-text);
+}
+.ts-tile.on {
+  z-index: 2;
+  outline: 2px solid var(--c-accent);
+}
+.ts-tile.unused canvas {
+  opacity: 0.5;
+}
+.ts-num,
+.ts-uses {
+  position: absolute;
+  padding: 1px 2px;
+  color: #fff;
+  font-size: 9px;
+  line-height: 1;
+  background: rgba(0, 0, 0, 0.62);
+  pointer-events: none;
+}
+.ts-num {
+  top: 0;
+  left: 0;
+}
+.ts-uses {
+  right: 0;
+  bottom: 0;
+}
+.ts-note {
+  flex: none;
+  color: var(--c-text-faint);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.ts-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

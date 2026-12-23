@@ -26,6 +26,8 @@ export interface AseLayer {
   blend: number;
   /** 0–255. */
   opacity: number;
+  /** A tilemap layer's tileset (its id). */
+  tileset?: number;
 }
 
 export interface AseCel {
@@ -40,6 +42,34 @@ export interface AseCel {
   /** width × height × 4 bytes, straight (not premultiplied) RGBA, already converted from grayscale / indexed. */
   rgba: Uint8Array;
   /** When the file stored a linked cel: the frame it links to (rgba and size are copied from that cel). */
+  linkedFrame?: number;
+}
+
+/** A tileset of tilemap layers. */
+export interface AseTileset {
+  id: number;
+  name: string;
+  tileW: number;
+  tileH: number;
+  /** Tiles 1, 2… as straight RGBA, tileW × tileH each. Tile 0 is the empty tile and is not here. */
+  tiles: Uint8Array[];
+}
+
+/** A cel of a tilemap layer. */
+export interface AseTilemap {
+  layer: number;
+  frame: number;
+  /** Where its first tile is, in pixels. */
+  x: number;
+  y: number;
+  /** 0–255. */
+  opacity: number;
+  /** Size in tiles. */
+  width: number;
+  height: number;
+  /** Row by row: the tile number (0: empty) with TILE_FLIP_X / Y / D flags (0x20000000, 0x40000000, 0x80000000). */
+  cells: Uint32Array;
+  /** When the file stored a linked cel: the frame it links to (the cells are copied from that cel). */
   linkedFrame?: number;
 }
 
@@ -82,6 +112,10 @@ export interface AseFile {
   layers: AseLayer[];
   /** Every image cel of every frame (tilemap cels left out), in file order. */
   cels: AseCel[];
+  /** The tilesets tilemap layers use. */
+  tilesets: AseTileset[];
+  /** Every tilemap cel of every frame, in file order. */
+  tilemaps: AseTilemap[];
   tags: AseTag[];
   /** Named boxes (hitboxes, pivots, 9-slice panels) with a key per frame where they change. */
   slices: AseSlice[];
@@ -138,6 +172,17 @@ const LINKED_CEL = 1;
 const COMPRESSED_CEL = 2;
 const TILEMAP_CEL = 3;
 
+// tileset flags and tile bits
+const TILESET_EXTERNAL = 1;
+const TILESET_INSIDE = 2;
+const TILESET_EMPTY_ZERO = 4;
+const TILESET_MATCH_X = 8;
+const TILESET_MATCH_Y = 16;
+const TILE_ID_MASK = 0x1fffffff;
+const TILE_X = 0x20000000;
+const TILE_Y = 0x40000000;
+const TILE_D = 0x80000000;
+
 const DIRECTIONS: readonly AseDirection[] = ['forward', 'reverse', 'pingpong', 'pingpong-reverse'];
 
 // slice flags
@@ -152,7 +197,7 @@ const DEFAULT_SLICE_COLOR = '#0000ff';
 const MAX_INFLATE_RATIO = 1032;
 
 const WARN = {
-  tilemap: 'Tilemap layers were left out.',
+  tilemap: 'Some tilemap layers were left out: their tilesets are missing or kept in other files.',
   zIndex: 'Cel z-index (per-frame layer order) was not kept.',
   damaged: 'Some damaged parts of the file were left out.',
   links: 'Some linked cels pointed at missing cels and were left out.',
@@ -269,9 +314,22 @@ class Reader {
 type StoredCel = { layer: number; frame: number; x: number; y: number; opacity: number } & (
   | { kind: 'image'; w: number; h: number; data: Uint8Array }
   | { kind: 'link'; link: number }
-  // nothing to show: empty, a tilemap, or damaged (and warned about already)
+  | { kind: 'tilemap'; w: number; h: number; cells: Uint32Array }
+  // nothing to show: empty, or damaged (and warned about already)
   | { kind: 'none' }
 );
+
+/** A tileset as stored: pixels still in the file's colour depth. */
+interface StoredTileset {
+  id: number;
+  name: string;
+  tileW: number;
+  tileH: number;
+  count: number;
+  /** Tile 0 is the empty tile (Aseprite always says so). */
+  emptyZero: boolean;
+  data: Uint8Array | null;
+}
 
 /** A read in progress: chunks go in frame by frame, then finish() puts the file together. */
 class Parser {
@@ -281,6 +339,7 @@ class Parser {
   private readonly tags: AseTag[] = [];
   private readonly slices: AseSlice[] = [];
   private readonly frames: { duration: number }[] = [];
+  private readonly tilesets: StoredTileset[] = [];
   /** Each frame's palette. A palette is replaced rather than changed, so frames share one until it changes. */
   private readonly palettes: number[][] = [];
   private palette: number[] = [];
@@ -341,7 +400,10 @@ class Parser {
           this.nextSlice = this.slice(r, DEFAULT_SLICE_COLOR);
           this.slices.push(this.nextSlice);
           break;
-        // colour profiles, cel extras, external files, masks, paths and tilesets have nothing to carry over
+        case TILESET_CHUNK:
+          this.tileset(r);
+          break;
+        // colour profiles, cel extras, external files, masks and paths have nothing to carry over
       }
     } catch (e) {
       if (!(e instanceof Damaged)) throw e;
@@ -398,14 +460,14 @@ class Parser {
     const opacity = r.u8();
     r.skip(3);
     const name = r.str();
-    // (a tilemap's tileset index and the layer's UUID may follow: neither is needed)
+    // a tilemap's tileset comes next (then maybe the layer's UUID, which is not needed)
+    const tileset = type === TILEMAP_LAYER && r.left >= 4 ? r.u32() : undefined;
     const background = !!(flags & BACKGROUND);
     // As Aseprite reads them: a background layer is always normal and opaque, a group only has a blend mode and
     // opacity of its own when header flag 2 says so, and opacity also needs header flag 1.
     const own = !background && (type !== GROUP_LAYER || !!(this.flags & GROUP_BLEND_VALID));
     const known = blend < ASE_BLEND_MODES.length;
     if (own && !known) this.warn(WARN.blend);
-    if (type === TILEMAP_LAYER) this.warn(WARN.tilemap);
     this.layers.push({
       name,
       type,
@@ -416,6 +478,7 @@ class Parser {
       locked: !(flags & EDITABLE),
       blend: own && known ? blend : 0,
       opacity: own && this.flags & LAYER_OPACITY_VALID ? opacity : 255,
+      ...(tileset !== undefined ? { tileset } : {}),
     });
   }
 
@@ -437,10 +500,71 @@ class Parser {
       // (Aseprite drops empty cels too)
       const data = w && h ? this.pixels(r, type, w * h) : null;
       this.cels.push(data ? { ...at, kind: 'image', w, h, data } : { ...at, kind: 'none' });
+    } else if (type === TILEMAP_CEL) {
+      const cells = this.tiles(r);
+      this.cels.push(cells ? { ...at, kind: 'tilemap', ...cells } : { ...at, kind: 'none' });
     } else {
-      this.warn(type === TILEMAP_CEL ? WARN.tilemap : WARN.celKind);
+      this.warn(WARN.celKind);
       this.cels.push({ ...at, kind: 'none' });
     }
+  }
+
+  /** A compressed tilemap's tiles, in this reader's own bit layout (see AseTilemap), or null when empty or damaged. */
+  private tiles(r: Reader): { w: number; h: number; cells: Uint32Array } | null {
+    const w = r.u16();
+    const h = r.u16();
+    const bits = r.u16();
+    const idMask = r.u32();
+    const xMask = r.u32();
+    const yMask = r.u32();
+    const dMask = r.u32();
+    r.skip(10);
+    const size = bits / 8;
+    if (size !== 1 && size !== 2 && size !== 4) throw new Damaged();
+    if (!w || !h) return null;
+    const packed = r.bytes(r.left);
+    if (w * h * size > packed.length * MAX_INFLATE_RATIO + 1024) {
+      this.warn(WARN.damaged);
+      return null;
+    }
+    const raw = alloc(w * h * size);
+    try {
+      const got = unzlibSync(packed, { out: raw });
+      if (got.buffer !== raw.buffer) raw.set(got.subarray(0, raw.length));
+      // (cut short: the missing tiles stay empty)
+      if (got.length < raw.length) this.warn(WARN.damaged);
+    } catch {
+      this.warn(WARN.damaged);
+      return null;
+    }
+    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+    const cells = new Uint32Array(w * h);
+    for (let i = 0; i < cells.length; i++) {
+      const v = size === 4 ? view.getUint32(i * 4, true) : size === 2 ? view.getUint16(i * 2, true) : raw[i];
+      const id = (v & idMask) >>> 0;
+      if (!id) continue;
+      cells[i] = (Math.min(id, TILE_ID_MASK) | (v & xMask ? TILE_X : 0) | (v & yMask ? TILE_Y : 0) | (v & dMask ? TILE_D : 0)) >>> 0;
+    }
+    return { w, h, cells };
+  }
+
+  private tileset(r: Reader) {
+    const id = r.u32();
+    const flags = r.u32();
+    const count = r.u32();
+    const tileW = r.u16();
+    const tileH = r.u16();
+    r.skip(2 + 14); // base index (for the editor's numbers), reserved
+    const name = r.str();
+    if (flags & TILESET_EXTERNAL) r.skip(8); // the file and the tileset in it
+    if (!tileW || !tileH || tileW * tileH * count > 0x10000000) throw new Damaged();
+    let data: Uint8Array | null = null;
+    if (flags & TILESET_INSIDE) {
+      const size = r.u32();
+      if (size > r.left) throw new Damaged();
+      data = count ? this.pixels(r.part(r.pos, r.pos + size), COMPRESSED_CEL, tileW * tileH * count) : new Uint8Array(0);
+    }
+    this.tilesets.push({ id, name, tileW, tileH, count, emptyZero: !!(flags & TILESET_EMPTY_ZERO), data });
   }
 
   /** A cel's pixels in the file's colour depth, or null (with a warning) when they can't be read. */
@@ -553,6 +677,7 @@ class Parser {
     if (grey) this.warn(WARN.noPalette);
     if (this.palettes.some((p) => !samePalette(p, first))) this.warn(WARN.palettes);
     const cels = this.imageCels();
+    const { tilesets, tilemaps } = this.tilemapCels();
     return {
       width: head.width,
       height: head.height,
@@ -560,6 +685,8 @@ class Parser {
       frames: this.frames,
       layers: this.layers,
       cels,
+      tilesets,
+      tilemaps,
       tags: this.tags,
       slices,
       palette: (grey ? GREY_RAMP : first).map(toHex),
@@ -604,6 +731,51 @@ class Parser {
       out.push(cel);
     }
     return out;
+  }
+
+  /** The tilesets in RGBA, and the tilemap cels whose tileset is there (links followed). */
+  private tilemapCels(): { tilesets: AseTileset[]; tilemaps: AseTilemap[] } {
+    const luts = new Map<number[], Uint8Array>();
+    const tilesets = new Map<number, AseTileset & { shift: number }>();
+    for (const t of this.tilesets) {
+      if (!t.data) continue;
+      const n = t.tileW * t.tileH;
+      const rgba = this.toRGBA(t.data, n * t.count, false, this.palettes[0] ?? this.palette, true, luts);
+      const first = t.emptyZero ? 1 : 0;
+      const tiles: Uint8Array[] = [];
+      for (let i = first; i < t.count; i++) tiles.push(rgba.slice(i * n * 4, (i + 1) * n * 4));
+      // without an empty tile 0, file tile k is tile k + 1 here
+      tilesets.set(t.id, { id: t.id, name: t.name, tileW: t.tileW, tileH: t.tileH, tiles, shift: 1 - first });
+    }
+    const firstAt = new Map<number, StoredCel>();
+    for (const c of this.cels) if (!firstAt.has(key(c.layer, c.frame))) firstAt.set(key(c.layer, c.frame), c);
+    const tilemaps: AseTilemap[] = [];
+    this.layers.forEach((l) => {
+      if (l.type !== TILEMAP_LAYER) return;
+      if (l.tileset === undefined || !tilesets.has(l.tileset)) this.warn(WARN.tilemap);
+    });
+    for (const c of this.cels) {
+      const layer = this.layers[c.layer];
+      if (layer?.type !== TILEMAP_LAYER) continue;
+      const ts = layer.tileset === undefined ? undefined : tilesets.get(layer.tileset);
+      if (!ts) continue;
+      let src: StoredCel | undefined = c;
+      for (let hops = 0; src?.kind === 'link'; hops++) src = hops < this.cels.length ? firstAt.get(key(c.layer, src.link)) : undefined;
+      if (!src) {
+        this.warn(WARN.links);
+        continue;
+      }
+      if (src.kind !== 'tilemap') continue;
+      const n = ts.tiles.length;
+      const cells = src.cells.map((v) => {
+        const t = (v & TILE_ID_MASK) + ts.shift;
+        return v && t <= n ? (t | (v & (TILE_X | TILE_Y | TILE_D))) >>> 0 : 0;
+      });
+      const m: AseTilemap = { layer: c.layer, frame: c.frame, x: src.x, y: src.y, opacity: src.opacity, width: src.w, height: src.h, cells };
+      if (src !== c) m.linkedFrame = src.frame;
+      tilemaps.push(m);
+    }
+    return { tilesets: [...tilesets.values()].map(({ shift: _, ...t }) => t), tilemaps };
   }
 
   /** `own`: the pixels are this cel's alone, so RGBA ones can be handed over without a copy. */
@@ -710,6 +882,8 @@ export interface AseWriteLayer {
   reference?: boolean;
   /** Locked: written without the Editable flag, as Aseprite saves its padlock. */
   locked?: boolean;
+  /** A tilemap layer using this tileset (an index into AseWriteInput.tilesets). Its cels give tiles, not pixels. */
+  tileset?: number;
 }
 
 export interface AseWriteCel {
@@ -723,13 +897,15 @@ export interface AseWriteCel {
   opacity?: number;
   /** Write a linked cel pointing at this earlier frame of the same layer instead of pixels (rgba is ignored). */
   linkTo?: number;
+  /** A tilemap layer's cel: tile numbers as in AseTilemap, with (x, y) the first tile's place (rgba is ignored). */
+  tiles?: { width: number; height: number; cells: Uint32Array };
 }
 
 export interface AseWriteInput {
   width: number;
   height: number;
   frames: { duration: number }[];
-  /** Bottom to top; all written as normal image layers at child level 0. */
+  /** Bottom to top, at child level 0: image layers, and tilemap layers where a tileset is given. */
   layers: AseWriteLayer[];
   cels: AseWriteCel[];
   /** `repeat` is how many times the tag plays (0 or missing: forever). */
@@ -739,6 +915,8 @@ export interface AseWriteInput {
   /** Up to 256 '#rrggbb' colours, written as a palette chunk (and an old 0x0004 chunk for old readers). Optional. */
   palette?: string[];
   grid?: { w: number; h: number };
+  /** Tilesets for tilemap layers: tiles 1, 2… as RGBA (the empty tile 0 is added). */
+  tilesets?: { name: string; tileW: number; tileH: number; tiles: Uint8Array[] }[];
 }
 
 /** A little-endian byte buffer that grows as it's written. */
@@ -835,12 +1013,17 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
   check(isWord(width) && isWord(height) && width > 0 && height > 0, 'An Aseprite file must be 1 to 65535 pixels wide and high.');
   check(frames.length > 0 && frames.length <= 0xffff, 'An Aseprite file must have 1 to 65535 frames.');
   check(layers.length <= 0xffff && tags.length <= 0xffff, 'An Aseprite file can have at most 65535 layers and 65535 tags.');
+  const tilesets = input.tilesets ?? [];
+  for (const t of tilesets) check(isWord(t.tileW) && isWord(t.tileH) && t.tileW > 0 && t.tileH > 0 && t.tiles.every((x) => x.length >= t.tileW * t.tileH * 4), 'A tileset has tiles of the wrong size.');
+  for (const l of layers) check(l.tileset === undefined || isIndex(l.tileset, tilesets.length), 'A tilemap layer uses a tileset that does not exist.');
   const celAt = new Set(cels.map((c) => key(c.layer, c.frame)));
   for (const c of cels) {
     check(isIndex(c.layer, layers.length) && isIndex(c.frame, frames.length), 'A cel is on a layer or frame that does not exist.');
     check(isShort(Math.round(c.x)) && isShort(Math.round(c.y)), 'A cel is too far off the canvas for an Aseprite file.');
     if (c.linkTo !== undefined) {
       check(isIndex(c.linkTo, c.frame) && celAt.has(key(c.layer, c.linkTo)), 'A linked cel must point at an earlier frame of its layer that has a cel.');
+    } else if (layers[c.layer].tileset !== undefined) {
+      check(!!c.tiles && isWord(c.tiles.width) && isWord(c.tiles.height) && c.tiles.cells.length >= c.tiles.width * c.tiles.height, 'A tilemap cel needs its tiles.');
     } else {
       check(isWord(c.width) && isWord(c.height), 'A cel is too large for an Aseprite file.');
       check(c.rgba.length >= c.width * c.height * 4, 'A cel has fewer pixels than its size needs.');
@@ -923,16 +1106,37 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
           }
         });
       }
+      // tilesets before the layers that use them
+      tilesets.forEach((t, i) => {
+        chunk(TILESET_CHUNK, () => {
+          out.u32(i);
+          out.u32(TILESET_INSIDE | TILESET_EMPTY_ZERO | TILESET_MATCH_X | TILESET_MATCH_Y);
+          out.u32(t.tiles.length + 1);
+          out.u16(t.tileW);
+          out.u16(t.tileH);
+          out.i16(1); // base index: the editor numbers tiles from 1
+          out.zeros(14);
+          out.str(t.name);
+          // one image, tile under tile, starting with the empty tile 0
+          const n = t.tileW * t.tileH * 4;
+          const img = new Uint8Array(n * (t.tiles.length + 1));
+          t.tiles.forEach((tile, k) => img.set(tile.subarray(0, n), (k + 1) * n));
+          const z = zlibSync(img);
+          out.u32(z.length);
+          out.bytes(z);
+        });
+      });
       for (const l of layers) {
         chunk(LAYER_CHUNK, () => {
           out.u16((l.visible ? VISIBLE : 0) | (l.locked ? 0 : EDITABLE) | (l.reference ? REFERENCE : 0));
-          out.u16(0); // image layer
+          out.u16(l.tileset !== undefined ? TILEMAP_LAYER : 0); // image or tilemap layer
           out.u16(0); // child level
           out.zeros(4); // default width and height (ignored)
           out.u16(isIndex(l.blend, ASE_BLEND_MODES.length) ? l.blend : 0);
           out.u8(toByte(l.opacity));
           out.zeros(3);
           out.str(l.name);
+          if (l.tileset !== undefined) out.u32(l.tileset);
         });
       }
       if (tags.length) {
@@ -1019,11 +1223,25 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
         out.i16(Math.round(c.x));
         out.i16(Math.round(c.y));
         out.u8(toByte(c.opacity ?? 255));
-        out.u16(link === undefined ? COMPRESSED_CEL : LINKED_CEL);
+        out.u16(link !== undefined ? LINKED_CEL : c.tiles ? TILEMAP_CEL : COMPRESSED_CEL);
         out.i16(0); // z-index
         out.zeros(5);
         if (link !== undefined) {
           out.u16(link);
+        } else if (c.tiles) {
+          const { width: w, height: h, cells } = c.tiles;
+          out.u16(w);
+          out.u16(h);
+          out.u16(32); // bits per tile
+          out.u32(TILE_ID_MASK);
+          out.u32(TILE_X);
+          out.u32(TILE_Y);
+          out.u32(TILE_D);
+          out.zeros(10);
+          const raw = new Uint8Array(w * h * 4);
+          const view = new DataView(raw.buffer);
+          for (let i = 0; i < w * h; i++) view.setUint32(i * 4, cells[i] >>> 0, true);
+          out.bytes(zlibSync(raw));
         } else {
           out.u16(c.width);
           out.u16(c.height);

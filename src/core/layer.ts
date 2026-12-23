@@ -2,6 +2,7 @@ import { createCanvas, type Ctx } from './canvas';
 import type { RGB } from './color';
 import { uid } from './events';
 import { contains, union, type Rect } from './geom';
+import type { Tilemap } from './tilemap';
 
 export type BlendMode =
   | 'normal'
@@ -178,6 +179,8 @@ export class RasterLayer extends LayerBase {
   cels = new Map<string, Cel>();
   /** The current cel's opacity (0–1), multiplied with the layer's. A shared layer has one cel, so one value. */
   celOpacity = 1;
+  /** A tilemap layer's tileset and tile numbers, kept in step with the pixels (see tilesync.ts). */
+  tilemap: Tilemap | null = null;
 
   constructor(name: string, w: number, h: number, x = 0, y = 0) {
     super(name);
@@ -290,6 +293,8 @@ export function duplicateLayer(l: Layer): Layer {
   d.celOpacity = l.celOpacity;
   d.animated = l.animated;
   for (const [id, c] of l.cels) d.cels.set(id, c.canvas === l.canvas ? celOf(d) : cloneCel(c));
+  // tilemaps never change in place, so the copy can share its tiles
+  d.tilemap = l.tilemap;
   return d;
 }
 

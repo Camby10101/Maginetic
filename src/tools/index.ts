@@ -8,6 +8,7 @@ import { BlurTool, BurnTool, DodgeTool, SharpenTool, SmudgeTool, SpongeTool } fr
 import { LassoTool, MarqueeTool, WandTool } from './select';
 import { ContourTool, CurveTool, PolygonTool } from './shapes';
 import { TextTool } from './text';
+import { TileStampTool } from './tiles';
 import type { Tool } from './tool';
 import { CropTool, TransformTool } from './transform';
 
@@ -29,7 +30,7 @@ export const TOOLBOX: (ToolGroup | null)[] = [
   null,
   { id: 'heal', key: 'J', tools: ['heal-spot', 'heal'] },
   { id: 'brush', key: 'B', tools: ['brush', 'pencil'] },
-  { id: 'clone', key: 'S', tools: ['clone'] },
+  { id: 'clone', key: 'S', tools: ['clone', 'tile-stamp'] },
   { id: 'eraser', key: 'E', tools: ['eraser'] },
   { id: 'fill', key: 'G', tools: ['gradient', 'bucket'] },
   { id: 'blur', key: 'R', tools: ['blur', 'sharpen', 'smudge'] },
@@ -63,6 +64,7 @@ export function createTools(app: App): Tool[] {
     new BrushTool(app),
     new PencilTool(app),
     new CloneTool(app),
+    new TileStampTool(app),
     new EraserTool(app),
     new GradientTool(app),
     new BucketTool(app),

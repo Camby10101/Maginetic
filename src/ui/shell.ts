@@ -27,6 +27,7 @@ import { HistoryPanel } from './panels/history';
 import { LayersPanel } from './panels/layers';
 import { HistogramPanel, NavigatorPanel } from './panels/navigator';
 import { PreviewPanel } from './panels/preview';
+import { TilesetPanel } from './panels/tileset';
 import { Toolbox } from './toolbox';
 import { Timeline } from './timeline';
 
@@ -391,6 +392,7 @@ export function buildShell(app: App, root: HTMLElement) {
       [
         { id: 'color', title: 'Color', create: () => new ColorPanel(app) },
         { id: 'swatches', title: 'Swatches', create: () => new SwatchesPanel(app) },
+        { id: 'tileset', title: 'Tileset', create: () => new TilesetPanel(app) },
       ],
       { height: 136 },
     ),

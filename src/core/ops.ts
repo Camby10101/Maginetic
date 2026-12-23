@@ -24,6 +24,7 @@ import { offsetSlices, transformSlices } from './slices';
 import { svgFilter } from './svgfilters';
 import { layerTextAnchor, renderText } from './text';
 import { scaledTextFx } from './textfx';
+import { changeTilemap, shiftTilemaps, transformTilemaps } from './tilesync';
 
 export type Interp = 'nearest' | 'bilinear' | 'bicubic';
 
@@ -162,6 +163,7 @@ function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: num
       });
       doc.setSize(w, h);
       doc.slices = transformSlices(doc.slices, m);
+      transformTilemaps(doc, m);
       if (oldSel) {
         const s = doc.selection;
         if (resample?.plane) s.ctx.drawImage(resample.plane(oldSel), 0, 0);
@@ -320,6 +322,7 @@ export function canvasSize(doc: Doc, w: number, h: number, ax: number, ay: numbe
       });
       doc.setSize(w, h);
       doc.slices = offsetSlices(doc.slices, dx, dy);
+      shiftTilemaps(doc, dx, dy);
       if (oldSel) {
         doc.selection.ctx.drawImage(oldSel, dx, dy);
         doc.selection.recomputeBounds(null);
@@ -366,6 +369,7 @@ export function cropDocument(doc: Doc, r: Rect, deletePixels = true, label = 'Cr
       });
       doc.setSize(r.w, r.h);
       doc.slices = offsetSlices(doc.slices, -r.x, -r.y);
+      shiftTilemaps(doc, -r.x, -r.y);
       if (oldSel) {
         doc.selection.ctx.drawImage(oldSel, -r.x, -r.y);
         doc.selection.recomputeBounds(null);
@@ -691,6 +695,8 @@ export function mergeDown(doc: Doc) {
       if (isRaster(up) && up.animated && !lo.animated && doc.frames.length > 1) doc.makeAnimated(lo, true);
       if (lo.animated) doc.eachFrame(() => mergeInto(doc, up, lo));
       else mergeInto(doc, up, lo);
+      // merging gives ordinary pixels, as with type layers
+      changeTilemap(lo, null);
       doc.layers.splice(doc.layers.indexOf(up), 1);
       doc.activeId = lo.id;
       doc.editMask = false;

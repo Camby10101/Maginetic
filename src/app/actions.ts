@@ -70,6 +70,7 @@ import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
 import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
+import { tilemapCommands, tilemapItems, tilemapWhyOff } from './tilemaps';
 
 /** Filled in by the shell so commands can reach the panels. */
 export const shellHooks = {
@@ -82,6 +83,7 @@ export const shellHooks = {
 export const PANELS: { id: string; label: string }[] = [
   { id: 'color', label: 'Color' },
   { id: 'swatches', label: 'Swatches' },
+  { id: 'tileset', label: 'Tileset' },
   { id: 'navigator', label: 'Navigator' },
   { id: 'preview', label: 'Animation Preview' },
   { id: 'histogram', label: 'Histogram' },
@@ -98,6 +100,8 @@ const whyOff = (e: { label: string; path: string }): string | null => {
   if (!d) return 'open or make a document first.';
   if (/selection|deselect/i.test(`${e.label} ${e.path}`) && !d.selection.active) return /deselect/i.test(e.label) ? 'nothing is selected.' : 'select an area first.';
   if (/frame|tag|animation|onion/i.test(`${e.label} ${e.path}`) && d.frames.length < 2) return 'this needs an animation: add a frame first (Animation › New Frame).';
+  const tiles = tilemapWhyOff(d, e);
+  if (tiles) return tiles;
   return null;
 };
 const hasSel = () => !!app.doc?.selection.active;
@@ -801,6 +805,7 @@ export function registerCommands() {
   }
   for (const f of FILTERS) list.push({ id: `filter.${f.id}`, label: filterLabel(f), key: f.key, enabled: hasDoc, run: () => runFilter(f) });
   for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
+  list.push(...tilemapCommands(() => shellHooks.showPanel('tileset')));
 
   defineCommands(list);
 }
@@ -958,6 +963,7 @@ export const MENUS: MenuDef[] = [
       const l = app.doc?.active;
       return [
         item('layer.new'),
+        item('layer.newTilemap'),
         { label: 'New Adjustment Layer', icon: 'adjust', submenu: () => adjItems('layer.adj') },
         item('layer.viaCopy'),
         item('layer.viaCut'),
@@ -988,6 +994,7 @@ export const MENUS: MenuDef[] = [
         },
         item('layer.selectPixels'),
         item('layer.rasterize', { hidden: !isText() }),
+        ...tilemapItems(),
         sep,
         {
           label: 'Arrange',
