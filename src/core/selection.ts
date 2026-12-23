@@ -145,6 +145,24 @@ export class Selection {
     return this.ctx.getImageData(Math.floor(x), Math.floor(y), 1, 1).data[3];
   }
 
+  /**
+   * The selection cut at half strength, for commands that put down only palette colours: a soft edge would blend
+   * them into in-between colours. Null when nothing is selected; the selection's own canvas when it has no soft edge.
+   */
+  crisp(): { canvas: HTMLCanvasElement; bounds: Rect } | null {
+    if (!this.bounds) return null;
+    const b = this.bounds;
+    const img = this.ctx.getImageData(b.x, b.y, b.w, b.h);
+    const d = img.data;
+    let soft = false;
+    for (let i = 3; i < d.length && !soft; i += 4) soft = d[i] !== 0 && d[i] !== 255;
+    if (!soft) return { canvas: this.canvas, bounds: { ...b } };
+    for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= 128 ? 255 : 0;
+    const c = createCanvas(this.width, this.height, true);
+    c.ctx.putImageData(img, b.x, b.y);
+    return { canvas: c.canvas, bounds: { ...b } };
+  }
+
   snapshot(): SelSnapshot | null {
     if (!this.bounds) return null;
     const data = this.ctx.getImageData(this.bounds.x, this.bounds.y, this.bounds.w, this.bounds.h);
