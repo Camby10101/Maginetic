@@ -97,11 +97,6 @@ export function wrapPainting(doc: Doc): { w: number; h: number } | null {
   return doc.view.tilePreview && settings.wrapPaint ? { w: doc.width, h: doc.height } : null;
 }
 
-/** Mirrored copies of a point for symmetry painting. */
-export function mirrorPoints(x: number, y: number, sym: Symmetry, W: number, H: number): [number, number][] {
-  return mirrorImages(x, y, sym, W, H).map((m) => [m.x, m.y]);
-}
-
 // ---------- stroke engine ----------
 
 export interface Dab {
@@ -605,20 +600,27 @@ export class PixelPlotter {
     this.touched(wx + f.w <= wrap.w && wy + f.h <= wrap.h ? { x: wx, y: wy, w: f.w, h: f.h } : { x: 0, y: 0, w: wrap.w, h: wrap.h });
   }
 
+  /**
+   * The pixel the tip goes on in each symmetry image of pixel (x, y). The tip's square is mirrored as a whole: a tip
+   * of even size has its extra row and column right and below its pixel, so its mirror image is not simply the tip
+   * put down on the mirrored pixel.
+   */
+  private images(x: number, y: number): [number, number][] {
+    const f = this.footprint(x, y);
+    return symmetryOrients(settings.symmetry).map((o) => {
+      const m = mirrorRect(f, o, this.doc.width, this.doc.height);
+      return [Math.round(m.x) + x - f.x, Math.round(m.y) + y - f.y];
+    });
+  }
+
   private plot(x: number, y: number) {
     if (this.o.stamp) return this.plotStamp(x, y, this.o.stamp);
-    for (const [px, py] of mirrorPoints(x + 0.5, y + 0.5, settings.symmetry, this.doc.width, this.doc.height)) {
-      const ix = Math.floor(px);
-      const iy = Math.floor(py);
-      this.plotOne(ix, iy);
-    }
+    for (const [ix, iy] of this.images(x, y)) this.plotOne(ix, iy);
   }
 
   private unplot(x: number, y: number) {
     const wrap = this.o.wrap;
-    for (const [px, py] of mirrorPoints(x + 0.5, y + 0.5, settings.symmetry, this.doc.width, this.doc.height)) {
-      let ix = Math.floor(px);
-      let iy = Math.floor(py);
+    for (let [ix, iy] of this.images(x, y)) {
       if (wrap) {
         ix = mod(ix, wrap.w);
         iy = mod(iy, wrap.h);

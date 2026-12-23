@@ -1,6 +1,72 @@
 // Bugs found in the 0.6.0 drawing tools bug hunt, kept from coming back.
-import { describe, expect, it } from 'vitest';
-import { settings, toolOptions } from '../../src/app/settings';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { settings, toolOptions, type Symmetry } from '../../src/app/settings';
+import type { Doc } from '../../src/core/doc';
+import { mirrorPixel, symmetryOrients } from '../../src/core/symmetry';
+
+// the painting tools load UI modules that listen on the window when they load
+let paint: typeof import('../../src/tools/paint');
+beforeAll(async () => {
+  vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {} });
+  paint = await import('../../src/tools/paint');
+});
+afterAll(() => {
+  vi.unstubAllGlobals();
+  settings.symmetry = 'off';
+});
+
+/** A stand-in 2D context that keeps the set of pixels filled. */
+function pixelCtx() {
+  const px = new Set<string>();
+  const each = (x: number, y: number, w: number, h: number, fn: (k: string) => void) => {
+    for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) fn(`${xx},${yy}`);
+  };
+  const ctx = {
+    fillStyle: '',
+    fillRect: (x: number, y: number, w: number, h: number) => each(x, y, w, h, (k) => px.add(k)),
+    clearRect: (x: number, y: number, w: number, h: number) => each(x, y, w, h, (k) => px.delete(k)),
+  };
+  return { px, ctx: ctx as unknown as CanvasRenderingContext2D };
+}
+
+describe('pencil symmetry', () => {
+  it('mirrors tips of every size exactly, even ones', () => {
+    for (const [W, H] of [
+      [32, 32],
+      [33, 33],
+      [32, 20],
+      [31, 21],
+    ]) {
+      for (const mode of ['vertical', 'horizontal', 'both', 'diagonal', 'antidiagonal', 'diagonals', 'eight'] as Symmetry[]) {
+        settings.symmetry = mode;
+        for (const size of [1, 2, 3, 4]) {
+          for (const shape of ['square', 'round']) {
+            const { px, ctx } = pixelCtx();
+            const p = new paint.PixelPlotter(ctx, { size, shape, pixelPerfect: false, ink: 'normal' }, '#000000', { width: W, height: H } as Doc, () => {}, null);
+            p.point(3, 2);
+            p.lineTo(9, 6);
+            const missing: string[] = [];
+            for (const k of px) {
+              const [x, y] = k.split(',').map(Number);
+              for (const o of symmetryOrients(mode)) {
+                const [mx, my] = mirrorPixel(x, y, o, W, H);
+                if (mx >= 0 && my >= 0 && mx < W && my < H && !px.has(`${mx},${my}`)) missing.push(`${k}->${mx},${my}`);
+              }
+            }
+            expect(missing, `${W}x${H} ${mode} size ${size} ${shape}`).toEqual([]);
+          }
+        }
+      }
+    }
+  });
+
+  it('puts an even tip on the mirrored pixels: a 2 px tip at the left edge lands at the right edge', () => {
+    settings.symmetry = 'vertical';
+    const { px, ctx } = pixelCtx();
+    new paint.PixelPlotter(ctx, { size: 2, shape: 'square', pixelPerfect: false, ink: 'normal' }, '#000000', { width: 16, height: 16 } as Doc, () => {}, null).point(0, 0);
+    expect([...px].sort()).toEqual(['0,0', '0,1', '1,0', '1,1', '14,0', '14,1', '15,0', '15,1']);
+  });
+});
 
 describe('tool options kept in the settings', () => {
   it('gives a tool built again inside another the same options object', () => {
