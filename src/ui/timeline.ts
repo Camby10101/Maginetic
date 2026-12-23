@@ -112,7 +112,8 @@ export class Timeline {
       }
     }, { passive: false });
     this.strip.addEventListener('contextmenu', (e) => {
-      if ((e.target as HTMLElement).closest('.tl-cell, .tl-tag')) return;
+      // frames, tags and cel chips open their own menus, which this one would replace
+      if ((e.target as HTMLElement).closest('.tl-cell, .tl-tag, .tl-cel')) return;
       contextMenu(e, [item('anim.newFrame'), item('anim.newEmptyFrame'), { sep: true }, item('anim.importSheet')]);
     });
     this.el = h('div', { class: 'timeline hidden' }, head, this.strip);
