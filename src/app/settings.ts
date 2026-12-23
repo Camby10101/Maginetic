@@ -60,7 +60,7 @@ export interface Settings {
   gif: { scale: number; loop: boolean; format: 'gif' | 'apng' };
   /** Strokes wrap around the canvas edges while Tile Preview is on. */
   wrapPaint: boolean;
-  /** Custom brushes made with Edit › Define Brush from Selection. */
+  /** 0.6.0's custom brushes: on the first run of 0.7.0 they move into the brush library (app/brushes.ts). */
   brushes: SavedBrush[];
   /** What the brush, pencil and eraser paint with: a custom brush's id ('' for their own tips) and how it is turned. */
   brush: { id: string; orient: number };

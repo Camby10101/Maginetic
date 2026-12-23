@@ -892,10 +892,26 @@ export class CanvasView {
       const py = Math.floor(y) - Math.floor((n - 1) / 2);
       const s = this.toScreen(px, py);
       const r = { x: Math.round(s.x) + 0.5, y: Math.round(s.y) + 0.5, w: Math.round(n * z), h: Math.round(n * z) };
-      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-      ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
-      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
-      ctx.strokeRect(r.x, r.y, r.w, r.h);
+      const edges = tool.brushEdges();
+      if (edges) {
+        // a shaped tip (round, plus, line…): the outline of its pixels, dark under light
+        const path = new Path2D();
+        for (const [x0, y0, x1, y1] of edges) {
+          path.moveTo(r.x + Math.round(x0 * z), r.y + Math.round(y0 * z));
+          path.lineTo(r.x + Math.round(x1 * z), r.y + Math.round(y1 * z));
+        }
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        ctx.stroke(path);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+        ctx.stroke(path);
+      } else {
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+        ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+        ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+        ctx.strokeRect(r.x, r.y, r.w, r.h);
+      }
     } else {
       const s = this.toScreen(x, y);
       const r = (size * z) / 2;

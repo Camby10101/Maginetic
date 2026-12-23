@@ -3,7 +3,7 @@ import type { App } from '../app/app';
 import { BucketTool, GradientTool, ShapeTool } from './fill';
 import { MoveTool } from './move';
 import { EyedropperTool, HandTool, ZoomTool } from './nav';
-import { BrushTool, CloneTool, EraserTool, HealTool, PencilTool, SpotHealTool } from './paint';
+import { BrushTool, CloneTool, EraserTool, HealTool, PencilTool, SpotHealTool, SprayTool } from './paint';
 import { BlurTool, BurnTool, DodgeTool, SharpenTool, SmudgeTool, SpongeTool } from './retouch';
 import { LassoTool, MarqueeTool, WandTool } from './select';
 import { ContourTool, CurveTool, PolygonTool } from './shapes';
@@ -29,7 +29,7 @@ export const TOOLBOX: (ToolGroup | null)[] = [
   { id: 'eyedropper', key: 'I', tools: ['eyedropper'] },
   null,
   { id: 'heal', key: 'J', tools: ['heal-spot', 'heal'] },
-  { id: 'brush', key: 'B', tools: ['brush', 'pencil'] },
+  { id: 'brush', key: 'B', tools: ['brush', 'pencil', 'spray'] },
   { id: 'clone', key: 'S', tools: ['clone', 'tile-stamp'] },
   { id: 'eraser', key: 'E', tools: ['eraser'] },
   { id: 'fill', key: 'G', tools: ['gradient', 'bucket'] },
@@ -63,6 +63,7 @@ export function createTools(app: App): Tool[] {
     new HealTool(app),
     new BrushTool(app),
     new PencilTool(app),
+    new SprayTool(app),
     new CloneTool(app),
     new TileStampTool(app),
     new EraserTool(app),

@@ -1353,7 +1353,27 @@ async function drawing() {
     const px = new Map((await layerPixels(page)).map(([x, y, r, g, b]) => [`${x},${y}`, r > 200 && g < 60 && b < 60 ? 'R' : b > 200 && r < 60 && g < 60 ? 'B' : r + g + b < 30 ? 'K' : '?']));
     return keys.map((k) => px.get(k) ?? '.').join('');
   };
-  const savedBrushes = () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').brushes?.length ?? 0);
+  /** Brushes kept in "My Brushes" of the brush library (IndexedDB). */
+  const savedBrushes = () =>
+    page.evaluate(
+      () =>
+        new Promise((done) => {
+          const req = indexedDB.open('maginetic-brushes');
+          req.onerror = () => done(-1);
+          req.onsuccess = () => {
+            const db = req.result;
+            try {
+              const get = db.transaction('sets').objectStore('sets').get('my-brushes');
+              get.onsuccess = () => done(get.result?.brushes.length ?? 0);
+              get.onerror = () => done(-1);
+            } catch {
+              done(-1);
+            } finally {
+              db.close();
+            }
+          };
+        }),
+    );
   /** Pixels with a neighbour beside them and another above or below: doubled corners in a thin line. */
   const doubled = (p) => {
     const s = set(p);
@@ -1499,7 +1519,7 @@ async function drawing() {
       const tip = await pick.getAttribute('data-tip');
       const sel = await page.evaluate(() => window.__maginetic.doc.selection.active);
       check(tip === 'Brush: Brush 1 (3 × 2)' && !sel && (await toolId()) === 'pencil', `Define Brush from Selection makes Brush 1 and goes to the pencil without the selection (${tip})`);
-      check((await until(page, async () => (await savedBrushes()) === 1)) === true, 'the brush is kept in the settings');
+      check((await until(page, async () => (await savedBrushes()) === 1)) === true, 'the brush is kept in the brush library');
 
       await clickDoc(20.5, 20.5);
       let got = await colours(['19,20', '20,20', '21,20', '19,21', '20,21', '21,21']);
@@ -1514,13 +1534,13 @@ async function drawing() {
       check(got === '.B.RRR', `Shift+Q turns it a quarter turn clockwise (${got})`);
       check((await pick.getAttribute('data-tip')) === 'Brush: Brush 1 (2 × 3)', 'the brush picker shows it turned');
 
-      await option('Tint', true);
+      await choose('Own colors', 'Tint');
       await clickDoc(26.5, 12.5);
       got = await colours(['26,11', '27,11', '26,12', '27,12', '26,13', '27,13']);
       check(got === '.K.KKK', `Tint paints it in the foreground colour (${got})`);
-      await option('Tint', false);
+      await choose('Tint', 'Own colors');
 
-      await page.keyboard.press('Shift+B');
+      for (let i = 0; i < 3 && (await toolId()) !== 'brush'; i++) await page.keyboard.press('Shift+B');
       check((await toolId()) === 'brush', 'Shift+B moves to the brush, which paints with the same custom brush');
       await clickDoc(16.25, 16.25);
       got = await colours(['15,15', '16,15', '15,16', '16,16', '15,17', '16,17']);
@@ -1535,6 +1555,7 @@ async function drawing() {
       check((await page.locator('.optionsbar .brush-pick').getAttribute('data-tip')) === 'Brush: Basic tip', 'Basic tip goes back to the round eraser');
       await page.locator('.optionsbar .brush-pick').click();
       await page.getByRole('menuitem', { name: 'Delete Brush' }).click();
+      await page.locator('.menu').last().getByRole('menuitem', { name: 'My Brushes' }).click();
       await page.getByRole('menuitem', { name: 'Brush 1', exact: true }).click();
       await page.waitForSelector('.dialog');
       await page.locator('.dialog').getByRole('button', { name: 'Delete', exact: true }).click();

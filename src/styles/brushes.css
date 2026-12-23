@@ -1,13 +1,48 @@
-/* The brush picker in the brush, pencil and eraser options. */
+/* The brush picker in the brush, pencil, spray and eraser options. */
 .icon-btn.brush-pick {
   width: auto;
   padding: 0 1px 0 2px;
-  gap: 0;
+  gap: 1px;
 }
 
 .icon-btn.brush-pick canvas {
   display: block;
-  width: 16px;
-  height: 16px;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--c-line-dark);
+}
+
+/* Brush pictures: drawn on their own checks, a screen pixel per canvas pixel. */
+canvas.brush-thumb {
+  display: block;
   image-rendering: pixelated;
+}
+
+/* Menu rows with a brush picture: a bigger box in place of the check. */
+.menu-item.has-thumb {
+  height: 30px;
+}
+
+.menu-item .mi-thumb {
+  display: flex;
+  flex: none;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--c-line-dark);
+}
+
+/* the brush being painted with keeps its picture, ringed, and a check at the end of its row */
+.menu-item .mi-thumb.on {
+  box-shadow:
+    0 0 0 1px var(--c-bg1),
+    0 0 0 3px var(--c-accent);
+}
+
+.menu-item.active .mi-thumb.on {
+  box-shadow:
+    0 0 0 1px var(--c-accent),
+    0 0 0 3px var(--c-on-accent);
+}
+
+.menu-item .mi-current {
+  display: flex;
+  margin-left: 10px;
 }

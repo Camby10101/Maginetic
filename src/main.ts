@@ -7,6 +7,7 @@ import './styles/ui.css';
 import { registerCommands } from './app/actions';
 import { app } from './app/app';
 import { applyAppearance, applyScale, trackTitlebar } from './app/appearance';
+import { loadBrushLibrary } from './app/brushes';
 import { closeAll, openPath, pendingRecovery, startAutosave } from './app/files';
 import { saveSettingsNow } from './app/settings';
 import { installShortcuts } from './app/shortcuts';
@@ -32,6 +33,8 @@ async function boot() {
   app.registerTools(createTools(app));
   registerCommands();
   buildShell(app, document.getElementById('app')!);
+  // the brush library is read in the background: until then the tools paint with their own tips
+  void loadBrushLibrary(app);
   installShortcuts();
   app.tool.activate();
   window.__maginetic = app;
