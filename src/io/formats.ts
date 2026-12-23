@@ -146,10 +146,10 @@ interface MgnDoc {
   tags?: { name: string; from: number; to: number; color: string; dir: TagDir; repeat?: number }[];
   /** The palette an opened Aseprite file carried. */
   palette?: string[];
-  /** Hitboxes, pivots and other named boxes, with their keys by frame. */
-  slices?: Omit<Slice, 'id'>[];
   /** Guides across the canvas (0.8.0): 'h' at y = pos, 'v' at x = pos. */
   guides?: Guide[];
+  /** Hitboxes, pivots and other named boxes, with their keys by frame. */
+  slices?: Omit<Slice, 'id'>[];
 }
 
 /** FNV-1a, to spot frames whose pixels are identical. */
@@ -238,8 +238,8 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
     tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, color: t.color, dir: t.dir, ...(t.repeat ? { repeat: t.repeat } : {}) })),
   };
   if (doc.palette?.length) meta.palette = doc.palette;
-  if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
   if (doc.guides.length) meta.guides = guidesJSON(doc.guides);
+  if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
   files['document.json'] = strToU8(JSON.stringify(meta, null, 1));
   // small preview for file browsers and the recovery list
   const flat = flattenToCanvas(doc);

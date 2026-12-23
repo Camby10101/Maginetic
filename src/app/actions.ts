@@ -71,9 +71,9 @@ import { copy, cut, newDocumentFromSelection, paste, pasteNewDocument, placeImag
 import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
 import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
+import { guideCommands, guideItems, transformModeItems } from './guidecmds';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
 import { tilemapCommands, tilemapItems, tilemapWhyOff } from './tilemaps';
-import { guideCommands, guideItems, transformModeItems } from './guidecmds';
 
 /** Filled in by the shell so commands can reach the panels. */
 export const shellHooks = {
@@ -809,6 +809,7 @@ export function registerCommands() {
     { id: 'help.issues', label: 'Report a Problem', run: () => platform.openExternal(`${REPO}/issues`) },
     { id: 'help.uninstall', label: 'Uninstall Maginetic…', icon: 'trash', run: () => uninstallDialog() },
   ];
+  list.push(...guideCommands());
 
   for (const t of ADJ_ORDER) {
     const def = ADJ_DEFS[t];
@@ -819,7 +820,6 @@ export function registerCommands() {
   for (const f of FILTERS) list.push({ id: `filter.${f.id}`, label: filterLabel(f), key: f.key, enabled: hasDoc, run: () => runFilter(f) });
   for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
   list.push(...tilemapCommands(() => shellHooks.showPanel('tileset')));
-  list.push(...guideCommands());
 
   defineCommands(list);
 }
