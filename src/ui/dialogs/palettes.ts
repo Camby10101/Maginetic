@@ -81,7 +81,8 @@ export async function colorRampDialog() {
   let from = { ...app.fg };
   let to = { ...app.bg };
   let colors: RGB[] = [];
-  const dlg = new Dialog<'replace' | 'add'>('Color Ramp', { icon: 'color', width: 460 });
+  // wide enough for Save as ramp beside the three buttons
+  const dlg = new Dialog<'replace' | 'add'>('Color Ramp', { icon: 'color', width: 580 });
   const strip = h('div', { class: 'ramp-preview' });
   const hint = h('div', { class: 'form-hint' });
   const shadesBox = h('div', {});

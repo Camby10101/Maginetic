@@ -1,7 +1,7 @@
 // The brush library's data: brush sets, each with its brushes (one or more frames of pixels), how a stroke picks
 // among them, how they are coloured and how they go down along a stroke. Pure: storage lives in io/brushstore.ts
 // and the active brush in app/brushes.ts.
-import { MAX_BRUSH_SIDE, tintPixels, type BrushPixels } from './brushes';
+import { cropPixels, MAX_BRUSH_SIDE, opaqueBounds, tintPixels, type BrushPixels } from './brushes';
 import { unpackRGB, type RGB } from './color';
 import { shadeColor, toOklab, type RampLookup } from './ramp';
 import type { AlignMode, PickMode, TurnMode } from './tips';
@@ -152,6 +152,39 @@ export function validSet(raw: unknown): BrushSet | null {
 export function brushFrame(b: LibBrush, k = 0): BrushPixels {
   const n = b.frames.length;
   return { width: b.w, height: b.h, data: b.frames[((k % n) + n) % n] };
+}
+
+/**
+ * What a brush's picture in the Brushes panel and the brush menu shows: frame k (by default the frame with the most
+ * pixels showing, so an animated brush that starts from a dot still shows what it draws), cut down to the pixels that
+ * show on any of its frames. Some brushes keep see-through rows above the art so their stamps line up along a stroke
+ * (grass, flowers): the picture leaves those out and frames the art.
+ */
+export function brushPicture(b: LibBrush, k?: number): BrushPixels {
+  const frames = b.frames.map((_, i) => brushFrame(b, i));
+  let at = k ?? 0;
+  if (k === undefined) {
+    let most = -1;
+    frames.forEach((f, i) => {
+      let n = 0;
+      for (let j = 3; j < f.data.length; j += 4) if (f.data[j]) n++;
+      if (n > most) [most, at] = [n, i];
+    });
+  }
+  // all the frames' bounds together, so an animated brush's frames stay lined up
+  let r: { x: number; y: number; w: number; h: number } | null = null;
+  for (const f of frames) {
+    const q = opaqueBounds(f);
+    if (!q) continue;
+    if (!r) r = q;
+    else {
+      const x = Math.min(r.x, q.x);
+      const y = Math.min(r.y, q.y);
+      r = { x, y, w: Math.max(r.x + r.w, q.x + q.w) - x, h: Math.max(r.y + r.h, q.y + q.h) - y };
+    }
+  }
+  const p = brushFrame(b, at);
+  return r && (r.w < b.w || r.h < b.h) ? cropPixels(p, r) : p;
 }
 
 /**

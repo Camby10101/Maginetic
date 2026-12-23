@@ -230,11 +230,12 @@
   height: 16px;
   border: 1px solid rgba(0, 0, 0, 0.4);
 }
+/* wide enough for a caption of a few words to stay on one line: one that wraps lifts its picture above its neighbours' */
 .learn-cap {
   display: flex;
   align-items: center;
   gap: 4px;
-  max-width: 220px;
+  max-width: 280px;
   color: var(--c-text-dim);
   font-size: 11px;
   text-align: center;
