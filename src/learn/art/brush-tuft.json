@@ -1,7 +1,7 @@
 {
   "title": "A brush in its own colours, Tint and Ramp",
   "w": 32, "h": 11,
-  "palette": { "a": "#cddf6c", "b": "#1ebc73", "c": "#fbb954", "d": "#91db69", "e": "#e6904e", "f": "#cd683d", "g": "#239063", "h": "#9e4539", "i": "#165a4c", "j": "#7a3045" },
+  "palette": { "a": "#cddf6c", "b": "#cd683d", "c": "#fbb954", "d": "#91db69", "e": "#e6904e", "f": "#1ebc73", "g": "#239063", "h": "#9e4539", "i": "#165a4c", "j": "#7a3045" },
   "layers": [
     { "name": "Tufts", "cels": [
       [
@@ -11,10 +11,10 @@
         "....a...........b...........c...",
         ".a..a........b..b........c..c...",
         ".d..dd.d.....b..bb.b.....e..ee.e",
-        ".db.db.b.....bb.bb.b.....ef.ef.f",
-        "ddb.dbbb....bbb.bbbb....eef.efff",
-        ".bbgbbgb.....bbbbbbb.....ffhffhf",
-        ".gggbggg.....bbbbbbb.....hhhfhhh",
+        ".df.df.f.....bb.bb.b.....eb.eb.b",
+        "ddf.dfff....bbb.bbbb....eeb.ebbb",
+        ".ffgffgf.....bbbbbbb.....bbhbbhb",
+        ".gggfggg.....bbbbbbb.....hhhbhhh",
         "..iiiii.......bbbbb.......jjjjj."
       ]
     ] }
