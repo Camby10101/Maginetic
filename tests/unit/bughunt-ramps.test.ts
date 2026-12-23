@@ -1,9 +1,12 @@
 // Bugs found in the 0.7.0 colour ramps bug hunt, kept from coming back.
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { App } from '../../src/app/app';
 import { bakeColorCycle } from '../../src/app/colorcycle';
 import { currentRamps, replaceSwatch, setRamps } from '../../src/app/ramps';
 import { settings } from '../../src/app/settings';
+import { createCanvas } from '../../src/core/canvas';
 import { parseHex, toHex, type RGB } from '../../src/core/color';
+import { applyStroke } from '../../src/core/compositor';
 import { Doc } from '../../src/core/doc';
 import { createMask, RasterLayer } from '../../src/core/layer';
 import { RampLookup } from '../../src/core/ramp';
@@ -102,7 +105,7 @@ describe('Replace with Foreground in My Swatches', () => {
   });
 });
 
-// ---------- a stand-in for the browser's 2D canvas (straight RGBA, opaque colours only), enough for a document ----------
+// ---------- a stand-in for the browser's 2D canvas (straight RGBA, no scaling), enough for a document and a stroke ----------
 
 class FakeImageData {
   readonly data: Uint8ClampedArray;
@@ -144,11 +147,18 @@ class FakeContext {
   clearRect(x: number, y: number, w: number, h: number) {
     this.each(x, y, w, h, (k) => this.canvas.px.fill(0, k, k + 4));
   }
-  drawImage(src: FakeCanvas, x: number, y: number) {
-    if (arguments.length !== 3) throw new Error('the stand-in canvas draws whole images only');
-    this.each(x, y, src.width, src.height, (k, i, j) => {
-      const s = (j * src.width + i) * 4;
-      if (src.px[s + 3]) this.canvas.px.set(src.px.subarray(s, s + 4), k);
+  /** A whole image at (x, y), or a part of one at the same size. Source-over copies (onto see-through or opaque only). */
+  drawImage(src: FakeCanvas, ...a: number[]) {
+    if (a.length !== 2 && !(a.length === 8 && a[2] === a[6] && a[3] === a[7])) throw new Error('the stand-in canvas does not scale');
+    const [sx, sy, w, h, x, y] = a.length === 2 ? [0, 0, src.width, src.height, a[0], a[1]] : a;
+    const op = this.globalCompositeOperation;
+    if (op !== 'source-over' && op !== 'destination-in') throw new Error(`the stand-in canvas has no ${op}`);
+    this.each(x, y, w, h, (k, i, j) => {
+      const inside = sx + i >= 0 && sy + j >= 0 && sx + i < src.width && sy + j < src.height;
+      const s = ((sy + j) * src.width + sx + i) * 4;
+      const alpha = inside ? src.px[s + 3] : 0;
+      if (op === 'destination-in') this.canvas.px[k + 3] = Math.round((this.canvas.px[k + 3] * alpha) / 255);
+      else if (alpha) this.canvas.px.set(src.px.subarray(s, s + 4), k);
     });
   }
   setTransform() {}
@@ -180,11 +190,63 @@ class FakeCanvas {
   }
 }
 
-describe('Color Cycle on a layer with a mask', () => {
+/** Puts the stand-in canvas in place for a describe block's tests. */
+function standInCanvas() {
   beforeAll(() => {
     vi.stubGlobal('document', { createElement: () => new FakeCanvas() });
     vi.stubGlobal('ImageData', FakeImageData);
   });
+}
+
+/** A document of one row of w pixels with one layer. */
+function rowDoc(w: number): { doc: Doc; l: RasterLayer } {
+  const doc = new Doc('Test', w, 1);
+  const l = new RasterLayer('Art', w, 1);
+  doc.layers.push(l);
+  doc.activeId = l.id;
+  return { doc, l };
+}
+
+describe('the shading inks and ramp gradients in a soft selection', () => {
+  standInCanvas();
+
+  it('are cut at its 50% edge rather than blended into in-between colours', () => {
+    const { doc, l } = rowDoc(4);
+    // a feathered selection: full, three quarters, a quarter, none
+    const soft = new FakeImageData(4, 1);
+    [255, 192, 64, 0].forEach((a, i) => soft.data.set([0, 0, 0, a], i * 4));
+    doc.selection.ctx.putImageData(soft as unknown as ImageData, 0, 0);
+    doc.selection.recomputeBounds();
+    class Stroke extends paint.BufferTool {
+      readonly id = 'stroke';
+      readonly name = 'Stroke';
+      readonly icon = '';
+      readonly group = 'stroke';
+      start(crisp: boolean) {
+        this.begin('paint', 1, 1, false, crisp);
+        return this.live!;
+      }
+    }
+    const app = { doc, paintTarget: () => ({ layer: l, which: 'layer' }) } as unknown as App;
+    /** How see-through each pixel comes out of a stroke over the whole row. */
+    const alphas = (crisp: boolean) => {
+      const live = new Stroke(app).start(crisp);
+      const b = live.buffer.getContext('2d')!;
+      b.fillStyle = '#4d65b4';
+      b.fillRect(0, 0, 4, 1);
+      const out = createCanvas(4, 1);
+      applyStroke(out.ctx, live, { x: 0, y: 0, w: 4, h: 1 }, doc.selection);
+      doc.live = null;
+      return Array.from(out.ctx.getImageData(0, 0, 4, 1).data.filter((_, i) => i % 4 === 3));
+    };
+    // ordinary strokes still fade out across the soft edge
+    expect(alphas(false)).toEqual([255, 192, 64, 0]);
+    expect(alphas(true)).toEqual([255, 255, 0, 0]);
+  });
+});
+
+describe('Color Cycle on a layer with a mask', () => {
+  standInCanvas();
 
   /** The loaded frame's row 0 of the layer as the document shows it: a colour, or '' where it is see-through or masked. */
   const shown = (l: RasterLayer, w: number) =>
@@ -196,10 +258,7 @@ describe('Color Cycle on a layer with a mask', () => {
     });
 
   it("keeps a replaced frame's mask where it was when the frames' cels differ in size", () => {
-    const doc = new Doc('Test', 8, 1);
-    const l = new RasterLayer('Art', 8, 1);
-    doc.layers.push(l);
-    doc.activeId = l.id;
+    const { doc, l } = rowDoc(8);
     l.ctx.fillStyle = '#100000';
     l.ctx.fillRect(0, 0, 8, 1);
     doc.addFrame();
