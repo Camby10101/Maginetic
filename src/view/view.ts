@@ -10,6 +10,7 @@ import type { Doc } from '../core/doc';
 import { Emitter } from '../core/events';
 import { isRaster } from '../core/layer';
 import { clamp, union, type Rect } from '../core/geom';
+import { onionFrames } from '../core/onion';
 import { isoGridLines } from '../core/snap';
 import { symmetryAxes } from '../core/symmetry';
 import { LUMA_MATRIX, matrixPrim, svgFilter } from '../core/svgfilters';
@@ -726,9 +727,11 @@ export class CanvasView {
       this.onion = null;
       return null;
     }
+    // Onion Skin Settings › In front of this frame: the ghosts are drawn over it, with nothing cut away.
+    const front = settings.onion.front;
     // A stroke being painted changes on every redraw, so then the cut is made afresh each time.
-    const live = !!d.live;
-    const key = `${ghosts.map((g) => `${g.key}@${g.alpha}`).join(',')}|${d.frameStamp(d.frame.id)}|${d.width}x${d.height}`;
+    const live = !!d.live && !front;
+    const key = `${ghosts.map((g) => `${g.key}@${g.alpha}`).join(',')}|${front ? 'front' : d.frameStamp(d.frame.id)}|${d.width}x${d.height}`;
     if (!live && this.onion?.key === key) return this.onion.canvas;
     const old = this.onion?.canvas;
     const c = old && old.width === d.width && old.height === d.height ? old : createCanvas(d.width, d.height).canvas;
@@ -740,9 +743,11 @@ export class CanvasView {
       ctx.drawImage(g.canvas, 0, 0);
     }
     ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.drawImage(d.renderFrame(d.frameIndex, (l) => isRaster(l) && l.animated, live), 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
+    if (!front) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.drawImage(d.renderFrame(d.frameIndex, (l) => isRaster(l) && l.animated, live), 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+    }
     this.onion = { key: live ? '' : key, canvas: c };
     return c;
   }
@@ -783,8 +788,11 @@ export class CanvasView {
       // nearer frames show stronger
       out.push({ canvas: g.canvas, alpha: (o.opacity * (n - k + 1)) / n, key: `${id}:${key}` });
     };
-    for (let k = o.before; k >= 1; k--) add(d.frameIndex - k, k, o.before, '#ff2a2a');
-    for (let k = o.after; k >= 1; k--) add(d.frameIndex + k, k, o.after, '#2a7bff');
+    const loop = o.loopTag ? d.tagAt() : null;
+    for (const g of onionFrames(d.frameIndex, d.frames.length, o.before, o.after, loop)) {
+      if (g.side < 0) add(g.i, g.k, o.before, '#ff2a2a');
+      else add(g.i, g.k, o.after, '#2a7bff');
+    }
     for (const id of [...this.ghosts.keys()]) if (!used.has(id)) this.ghosts.delete(id);
     return out;
   }
