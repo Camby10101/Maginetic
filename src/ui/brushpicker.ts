@@ -39,7 +39,8 @@ function swatchOf(b: SavedBrush): string | undefined {
     url = thumbnail(p, 24).toDataURL();
     swatches.set(b.id, url);
   }
-  return `url(${url}) center / contain no-repeat`;
+  // on a light checker: a black brush on the dark menu was a black square on black
+  return `url(${url}) center / contain no-repeat, repeating-conic-gradient(#c9c9c9 0 25%, #f2f2f2 0 50%) 0 0 / 6px 6px`;
 }
 
 function menuItems(app: App): MenuItem[] {
