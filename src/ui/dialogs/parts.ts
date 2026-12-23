@@ -25,6 +25,10 @@ import { repeatOption } from './reexport';
 /** An Export Layers, Tags and Slices as it runs (and repeats on save): the dialog's options, with the pattern filled in. */
 type PartsJob = typeof settings.parts;
 
+// A sheet of a part is one image, as large as Export Sprite Sheet allows.
+const MAX_SIDE = 16384;
+const MAX_AREA = 120_000_000;
+
 const SPLITS: { value: PartSplit; label: string; tip: string }[] = [
   { value: 'layers', label: 'Layers', tip: 'Each layer on its own, over all frames.' },
   { value: 'tags', label: 'Tags', tip: 'The picture as it looks, over each tag’s frames.' },
@@ -81,20 +85,18 @@ function inCanvas(d: Doc, b: Box): Box | null {
 
 /** What one part writes: its PNGs (and 9-slice data), or nothing when trimming finds it empty. */
 async function partOutput(d: Doc, s: PartsJob, part: ExportPart, names: { files: { name: string }[]; data: string }): Promise<[string, Uint8Array][] | null> {
-  const pixels = new Map<number, ImageData>();
-  for (const i of part.frames) pixels.set(i, partPixels(d, part, i, s.hidden));
-  const px = (i: number) => pixels.get(i)!;
-  // the part of each frame that is exported: the slice's box, or with Trim the box all the part's frames fit in
-  const boxes = new Map<number, Box>();
+  // With Trim, a first look finds the box all the part's frames fit in. Frames are rendered as they are needed, so a
+  // long animation of a large picture is never held in memory whole (a sheet needs them all, but it is small enough).
   let trim: Box | null = null;
   if (!part.slice && s.trim) {
     for (const i of part.frames) {
-      const b = contentBox(px(i));
-      if (!b) continue;
-      trim = trim ? union(trim, b) : b;
+      const b = contentBox(partPixels(d, part, i, s.hidden));
+      if (b) trim = trim ? union(trim, b) : b;
     }
     if (!trim) return null;
   }
+  // the part of each frame that is exported: the slice's box, the trimmed box or the whole canvas
+  const boxes = new Map<number, Box>();
   for (const i of part.frames) {
     const key = part.slice ? sliceAt(part.slice, i) : null;
     const b = key ? inCanvas(d, key) : trim ?? { x: 0, y: 0, w: d.width, h: d.height };
@@ -109,9 +111,10 @@ async function partOutput(d: Doc, s: PartsJob, part: ExportPart, names: { files:
     for (const [n, i] of part.frames.entries()) {
       const b = boxes.get(i);
       if (!b) continue;
+      const px = partPixels(d, part, i, s.hidden);
       const plan: SheetPlan = { width: b.w * k, height: b.h * k, frames: [{ index: i, x: 0, y: 0, w: b.w * k, h: b.h * k, src: b }] };
       const name = names.files[n].name;
-      out.push([name, await encodePNG(imgCanvas(drawSheet(plan, px, k)))]);
+      out.push([name, await encodePNG(imgCanvas(drawSheet(plan, () => px, k)))]);
       const key = part.slice && sliceAt(part.slice, i);
       if (key) nine.push({ image: name, key });
     }
@@ -120,9 +123,11 @@ async function partOutput(d: Doc, s: PartsJob, part: ExportPart, names: { files:
     const fw = Math.max(...frames.map((i) => boxes.get(i)!.w));
     const fh = Math.max(...frames.map((i) => boxes.get(i)!.h));
     const laid = layoutSheet(frames, fw, fh, { layout: s.layout, columns: 0, spacing: 0, border: 0, scale: k });
-    const plan: SheetPlan = { ...laid, frames: laid.frames.map((f) => ({ ...f, src: boxes.get(f.index)! })) };
     const name = names.files[0].name;
-    out.push([name, await encodePNG(imgCanvas(drawSheet(plan, px, k)))]);
+    if (laid.width > MAX_SIDE || laid.height > MAX_SIDE || laid.width * laid.height > MAX_AREA) throw new Error(`${name} would be ${laid.width} × ${laid.height} px, too large for one image`);
+    const plan: SheetPlan = { ...laid, frames: laid.frames.map((f) => ({ ...f, src: boxes.get(f.index)! })) };
+    const pixels = new Map(frames.map((i) => [i, partPixels(d, part, i, s.hidden)]));
+    out.push([name, await encodePNG(imgCanvas(drawSheet(plan, (i) => pixels.get(i)!, k)))]);
     for (const f of plan.frames) {
       const key = part.slice && sliceAt(part.slice, f.index);
       if (key) nine.push({ image: name, region: { x: f.x, y: f.y, w: f.src!.w * k, h: f.src!.h * k }, key });

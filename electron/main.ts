@@ -98,17 +98,19 @@ function keepApprovals(files: unknown, dirs: unknown) {
   }
 }
 
-/** Whether an export's folder is there ('ok'), has gone ('missing'), or may not be written to ('denied'). */
+/**
+ * Whether an export's folder is there ('ok'), has gone ('missing'), or may not be written to ('denied'). Only approved
+ * paths are looked up, so the renderer can't use this to find out what is on the disk.
+ */
 function exportFolderState(t: { path?: unknown; folder?: unknown }): 'ok' | 'missing' | 'denied' {
   if (!t || typeof t.path !== 'string' || !t.path) return 'denied';
   const full = path.resolve(t.path);
-  const dir = t.folder === true ? full : path.dirname(full);
+  if (!(t.folder === true ? writableDirs : writablePaths).has(full.toLowerCase())) return 'denied';
   try {
-    if (!fs.statSync(dir).isDirectory()) return 'missing';
+    return fs.statSync(t.folder === true ? full : path.dirname(full)).isDirectory() ? 'ok' : 'missing';
   } catch {
     return 'missing';
   }
-  return (t.folder === true ? writableDirs : writablePaths).has(full.toLowerCase()) ? 'ok' : 'denied';
 }
 
 function filesFromArgv(argv: string[]): string[] {
