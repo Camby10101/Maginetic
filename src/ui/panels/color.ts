@@ -163,7 +163,10 @@ export class SwatchesPanel implements PanelContent {
     });
     if (!colors.length) {
       cells.push(h('div', { class: 'panel-empty small' }, this.editable ? 'No swatches yet. Click + to add the foreground color, or import a palette.' : 'Empty palette'));
-    } else if (!n) cells.push(h('div', { class: 'panel-empty small' }, `No swatch has “${q}” in its hex code.`));
+    } else if (!n) {
+      const text = q.startsWith('#') ? `No swatch has a hex code that starts with ${q}.` : `No swatch has “${q}” in its hex code.`;
+      cells.push(h('div', { class: 'panel-empty small' }, text));
+    }
     this.grid.replaceChildren(...cells);
     this.markCurrent();
   }

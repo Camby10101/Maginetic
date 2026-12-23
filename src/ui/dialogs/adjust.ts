@@ -227,6 +227,8 @@ class CurvesEditor {
     this.outField = new NumberField({ min: 0, max: 255, value: 0, width: 46, onChange: (v) => this.movePoint(null, v) });
     this.inField.el.dataset.tip = 'Input level of the selected point';
     this.outField.el.dataset.tip = 'Output level of the selected point';
+    // greyed out until a point is picked (so the dialog doesn't start in them either)
+    this.inField.el.disabled = this.outField.el.disabled = true;
     const reset = h('button', { class: 'btn small', type: 'button', dataset: { tip: 'Reset this channel' } }, 'Reset Channel');
     reset.addEventListener('click', () => {
       p[this.key] = [[0, 0], [255, 255]];
@@ -244,14 +246,15 @@ class CurvesEditor {
       h('div', { class: 'form-hint' }, 'Click to add a point · drag a point off the graph to remove it'),
     );
     this.canvas.addEventListener('pointerdown', (e) => this.down(e));
+    // the pointer shows in the fields only while no point is selected, so it never undoes what is being typed
     this.canvas.addEventListener('pointermove', (e) => {
       const [x, y] = this.toVal(e);
       this.hover = [x, y];
-      this.updateReadout();
+      if (this.selected < 0) this.updateReadout();
     });
     this.canvas.addEventListener('pointerleave', () => {
       this.hover = null;
-      this.updateReadout();
+      if (this.selected < 0) this.updateReadout();
     });
     requestAnimationFrame(() => this.draw());
   }
@@ -327,6 +330,8 @@ class CurvesEditor {
     const sel = this.selected >= 0 ? this.pts[this.selected] : undefined;
     const p = sel ?? this.hover;
     for (const [f, v] of [[this.inField, p?.[0]], [this.outField, p?.[1]]] as const) {
+      // a field whose point is gone is left first, so that leaving it doesn't write a number back in
+      if (!sel && document.activeElement === f.el) f.el.blur();
       f.el.disabled = !sel;
       if (v === undefined) f.el.value = '';
       else f.set(v);

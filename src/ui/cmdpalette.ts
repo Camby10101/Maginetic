@@ -174,9 +174,9 @@ function keyName(t: string): string | null {
 }
 
 /**
- * Reads a query as a shortcut: modifiers then a key ("ctrl+shift+s", "shift f1", "alt-n", "⌘S"), modifiers that end in
- * "+" ("ctrl+shift+": every shortcut with them), or a function key alone ("f1"). Null for anything else, so words such
- * as "command palette" stay searches.
+ * Reads a query as a shortcut: modifiers then a key ("ctrl+shift+s", "shift f1", "alt-n", "⌘S"), modifiers alone when
+ * there are two or more or they end in "+" ("ctrl+shift", "alt+": every shortcut with them), or a function key alone
+ * ("f1"). Null for anything else, so words such as "command palette" or "shift" stay searches.
  */
 export function shortcutQuery(query: string): ShortcutQuery | null {
   let s = query.trim().toLowerCase();
@@ -192,7 +192,7 @@ export function shortcutQuery(query: string): ShortcutQuery | null {
     s = sep ? rest.slice(sep[0].length) : rest;
   }
   const order = (['Mod', 'Alt', 'Shift'] as Modifier[]).filter((x) => mods.has(x));
-  if (!s) return order.length && open ? { mods: order, key: null } : null;
+  if (!s) return order.length && (open || order.length > 1) ? { mods: order, key: null } : null;
   const key = keyName(s);
   if (!key) return null;
   if (!order.length && !/^F\d/.test(key)) return null;

@@ -338,6 +338,8 @@ export class LayersPanel implements PanelContent {
     }
     if (!alone && !anyOther) {
       soloed.delete(doc);
+      // (a layer on its own in the document: nothing to show or hide)
+      if (doc.layers.every((x) => x.visible)) return;
       doc.structural('Show All Layers', () => {
         for (const x of doc.layers) x.visible = true;
       }, 'eye');

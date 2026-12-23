@@ -50,9 +50,11 @@ describe('reading a shortcut from the palette query', () => {
     expect(shortcutQuery('ctrl+page up')).toEqual({ mods: ['Mod'], key: 'PageUp' });
   });
 
-  it('takes modifiers ending in "+" as every shortcut with them', () => {
+  it('takes modifiers ending in "+", or two or more, as every shortcut with them', () => {
     expect(shortcutQuery('ctrl+shift+')).toEqual({ mods: ['Mod', 'Shift'], key: null });
     expect(shortcutQuery('alt +')).toEqual({ mods: ['Alt'], key: null });
+    expect(shortcutQuery('ctrl+shift')).toEqual({ mods: ['Mod', 'Shift'], key: null });
+    expect(shortcutQuery('shift alt')).toEqual({ mods: ['Alt', 'Shift'], key: null });
   });
 
   it('leaves words alone', () => {
