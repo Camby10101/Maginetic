@@ -1363,6 +1363,12 @@ export class EraserTool extends BrushTool {
     return this.opts.mode === 'pencil';
   }
 
+  // the pixel eraser's tips stop at the pencil's largest size, so its cursor does too (a shaped tip's outline is
+  // drawn in a square this size)
+  brushSize() {
+    return this.opts.mode === 'pencil' ? Math.min(128, Math.round(this.opts.size)) : this.opts.size;
+  }
+
   brushEdges(): [number, number, number, number][] | null {
     return this.opts.mode === 'pencil' ? tipEdges(this.opts.shape, Math.min(128, Math.round(this.opts.size)), this.opts.angle ?? 45) : null;
   }

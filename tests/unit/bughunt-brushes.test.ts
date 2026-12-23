@@ -77,3 +77,23 @@ describe('brush and soft eraser Shift-click lines', () => {
     }
   });
 });
+
+describe('pixel eraser cursor', () => {
+  it('is the size the eraser erases: its tips stop at 128 pixels', () => {
+    const app = { doc: null, fg: { r: 0, g: 0, b: 0 }, bg: { r: 255, g: 255, b: 255 } };
+    const eraser = new paint.EraserTool(app as unknown as App);
+    const before = { ...eraser.opts };
+    eraser.opts.size = 200;
+    eraser.opts.mode = 'pencil';
+    for (const shape of ['square', 'round', 'diamond']) {
+      eraser.opts.shape = shape;
+      expect(eraser.brushSize(), shape).toBe(128);
+      // a shaped tip's outline fills the square the cursor puts it in
+      const edges = eraser.brushEdges();
+      if (edges) expect(Math.max(...edges.flat()), shape).toBe(eraser.brushSize());
+    }
+    eraser.opts.mode = 'brush';
+    expect(eraser.brushSize()).toBe(200);
+    Object.assign(eraser.opts, before);
+  });
+});
