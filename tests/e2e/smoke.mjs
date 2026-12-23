@@ -34,9 +34,12 @@
 //   13. Brushes: 0.6.0 brushes moving into the brush library, the Brushes panel and a starter set, importing pictures
 //      (shapes, a "~" random set) and a folder, a set exported as a zip and imported back, Set Options and Delete Set,
 //      and an animated brush defined from frames and stamped across frames, all kept after a restart.
+//   14. Autotile: terrains made from drawn pieces (grass on dirt) as 47- and 16-tile sets, checked pixel for pixel, odd
+//      and non-square tiles too; the Terrain Brush (strokes, erasing, Shift-click lines, the map's edges, a selection,
+//      frames, undo); Godot TileSet and Tiled exports with the terrain; .mgn and Aseprite saves.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading` or `... brushes` runs one scenario.
+// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes` or `... autotile` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -4413,6 +4416,594 @@ async function brushes() {
   }
 }
 
+// ---------- 14. autotile ----------
+
+// The autotile scenario's sample art, grass on dirt. It is drawn by rule, so the test knows every tile a terrain made
+// from it should have: each quarter of a tile depends only on its own side and corner neighbours, as the generator
+// puts tiles together from quarters of the pieces. Blob masks: N 1, NE 2, E 4, SE 8, S 16, SW 32, W 64, NW 128.
+const ART_COLOURS = {
+  // dirt: shadow, dark, a shade darker, base, light
+  D: [0x5a, 0x3a, 0x26],
+  ',': [0x7e, 0x54, 0x33],
+  m: [0x8c, 0x60, 0x3a],
+  '.': [0x9a, 0x6c, 0x42],
+  o: [0xb5, 0x86, 0x53],
+  // grass: outline, dark, a shade darker, base, light
+  e: [0x1f, 0x4a, 0x2c],
+  d: [0x3b, 0x7d, 0x3a],
+  n: [0x4b, 0x92, 0x3f],
+  g: [0x5a, 0xa5, 0x44],
+  l: [0x7f, 0xc4, 0x56],
+};
+const ART_DIRT = [
+  '..mm.......o....',
+  '.mmm...........m',
+  '..m.......mm..mm',
+  '.........mmmm...',
+  '....oo....mm....',
+  '...o.,D.........',
+  '....DD.......o..',
+  '.............,..',
+  '.m.......o......',
+  'mmm.....o.,D....',
+  '.mm......DD.....',
+  '...............m',
+  '.....mm.........',
+  '..o.mmmm....o.D.',
+  '.....mm.........',
+  '..........o.....',
+];
+const ART_GRASS = [
+  'gggggggggggggggg',
+  'gggggnnggggggggg',
+  'ggggnnnnggggglgg',
+  'ggggggnnggggldgg',
+  'gglgggggggggggdg',
+  'gldggggggggggggg',
+  'ggdggggggnnggggg',
+  'ggggggglgnnngggg',
+  'gggggglddggggggg',
+  'ggggggggdggggggg',
+  'gnnggggggggglggg',
+  'nnnnggggggggdlgg',
+  'gnnggggggggggdgg',
+  'ggggggglgggggggg',
+  'gggggglddggnnggg',
+  'ggggggggdgggnggg',
+];
+// where the grass's edge reaches 1 px further out, by place along each side
+const ART_BUMPS = { N: [5, 6, 7, 8], S: [8, 9, 10, 11], W: [7, 8, 9, 10], E: [5, 6, 7, 8] };
+
+/** One pixel of the sample terrain's blob tile for a mask, as a key of ART_COLOURS. */
+function artPixel(tw, th, mask, x, y) {
+  const a = Math.ceil(tw / 2);
+  const b = Math.ceil(th / 2);
+  const right = x >= a;
+  const bottom = y >= b;
+  const has = (bit) => (mask & bit) !== 0;
+  // the quarter's side and corner neighbours
+  const V = has(bottom ? 16 : 1);
+  const H = has(right ? 4 : 64);
+  const C = V && H && has(bottom ? (right ? 8 : 32) : right ? 2 : 128);
+  const qw = right ? tw - a : a;
+  const qh = bottom ? th - b : b;
+  const small = tw < 12 || th < 12;
+  const margin = small ? 1 : 3;
+  const round = small ? 0 : 2;
+  const mod = (n, m) => ((n % m) + m) % m;
+  // how far in the grass starts from a side, at a place along it (tile x for the top and bottom, tile y for the others)
+  const depth = (side, t) => margin - (!small && ART_BUMPS[side].includes(mod(t, side === 'N' || side === 'S' ? tw : th)) ? 1 : 0);
+  const vSide = bottom ? 'S' : 'N';
+  const hSide = right ? 'E' : 'W';
+  // dirt at (X, Y) of the quarter turned so its outer corner is top left; X and Y may be up to 2 px past the quarter
+  const dirt = (X, Y) => {
+    const dv = depth(vSide, right ? tw - 1 - X : X);
+    const dh = depth(hSide, bottom ? th - 1 - Y : Y);
+    if (X < 0) return !H || ((!V || !C) && Y < dv);
+    if (Y < 0) return !V || ((!H || !C) && X < dh);
+    if (X >= qw) return !V && Y < dv;
+    if (Y >= qh) return !H && X < dh;
+    if (!V && !H) return Y < dv || X < dh || Y - dv + (X - dh) < round;
+    if (!V) return Y < dv;
+    if (!H) return X < dh;
+    return !C && Y < dv && X < dh;
+  };
+  const X = right ? tw - 1 - x : x;
+  const Y = bottom ? th - 1 - y : y;
+  // a step up and a step left, in the turned quarter
+  const up = bottom ? 1 : -1;
+  const left = right ? 1 : -1;
+  if (dirt(X, Y)) {
+    // the grass's shadow falls down and to the right
+    if (!dirt(X, Y + up)) return 'D';
+    if (!dirt(X, Y + 2 * up) || !dirt(X + left, Y)) return ',';
+    return ART_DIRT[y % 16][x % 16];
+  }
+  if (dirt(X - 1, Y) || dirt(X + 1, Y) || dirt(X, Y - 1) || dirt(X, Y + 1)) return 'e';
+  // lit inside the outline at the top and left, shaded at the bottom and right
+  if (dirt(X, Y + 2 * up) || dirt(X + 2 * left, Y)) return 'l';
+  if (dirt(X, Y - 2 * up) || dirt(X - 2 * left, Y)) return 'd';
+  return ART_GRASS[y % 16][x % 16];
+}
+
+/** The sample terrain's blob tile for a mask, RGBA. */
+function artTile(tw, th, mask) {
+  const out = new Uint8ClampedArray(tw * th * 4);
+  for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) out.set([...ART_COLOURS[artPixel(tw, th, mask, x, y)], 255], (y * tw + x) * 4);
+  return out;
+}
+
+/** The ground outside the terrain, RGBA. */
+function artGround(tw, th) {
+  const out = new Uint8ClampedArray(tw * th * 4);
+  for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) out.set([...ART_COLOURS[ART_DIRT[y % 16][x % 16]], 255], (y * tw + x) * 4);
+  return out;
+}
+
+/**
+ * The sample terrain's corner tile for a mask (NE 1, SE 2, SW 4, NW 8): by each corner, the quarter of the blob tile
+ * at that corner that faces the tile's middle, which sees the other three corners as its neighbours (or the ground,
+ * when the corner is not the terrain). The tile splits into quarters the other way round from a blob tile.
+ */
+function artCorner(tw, th, mask) {
+  const a = Math.ceil(tw / 2);
+  const b = Math.ceil(th / 2);
+  const on = [[mask & 8, mask & 1], [mask & 4, mask & 2]].map((r) => r.map(Boolean));
+  const out = new Uint8ClampedArray(tw * th * 4);
+  for (const bottom of [0, 1])
+    for (const right of [0, 1]) {
+      let src = artGround(tw, th);
+      if (on[bottom][right]) {
+        const v = on[1 - bottom][right] ? (bottom ? 1 : 16) : 0;
+        const h = on[bottom][1 - right] ? (right ? 64 : 4) : 0;
+        const c = on[1 - bottom][1 - right] ? (bottom ? (right ? 128 : 2) : right ? 32 : 8) : 0;
+        src = artTile(tw, th, v | h | c);
+      }
+      const w = right ? a : tw - a;
+      const sx = right ? 0 : a;
+      const sy = bottom ? 0 : b;
+      const dx = right ? tw - a : 0;
+      const dy = bottom ? th - b : 0;
+      for (let y = 0; y < (bottom ? b : th - b); y++) out.set(src.subarray(((sy + y) * tw + sx) * 4, ((sy + y) * tw + sx + w) * 4), ((dy + y) * tw + dx) * 4);
+    }
+  return out;
+}
+
+/** The six pieces, as Layer › New Terrain from Pieces wants them: two tiles across and three down. */
+function artPieces(tw, th) {
+  const width = 2 * tw;
+  const data = new Uint8ClampedArray(width * 3 * th * 4);
+  const put = (px, col, row) => {
+    for (let y = 0; y < th; y++) data.set(px.subarray(y * tw * 4, (y + 1) * tw * 4), ((row * th + y) * width + col * tw) * 4);
+  };
+  // the ground outside; the inner corners; then a 2 x 2 patch with its whole border
+  put(artGround(tw, th), 0, 0);
+  put(artTile(tw, th, 1 | 4 | 16 | 64), 1, 0);
+  put(artTile(tw, th, 4 | 8 | 16), 0, 1);
+  put(artTile(tw, th, 16 | 32 | 64), 1, 1);
+  put(artTile(tw, th, 1 | 2 | 4), 0, 2);
+  put(artTile(tw, th, 1 | 64 | 128), 1, 2);
+  return { width, height: 3 * th, data };
+}
+
+async function autotile() {
+  console.log('\nautotile');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  // E2E_ART_DIR=<folder> keeps pictures of the pieces, the tiles made and the terrain painted there, to look at
+  const artDir = process.env.E2E_ART_DIR;
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
+  const toastSeen = (text) => until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0);
+  const pickLayer = async (name) => {
+    await page.locator('.layer-row', { hasText: name }).click();
+    await until(page, async () => (await page.evaluate(() => window.__maginetic.doc.active?.name)) === name);
+  };
+  const nameField = () => page.locator('.dialog input[aria-label="Terrain name"]');
+  const dialogInfo = async () => (await page.locator('.dialog .form-hint', { hasText: 'px from the' }).textContent()) ?? '';
+  /** A layer's tilemap and terrain, with this frame's cells as "col,row:mask" ("col,row:#n" for a tile not in the terrain). */
+  const terrainOf = (name) =>
+    page.evaluate((name) => {
+      const d = window.__maginetic.doc;
+      const l = d.layers.find((x) => x.name === name);
+      const tm = l?.tilemap;
+      if (!tm) return null;
+      const t = tm.terrain;
+      const g = tm.maps.get(l.animated ? d.loadedFrameId : '*');
+      const cells = [];
+      for (let k = 0; g && k < g.w * g.h; k++) {
+        const v = g.cells[k] & 0x1fffffff;
+        if (v) cells.push(`${g.x + (k % g.w)},${g.y + Math.floor(k / g.w)}:${t?.tiles.has(v) ? t.tiles.get(v) : `#${v}`}`);
+      }
+      const tiles = t ? [...t.tiles].sort((p, q) => p[0] - q[0]) : [];
+      return { w: tm.tileW, h: tm.tileH, mode: tm.mode, count: tm.tiles.length, terrain: t && { name: t.name, color: t.color, kind: t.kind, tiles }, cells: cells.sort() };
+    }, name);
+  /** The masks at some cells of a terrainOf result ("-": no tile). */
+  const at = (t, ...cells) => cells.map(([c, r]) => t?.cells.find((x) => x.startsWith(`${c},${r}:`))?.split(':')[1] ?? '-').join(' ');
+  /** A layer's tiles as [mask, pixels]. */
+  const tilesOf = (name) =>
+    page.evaluate((name) => {
+      const tm = window.__maginetic.doc.layers.find((x) => x.name === name).tilemap;
+      return tm.tiles.map((px, i) => [tm.terrain?.tiles.get(i + 1) ?? -1, Array.from(px)]);
+    }, name);
+  /** How many of a terrain layer's tiles differ from the art's tile for their mask. */
+  const wrongTiles = async (name, art) => (await tilesOf(name)).filter(([m, px]) => m < 0 || !same(px, Array.from(art(m)))).length;
+  const colours = (list) => {
+    const s = new Set();
+    for (const px of list) for (let i = 0; i < px.length; i += 4) if (px[i + 3]) s.add((px[i] << 16) | (px[i + 1] << 8) | px[i + 2]);
+    return s;
+  };
+  /** Puts pieces on the active layer at x, y in one step, as drawing them would. */
+  const drawPieces = (x, y, img) =>
+    page.evaluate(
+      ({ x, y, w, h, px }) => {
+        const d = window.__maginetic.doc;
+        const l = d.activeRaster;
+        const tx = d.beginPixels(l, 'layer', { x, y, w, h }, 'Draw Pieces');
+        l.ctx.putImageData(new ImageData(new Uint8ClampedArray(px), w, h), x - l.x, y - l.y);
+        tx.commit();
+      },
+      { x, y, w: img.width, h: img.height, px: Array.from(img.data) },
+    );
+  const marquee = async (x, y, w, h) => {
+    await page.keyboard.press('m');
+    await until(page, async () => (await toolId()) === 'marquee-rect');
+    await strokeDoc(page, x + 0.2, y + 0.2, x + w - 0.2, y + h - 0.2);
+    return page.evaluate(() => window.__maginetic.doc.selection.bounds);
+  };
+  /** Clicks a document point, with a key held when asked. */
+  const clickDoc = async (x, y, key) => {
+    const box = await page.locator('.viewport').boundingBox();
+    const p = await page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x, y]);
+    if (key) await page.keyboard.down(key);
+    await page.mouse.click(box.x + p.x, box.y + p.y);
+    if (key) await page.keyboard.up(key);
+  };
+  // the middles of cells of 16 x 16 px tiles
+  const clickCell = (col, row, key) => clickDoc(col * 16 + 8, row * 16 + 8, key);
+  const strokeCells = (c0, r0, c1, r1) => strokeDoc(page, c0 * 16 + 8, r0 * 16 + 8, c1 * 16 + 8, r1 * 16 + 8);
+  const terrainButton = () => page.locator('.tileset-panel .icon-btn[data-tip^="Paint the terrain"]');
+  /** A file the app wrote, read once its toast says the writing is done (a big file may be written in pieces). */
+  const written = async (file, toastText) => {
+    await toastSeen(toastText);
+    return fs.existsSync(file) ? fs.readFileSync(file) : null;
+  };
+  /** Writes a picture of layers (over the ground when asked), k times bigger, to E2E_ART_DIR. */
+  const picture = async (file, names, rect, k, ground = false) => {
+    const g = ground ? { w: 16, h: 16, px: Array.from(artGround(16, 16)) } : null;
+    const url = await page.evaluate(
+      ({ names, rect, k, g }) => {
+        const d = window.__maginetic.doc;
+        const c = document.createElement('canvas');
+        c.width = rect.w * k;
+        c.height = rect.h * k;
+        const ctx = c.getContext('2d');
+        ctx.imageSmoothingEnabled = false;
+        if (g) {
+          const tile = document.createElement('canvas');
+          tile.width = g.w;
+          tile.height = g.h;
+          tile.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(g.px), g.w, g.h), 0, 0);
+          for (let y = 0; y < rect.h; y += g.h) for (let x = 0; x < rect.w; x += g.w) ctx.drawImage(tile, x * k, y * k, g.w * k, g.h * k);
+        }
+        for (const name of names) {
+          const l = d.layers.find((x) => x.name === name);
+          ctx.drawImage(l.canvas, rect.x - l.x, rect.y - l.y, rect.w, rect.h, 0, 0, rect.w * k, rect.h * k);
+        }
+        return c.toDataURL('image/png');
+      },
+      { names, rect, k, g },
+    );
+    fs.mkdirSync(artDir, { recursive: true });
+    fs.writeFileSync(path.join(artDir, file), Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'));
+  };
+  const pieces = artPieces(16, 16);
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset', { hasText: 'Widescreen' }).click();
+    await until(page, () => docInfo(page));
+
+    await part('the pieces', async () => {
+      const before = await steps();
+      await drawPieces(0, 0, pieces);
+      const px = await layerPixels(page);
+      check(px.length === 32 * 48 && (await steps()) === before + 1, `the sample pieces (grass on dirt, 16 x 16 px tiles) go on the layer in one step (${px.length} px)`);
+      const b = await marquee(0, 0, 32, 48);
+      check(same(b, { x: 0, y: 0, w: 32, h: 48 }), `and a selection goes round them (${JSON.stringify(b)})`);
+    });
+
+    let grass = null;
+    await part('New Terrain from Pieces, 47 tiles', async () => {
+      await menu('Layer', 'New Terrain from Pieces…');
+      await page.waitForSelector('.dialog');
+      const fields = page.locator('.dialog input.num');
+      const size = [await fields.nth(0).inputValue(), await fields.nth(1).inputValue()];
+      const picked = await page.locator('.dialog [role="radio"][aria-checked="true"]').allTextContents();
+      check(same(size, ['16', '16']) && picked.includes('47 tiles') && picked.includes('Selection'), `Layer › New Terrain from Pieces… takes 16 x 16 px tiles from the selection, 47 of them (${size.join(' x ')}; ${picked.join(', ')})`);
+      const info = await dialogInfo();
+      check(info.startsWith('47 tiles of 16 × 16 px from the 32 × 48 px at 0, 0 on "Layer 1"'), `and says what it will make (${info})`);
+      await nameField().fill('Grass');
+      const before = await steps();
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      grass = await terrainOf('Grass');
+      const g = grass;
+      check(g?.w === 16 && g.h === 16 && g.count === 47 && g.mode === 'manual' && g.terrain?.kind === 'blob' && g.terrain.tiles.length === 47, `Create makes a tilemap layer "Grass" of 47 tiles in Manual mode, all in its terrain (${g ? `${g.count} tiles, ${g.mode}, ${g.terrain?.kind} ${g.terrain?.tiles.length}` : 'none'})`);
+      check(g?.cells.length === 47 && (await steps()) === before + 1, `showing every tile once, in one step (${g?.cells.length} cells)`);
+      check(g?.terrain?.color === '#5aa544', `the terrain gets the grass's color (${g?.terrain?.color})`);
+      check((await toolId()) === 'terrain' && (await page.locator('.tileset-panel').isVisible()), 'it picks the Terrain Brush and shows the Tileset panel');
+      check(await toastSeen('Made the terrain "Grass"'), 'and says what it made');
+      const wrong = await wrongTiles('Grass', (m) => artTile(16, 16, m));
+      check(wrong === 0, `every tile is the art's tile for its neighbours, pixel for pixel, put together from quarters of the pieces (${wrong} of 47 differ)`);
+      const used = colours((await tilesOf('Grass')).map(([, px]) => px));
+      const drawn = colours([pieces.data]);
+      check([...used].every((c) => drawn.has(c)), `the tiles bring no new colors (${used.size} colors, all from the pieces)`);
+      await page.keyboard.press('Control+z');
+      check(!(await docInfo(page)).layers.includes('Grass'), 'undo takes the layer away');
+      await page.keyboard.press('Control+Shift+z');
+      check(same(await terrainOf('Grass'), grass), 'redo brings it back as it was');
+    });
+
+    await part('16 tiles', async () => {
+      await pickLayer('Layer 1');
+      await menu('Layer', 'New Terrain from Pieces…');
+      await page.waitForSelector('.dialog');
+      const name = await nameField().inputValue();
+      check(name === 'Grass', `the dialog keeps the last name (${name})`);
+      await page.locator('.dialog [role="radio"]', { hasText: '16 tiles' }).click();
+      const info = await dialogInfo();
+      check(info.startsWith('16 tiles of 16 × 16 px'), `16 tiles makes a corner set, from all six pieces (${info})`);
+      await nameField().fill('Meadow');
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const t = await terrainOf('Meadow');
+      check(t?.count === 16 && t.terrain?.kind === 'corner' && t.cells.length === 16, `it makes the layer "Meadow" with 16 tiles matched by their corners (${t ? `${t.count} tiles, ${t.terrain?.kind}` : 'none'})`);
+      const wrong = await wrongTiles('Meadow', (m) => artCorner(16, 16, m));
+      check(wrong === 0, `each tile has, by each corner, the middle of the blob tile there or the ground, pixel for pixel (${wrong} of 16 differ)`);
+    });
+
+    const cross = [[13, 7], [12, 8], [13, 8], [14, 8], [15, 8], [13, 9]];
+    await part('the Terrain Brush', async () => {
+      await page.keyboard.press('Control+d');
+      await pickLayer('Grass');
+      check((await toolId()) === 'terrain', 'the Terrain Brush is still picked');
+      let before = await steps();
+      await strokeCells(12, 8, 15, 8);
+      let t = await terrainOf('Grass');
+      let got = at(t, [12, 8], [13, 8], [14, 8], [15, 8]);
+      check(got === '4 68 68 64' && (await steps()) === before + 1, `a stroke along a row puts down two ends and a middle that join, in one step (masks ${got})`);
+      await page.keyboard.press('Control+z');
+      got = at(await terrainOf('Grass'), [12, 8], [13, 8], [14, 8], [15, 8]);
+      check(got === '- - - -', `undo takes the stroke back (${got})`);
+      await page.keyboard.press('Control+Shift+z');
+      await strokeCells(13, 7, 13, 9);
+      got = at(await terrainOf('Grass'), ...cross);
+      check(got === '16 4 85 68 64 1', `a stroke down across it makes a crossing, and the row's ends stay ends (masks ${got})`);
+      before = await steps();
+      await clickCell(13, 8, 'Alt');
+      got = at(await terrainOf('Grass'), ...cross);
+      check(got === '0 0 - 4 64 0' && (await steps()) === before + 1, `Alt-click erases the crossing, and the cells round it lead away from it (masks ${got})`);
+      await page.keyboard.press('Control+z');
+      await page.locator('.optionsbar [role="radio"]', { hasText: 'Erase' }).click();
+      await clickCell(15, 8);
+      got = at(await terrainOf('Grass'), [14, 8], [15, 8]);
+      check(got === '64 -', `with Erase picked in the options bar a click erases (masks ${got})`);
+      await page.keyboard.press('Control+z');
+      await page.locator('.optionsbar [role="radio"]', { hasText: 'Paint' }).click();
+      got = at(await terrainOf('Grass'), ...cross);
+      check(got === '16 4 85 68 64 1', `undo puts the crossing back (${got})`);
+    });
+
+    await part('Shift-click lines', async () => {
+      const before = await steps();
+      await clickCell(2, 10);
+      await clickCell(6, 10, 'Shift');
+      const got = at(await terrainOf('Grass'), [2, 10], [3, 10], [4, 10], [5, 10], [6, 10]);
+      check(got === '4 68 68 68 64' && (await steps()) === before + 2, `a click then a Shift-click paints a line between them (masks ${got})`);
+    });
+
+    await part('the edges of the map', async () => {
+      await strokeDoc(page, 19 * 16 + 8, 4, 19 * 16 + 8, 20);
+      let got = at(await terrainOf('Grass'), [19, 0], [19, 1]);
+      check(got === '16 1', `in the picture's corner the terrain gets its border at the edges (masks ${got})`);
+      await clickDoc(19 * 16 + 8, 4, 'Alt');
+      got = at(await terrainOf('Grass'), [19, 0], [19, 1]);
+      check(got === '- 0', `erasing there leaves the cell below on its own (${got})`);
+      // 180 px is 11¼ rows of 16 px, so the picture's edge cuts the last row
+      await strokeDoc(page, 10 * 16 + 8, 178, 12 * 16 + 8, 178);
+      got = at(await terrainOf('Grass'), [10, 11], [11, 11], [12, 11]);
+      check(got === '4 68 64', `the row the picture's edge cuts through can be painted (masks ${got})`);
+      await clickDoc(12 * 16 + 8, 178, 'Alt');
+      got = at(await terrainOf('Grass'), [10, 11], [11, 11], [12, 11]);
+      check(got === '4 64 -', `and erased (${got})`);
+    });
+
+    await part('a selection', async () => {
+      await marquee(3 * 16, 7 * 16, 32, 16);
+      await terrainButton().click();
+      check((await toolId()) === 'terrain', 'the Tileset panel\'s terrain button picks the Terrain Brush');
+      await strokeCells(2, 7, 5, 7);
+      const got = at(await terrainOf('Grass'), [2, 7], [3, 7], [4, 7], [5, 7]);
+      check(got === '- 4 64 -', `with a selection, only the cells in it are painted (masks ${got})`);
+      await page.keyboard.press('Control+d');
+    });
+
+    await part('frames', async () => {
+      const t0 = await terrainOf('Grass');
+      await page.keyboard.press('Alt+n');
+      await until(page, async () => (await docInfo(page))?.frames === 2);
+      let t = await terrainOf('Grass');
+      check(t && same(t.cells, t0.cells), 'a new frame copies the terrain\'s cells');
+      await strokeCells(10, 2, 11, 2);
+      let got = at(await terrainOf('Grass'), [10, 2], [11, 2]);
+      check(got === '4 64', `the brush paints frame 2 (masks ${got})`);
+      await page.keyboard.press(',');
+      t = await terrainOf('Grass');
+      check(t && same(t.cells, t0.cells), 'frame 1 keeps its own cells');
+      await page.keyboard.press('.');
+      await page.keyboard.press('Control+z');
+      got = at(await terrainOf('Grass'), [10, 2], [11, 2]);
+      check(got === '- -', `undo on frame 2 takes the stroke back (${got})`);
+      await page.keyboard.press('Control+Shift+z');
+      got = at(await terrainOf('Grass'), [10, 2], [11, 2]);
+      check(got === '4 64', `and redo puts it back (${got})`);
+      await page.keyboard.press(',');
+    });
+
+    await part('the Terrain Brush on a corner set', async () => {
+      await pickLayer('Meadow');
+      const around = [[9, 5], [10, 5], [11, 5], [9, 6], [10, 6], [11, 6], [9, 7], [10, 7], [11, 7]];
+      await clickCell(10, 6);
+      let got = at(await terrainOf('Meadow'), ...around);
+      check(got === '2 6 4 3 15 12 1 9 8', `a click puts the terrain on a cell's four corners, and the cells round it lead into it (masks ${got})`);
+      await clickCell(10, 6, 'Alt');
+      got = at(await terrainOf('Meadow'), ...around);
+      check(got === '0 0 0 0 0 0 0 0 0', `Alt-click takes it away, leaving the ground tile there (masks ${got})`);
+    });
+
+    await part('odd, non-square tiles', async () => {
+      await pickLayer('Layer 1');
+      await drawPieces(150, 100, artPieces(5, 7));
+      await marquee(150, 100, 10, 21);
+      await menu('Layer', 'New Terrain from Pieces…');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog [role="radio"]', { hasText: '47 tiles' }).click();
+      const fields = page.locator('.dialog input.num');
+      const size = [await fields.nth(0).inputValue(), await fields.nth(1).inputValue()];
+      check(same(size, ['5', '7']), `a 10 x 21 px selection gives 5 x 7 px tiles (${size.join(' x ')})`);
+      await nameField().fill('Moss');
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const t = await terrainOf('Moss');
+      check(t?.count === 47 && t.w === 5 && t.h === 7, `it makes 47 tiles of 5 x 7 px (${t?.count} of ${t?.w} x ${t?.h})`);
+      const wrong = await wrongTiles('Moss', (m) => artTile(5, 7, m));
+      check(wrong === 0, `pixel for pixel, the middle column and row going with the left and top quarters (${wrong} of 47 differ)`);
+      await page.keyboard.press('Control+d');
+      // 320 px is 64 columns of 5 px, and 180 px is 25 5/7 rows of 7, so the picture's edge cuts the last row
+      await strokeDoc(page, 61 * 5 + 2, 177, 63 * 5 + 2, 177);
+      let got = at(await terrainOf('Moss'), [61, 25], [62, 25], [63, 25]);
+      check(got === '4 68 64', `the brush paints the bottom right corner of the map (masks ${got})`);
+      await clickDoc(63 * 5 + 2, 177, 'Alt');
+      got = at(await terrainOf('Moss'), [61, 25], [62, 25], [63, 25]);
+      check(got === '4 64 -', `and erases there (${got})`);
+    });
+
+    await part('the Godot TileSet export', async () => {
+      await pickLayer('Grass');
+      const file = path.join(profile, 'grass.tres');
+      await answerSave(app, file);
+      await menu('Pixel', 'Export Godot TileSet…');
+      await page.waitForSelector('.dialog');
+      const said = (await page.locator('.dialog .form-hint').first().textContent()) ?? '';
+      check(said.includes('47 tiles of 16 × 16 px from "Grass", and the terrain "Grass" in a terrain set that matches corners and sides'), `Pixel › Export Godot TileSet… says the terrain goes too (${said})`);
+      await dialogButton('Export…').click();
+      let tres = (await written(file, 'Exported grass.tres'))?.toString() ?? '';
+      let png = await written(path.join(profile, 'grass-tiles.png'), 'Exported grass.tres');
+      const count = (re) => tres.match(re)?.length ?? 0;
+      const bits = (cell) => [...tres.matchAll(new RegExp(`^${cell}/0/terrains_peering_bit/(\\w+) = 0$`, 'gm'))].map((m) => m[1]).sort().join(' ');
+      const size = (p) => (p ? `${p.readUInt32BE(16)} x ${p.readUInt32BE(20)}` : 'none');
+      check(size(png) === '128 x 96' && tres.includes('path="grass-tiles.png"') && count(/^\d+:\d+\/0 = 0$/gm) === 47, `it writes a TileSet of 47 tiles and their image, laid out as the sample map (${size(png)})`);
+      check(/^terrain_set_0\/mode = 0$/m.test(tres) && /^terrain_set_0\/terrain_0\/name = "Grass"$/m.test(tres) && /^terrain_set_0\/terrain_0\/color = Color\(0\.3529, 0\.6471, 0\.2667, 1\)$/m.test(tres), 'with a terrain set that matches corners and sides, holding the terrain "Grass" in its color');
+      check(count(/^\d+:\d+\/0\/terrain = 0$/gm) === 47 && bits('0:0') === 'bottom_side' && bits('1:4').split(' ').length === 8, `every tile is in the terrain with the peering bits it joins on (0:0 ${bits('0:0')}; 1:4 all ${bits('1:4').split(' ').length})`);
+      await pickLayer('Meadow');
+      const file2 = path.join(profile, 'meadow.tres');
+      await answerSave(app, file2);
+      await menu('Pixel', 'Export Godot TileSet…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Export…').click();
+      tres = (await written(file2, 'Exported meadow.tres'))?.toString() ?? '';
+      png = await written(path.join(profile, 'meadow-tiles.png'), 'Exported meadow.tres');
+      check(size(png) === '64 x 64' && /^terrain_set_0\/mode = 1$/m.test(tres) && count(/^\d+:\d+\/0\/terrain = 0$/gm) === 15, `a corner set goes as a terrain set that matches corners, its ground tile left out of the terrain (${size(png)}, ${count(/^\d+:\d+\/0\/terrain = 0$/gm)} tiles in it)`);
+      check(bits('1:1') === 'bottom_left_corner bottom_right_corner top_left_corner top_right_corner' && bits('0:0') === 'bottom_left_corner bottom_right_corner', `with corner peering bits (1:1 ${bits('1:1')}; 0:0 ${bits('0:0')})`);
+    });
+
+    await part('the Tiled export', async () => {
+      await pickLayer('Grass');
+      const tmx = path.join(profile, 'grass.tmx');
+      await answerSave(app, tmx);
+      await menu('Pixel', 'Export for Tiled…');
+      await page.waitForSelector('.dialog');
+      const said = (await page.locator('.dialog').textContent()) ?? '';
+      check(said.includes('the terrain "Grass" as a Wang set'), 'Pixel › Export for Tiled… says the terrain goes as a Wang set');
+      await dialogButton('Export…').click();
+      let tsx = (await written(path.join(profile, 'grass.tsx'), 'Exported grass.tmx'))?.toString() ?? '';
+      let tiles = tsx.match(/<wangtile /g)?.length ?? 0;
+      check(/columns="8"/.test(tsx) && tsx.includes('<wangset name="Grass" type="mixed" tile="33">') && tsx.includes('<wangcolor name="Grass" color="#5aa544" tile="33" probability="1"/>'), 'the tileset has a mixed Wang set of the terrain\'s color, shown by its middle tile');
+      check(tiles === 46 && tsx.includes('<wangtile tileid="0" wangid="0,0,0,0,1,0,0,0"/>') && tsx.includes('<wangtile tileid="33" wangid="1,1,1,1,1,1,1,1"/>'), `with the wangids of all the tiles but the one on its own (${tiles} tiles)`);
+      await pickLayer('Meadow');
+      const tmx2 = path.join(profile, 'meadow.tmx');
+      await answerSave(app, tmx2);
+      await menu('Pixel', 'Export for Tiled…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Export…').click();
+      tsx = (await written(path.join(profile, 'meadow.tsx'), 'Exported meadow.tmx'))?.toString() ?? '';
+      tiles = tsx.match(/<wangtile /g)?.length ?? 0;
+      check(tsx.includes('<wangset name="Meadow" type="corner" tile="5">') && tiles === 15 && tsx.includes('<wangtile tileid="0" wangid="0,0,0,1,0,1,0,0"/>'), `a corner set goes as a corner Wang set (${tiles} tiles)`);
+    });
+
+    await part('a .mgn round trip', async () => {
+      const names = ['Grass', 'Meadow', 'Moss'];
+      const saved = [];
+      for (const n of names) saved.push(await terrainOf(n));
+      const file = path.join(profile, 'terrain.mgn');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+s');
+      const bytes = await written(file, 'Saved terrain.mgn');
+      check(bytes?.subarray(0, 2).toString() === 'PK', `Ctrl+S writes a .mgn project (${bytes ? `${bytes.length} bytes` : 'missing'})`);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'terrain.mgn');
+      const back = [];
+      for (const n of names) back.push(await terrainOf(n));
+      check(saved.every((t) => t?.terrain) && same(back, saved), `it reopens with the three terrains, their tiles and cells (${back.map((t) => (t ? `${t.terrain?.name}: ${t.count} tiles, ${t.cells.length} cells` : 'none')).join('; ')})`);
+      await pickLayer('Grass');
+      await terrainButton().click();
+      await clickCell(16, 4);
+      const got = at(await terrainOf('Grass'), [16, 4]);
+      check(got === '0', `and the Terrain Brush paints with the terrain as before (mask ${got})`);
+    });
+
+    await part('an Aseprite copy', async () => {
+      const file = path.join(profile, 'terrain.aseprite');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+Shift+s');
+      const bytes = await written(file, 'Saved terrain.aseprite');
+      check(bytes?.subarray(4, 6).readUInt16LE() === 0xa5e0 && (await toastSeen('Terrains were left out')), 'Save As .aseprite keeps the tiles, and says the terrain rules are left out');
+    });
+
+    if (artDir)
+      await part('pictures', async () => {
+        await picture('pieces.png', ['Layer 1'], { x: 0, y: 0, w: 32, h: 48 }, 8);
+        await picture('grass-47.png', ['Grass'], { x: 0, y: 0, w: 128, h: 96 }, 4);
+        await picture('meadow-16.png', ['Meadow'], { x: 0, y: 0, w: 64, h: 64 }, 6);
+        await picture('moss-5x7.png', ['Moss'], { x: 0, y: 0, w: 40, h: 42 }, 8);
+        await picture('grass-painted.png', ['Grass'], { x: 0, y: 0, w: 320, h: 180 }, 3, true);
+        console.log(`pictures in ${artDir}`);
+      });
+  } catch (err) {
+    check(false, `autotile stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -4426,6 +5017,7 @@ if (!only || only === 'tilemaps') await tilemaps();
 if (!only || only === 'ramps') await rampTools();
 if (!only || only === 'shading') await shading();
 if (!only || only === 'brushes') await brushes();
+if (!only || only === 'autotile') await autotile();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');
