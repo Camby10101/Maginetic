@@ -783,7 +783,7 @@ export function registerCommands() {
 
     // Help
     { id: 'help.shortcuts', label: 'Keyboard Shortcuts', key: 'F1', icon: 'keyboard', run: () => shortcutsDialog() },
-    { id: 'help.tutorials', label: 'Tutorials', key: 'Shift+F1', icon: 'book', run: () => openTutorials() },
+    { id: 'help.tutorials', label: 'Open Tutorials', key: 'Shift+F1', icon: 'book', run: () => openTutorials() },
     { id: 'help.commandPalette', label: 'Command Palette…', key: 'Mod+Shift+P', icon: 'zoom', run: () => openCommandPalette(MENUS, whyOff) },
     { id: 'image.restorePixelSize', label: 'Restore Pixel Size…', icon: 'grid', enabled: hasDoc, run: () => restorePixelSizeDialog() },
     { id: 'anim.alignFrames', label: 'Align Frames…', icon: 'move', enabled: hasDoc, run: () => alignFramesDialog() },
@@ -1163,7 +1163,7 @@ export const MENUS: MenuDef[] = [
     id: 'learn',
     label: 'Tutorials',
     items: () => [
-      item('help.tutorials', { label: 'Open Tutorials' }),
+      item('help.tutorials'),
       // the lessons, a group at a time, ticked once you have been through them
       ...LESSONS.flatMap((l, i) => [
         ...(i === 0 || LESSONS[i - 1].group !== l.group ? [sep] : []),

@@ -204,7 +204,7 @@ const WARN = {
   notImage: 'Some cels were not on an image layer and were left out.',
   celKind: 'Some cels of an unknown kind were left out.',
   blend: 'Some blend modes are not supported and were set to normal.',
-  noPalette: 'The file has no palette, so its colours were read as greys.',
+  noPalette: 'The file has no palette, so its colors were read as grays.',
   palettes: 'The palette changes between frames; only the first one was kept.',
   pixelRatio: 'Non-square pixels were not kept.',
 };
@@ -832,7 +832,7 @@ export function readAseprite(bytes: Uint8Array): AseFile {
   const pixelW = head.u8();
   const pixelH = head.u8();
   const grid = { x: head.i16(), y: head.i16(), w: head.u16(), h: head.u16() };
-  if (!isDepth(depth)) throw new Error(`This Aseprite file uses an unknown colour depth (${depth} bits per pixel).`);
+  if (!isDepth(depth)) throw new Error(`This Aseprite file uses an unknown color depth (${depth} bits per pixel).`);
   if (!width || !height) throw new Error('This Aseprite file has an empty canvas.');
   if (!frameCount) throw new Error('This Aseprite file has no frames.');
 

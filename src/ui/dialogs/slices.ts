@@ -425,7 +425,7 @@ export async function slicesDialog(d: Doc): Promise<void> {
     fill(
       props,
       row('Name', name),
-      row('Colour', chips),
+      row('Color', chips),
       h('div', { class: 'slc-sub' }, key ? `Box on frame ${frame + 1}` : `Hidden on frame ${frame + 1}`, when),
       shown ? boxRow : null,
       h('div', { class: 'slc-actions' }, useSel, hideShow, copyBox, pasteBox),

@@ -155,7 +155,7 @@ export interface FramePlan {
  */
 export function planFrames(width: number, height: number, count: number): FramePlan {
   if (width > MAX_SIDE || height > MAX_SIDE || width * height > MAX_AREA) {
-    throw new Error(`This animation is ${width} × ${height} px, too large to open (up to ${MAX_SIDE} px a side).`);
+    throw new Error(`This animation is ${width} × ${height} px, too large to open (up to ${MAX_SIDE} px a side and ${MAX_AREA / 1e6} megapixels).`);
   }
   const fit = Math.max(1, Math.floor(MAX_TOTAL / Math.max(1, width * height)));
   const keep = Math.max(0, Math.min(count, MAX_FRAMES, fit));

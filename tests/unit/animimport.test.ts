@@ -231,7 +231,7 @@ describe('how many frames open', () => {
 
   it('refuses frames larger than a document can be', () => {
     expect(() => planFrames(30_001, 10, 2)).toThrow('too large');
-    expect(() => planFrames(20_000, 20_000, 2)).toThrow('up to 30000 px a side');
+    expect(() => planFrames(20_000, 20_000, 2)).toThrow('up to 30000 px a side and 200 megapixels');
     expect(planFrames(30_000, 10, 2).keep).toBe(2);
   });
 });

@@ -64,8 +64,16 @@ export function toast(message: string, kind: 'info' | 'ok' | 'error' = 'info', m
     toastBox = h('div', { class: 'toasts' });
     document.body.appendChild(toastBox);
   }
+  const life = kind === 'error' ? ms * 2 : ms;
+  // the same message still up (each click on a locked layer, each corner of a polygon there) stays up, once
+  const same = [...toastBox.children].find((c) => c.textContent === message && c.classList.contains(kind)) as HTMLElement | undefined;
+  if (same) {
+    window.clearTimeout(Number(same.dataset.timer));
+    same.dataset.timer = String(window.setTimeout(() => same.remove(), life));
+    return;
+  }
   const el = h('div', { class: `toast ${kind}` }, message);
   toastBox.appendChild(el);
   while (toastBox.children.length > 4) toastBox.firstElementChild?.remove();
-  window.setTimeout(() => el.remove(), kind === 'error' ? ms * 2 : ms);
+  el.dataset.timer = String(window.setTimeout(() => el.remove(), life));
 }

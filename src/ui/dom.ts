@@ -122,6 +122,14 @@ export function fmtKey(k: string): string {
     .join('+');
 }
 
+/** A file or memory size as people read it: "312 bytes", "4 KB", "1.5 MB", "2.0 GB". */
+export function fmtBytes(n: number): string {
+  if (n >= 1 << 30) return `${(n / (1 << 30)).toFixed(1)} GB`;
+  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} ${n === 1 ? 'byte' : 'bytes'}`;
+}
+
 /**
  * Scrolls the nearest scrolling box around `el` just enough to show it. Unlike scrollIntoView it
  * never scrolls anything further out: the window itself must stay put.

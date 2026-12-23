@@ -269,7 +269,7 @@ export async function restorePixelSizeDialog() {
   let ok: HTMLButtonElement;
   // more colours than a sprite's palette: most likely a JPEG or a scaled screenshot, whose noise merging cleans up
   let merge = colorCount(pixels, 257) > 256;
-  const mergeBox = checkbox('Merge near colours', merge, (on) => {
+  const mergeBox = checkbox('Merge near colors', merge, (on) => {
     merge = on;
     update(g);
   });
@@ -291,7 +291,7 @@ export async function restorePixelSizeDialog() {
     const small = shrinkToGrid(pixels, g);
     if (merge) remapColors(small, nearColorMap(countImageColors(small), MERGE_TOL));
     const n = colorCount(small);
-    result.textContent = `New size: ${width} × ${height} px (now ${W} × ${H}), ${n} ${n === 1 ? 'colour' : 'colours'}. Every layer and frame shrinks the same way${cutsEdges(W, H, g) ? '; the part pixels shaded at the edges are cut off' : ''}.`;
+    result.textContent = `New size: ${width} × ${height} px (now ${W} × ${H}), ${n} ${n === 1 ? 'color' : 'colors'}. Every layer and frame shrinks the same way${cutsEdges(W, H, g) ? '; the part pixels shaded at the edges are cut off' : ''}.`;
     preview.setGrid(g, imgCanvas(small));
   }
 
@@ -301,7 +301,7 @@ export async function restorePixelSizeDialog() {
     row('Grid starts at', h('span', { class: 'unit' }, 'X'), xF.el, h('span', { class: 'unit' }, 'Y'), yF.el, h('span', { class: 'unit' }, 'px')),
     preview.el,
     h('div', { class: 'form-hint' }, 'Drag to look around, scroll to zoom, double-click to see it all.'),
-    h('div', { class: 'rps-merge' }, mergeBox.el, h('span', { class: 'form-hint' }, 'Blends colours only a shade apart, as JPEG and scaling leave them, into the most used one.')),
+    h('div', { class: 'rps-merge' }, mergeBox.el, h('span', { class: 'form-hint' }, 'Blends colors only a shade apart, as JPEG and scaling leave them, into the most used one.')),
     result,
   );
   dlg.button('Cancel', false);

@@ -47,7 +47,7 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
   const ase = readAseprite(bytes);
   // the same limits as a new document
   if (ase.width > 30_000 || ase.height > 30_000 || ase.width * ase.height > 200_000_000) {
-    throw new Error(`This sprite is ${ase.width} × ${ase.height} px, too large to open (up to 30000 px a side).`);
+    throw new Error(`This sprite is ${ase.width} × ${ase.height} px, too large to open (up to 30000 px a side and 200 megapixels).`);
   }
   const warnings = new Set(ase.warnings);
   const doc = new Doc(name, ase.width, ase.height);

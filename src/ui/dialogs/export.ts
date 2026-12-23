@@ -8,7 +8,7 @@ import { encodeExport, EXPORT_EXT, type ExportOptions } from '../../io/formats';
 import { isElectron, platform, stripExt } from '../../platform';
 import { pickColor } from '../colorpicker';
 import { Dialog, row } from '../dialog';
-import { h } from '../dom';
+import { fmtBytes, h } from '../dom';
 import { toast } from '../feedback';
 import { Dropdown, segmented, sliderField } from '../widgets';
 
@@ -51,7 +51,7 @@ async function writeExport(doc: Doc, o: ExportOptions) {
   try {
     const r = await encodeExport(doc, o);
     await platform.writeTo(target, r.bytes);
-    const size = r.bytes.length > 1 << 20 ? `${(r.bytes.length / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(r.bytes.length / 1024))} KB`;
+    const size = fmtBytes(r.bytes.length);
     toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${size})${r.note ? ` · ${r.note}` : ''}`, 'ok', 4000);
     return true;
   } catch (err) {

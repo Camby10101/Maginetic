@@ -245,8 +245,11 @@ export class PolygonTool extends MultiShapeTool {
       return;
     }
     if (this.pts.length >= 3) {
-      const f = this.view.toScreen(this.pts[0].x + (this.pixel ? 0.5 : 0), this.pts[0].y + (this.pixel ? 0.5 : 0));
-      if (Math.hypot(f.x - p.sx, f.y - p.sy) < 7) {
+      const first = this.pts[0];
+      const f = this.view.toScreen(first.x + (this.pixel ? 0.5 : 0), first.y + (this.pixel ? 0.5 : 0));
+      // a click near the first corner closes the shape, and in pixels so does any click on its own pixel, however
+      // far zoomed in, where that pixel is wider than the few screen pixels a click is let off by
+      if (Math.hypot(f.x - p.sx, f.y - p.sy) < 7 || (this.pixel && this.same(this.at(p), first))) {
         this.finish();
         return;
       }

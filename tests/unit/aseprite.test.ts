@@ -456,7 +456,7 @@ describe('readAseprite', () => {
     const file = readAseprite(aseFile({ depth: 8, frames: [{ chunks: [layer('L'), rawCel(0, 2, 1, [0, 200])] }] }));
     expect([...file.cels[0].rgba]).toEqual([...CLEAR, 200, 200, 200, 255]);
     expect(file.palette).toHaveLength(256);
-    expect(file.warnings).toEqual(['The file has no palette, so its colours were read as greys.']);
+    expect(file.warnings).toEqual(['The file has no palette, so its colors were read as grays.']);
   });
 
   it('draws each frame with its own palette when the palette changes', () => {
@@ -753,7 +753,7 @@ describe('readAseprite', () => {
 
   it('rejects unknown colour depths, empty canvases, no frames and broken frames with clear messages', () => {
     expect(() => readAseprite(aseFile({ depth: 24, frames: [{ chunks: [] }] }))).toThrow(
-      'This Aseprite file uses an unknown colour depth (24 bits per pixel).',
+      'This Aseprite file uses an unknown color depth (24 bits per pixel).',
     );
     expect(() => readAseprite(aseFile({ depth: 32, width: 0, frames: [{ chunks: [] }] }))).toThrow('This Aseprite file has an empty canvas.');
     expect(() => readAseprite(aseFile({ depth: 32, frames: [] }))).toThrow('This Aseprite file has no frames.');

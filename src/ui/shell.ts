@@ -210,7 +210,7 @@ class Welcome {
     more.addEventListener('click', () => void runCommand('file.newTemplate'));
     // the Tutorials, and their characters ready to open with every move tagged
     const learn = [
-      { label: 'Tutorials', sub: `${LESSONS.length} lessons`, tip: 'Pixel art step by step', tipSub: 'Lines, colour, shading, outlines, animation, tiles and getting art into a game', run: () => openTutorials() },
+      { label: 'Tutorials', sub: `${LESSONS.length} lessons`, tip: 'Pixel art step by step', tipSub: 'Lines, color, shading, outlines, animation, tiles and getting art into a game', run: () => openTutorials() },
       ...STARTERS.map((s) => ({ label: s.label, sub: starterSize(s), tip: `Starter character: ${s.label}`, tipSub: s.note, run: () => openStarter(s.id) })),
     ].map((x) => {
       const b = h('button', { class: 'btn small preset', type: 'button', dataset: { tip: x.tip, tipSub: x.tipSub } }, h('span', { class: 'preset-name' }, x.label), h('span', { class: 'dim' }, x.sub));

@@ -1645,6 +1645,40 @@ async function drawing() {
       const f1 = await framePixels(page, null, 1);
       check(same(f0, before) && f1.length === 63, `on a second frame only that frame's cel changes (${f0.length} px on frame 1, ${f1.length} on frame 2)`);
     });
+
+    await part('a pixel polygon closed at high zoom, and a locked layer', async () => {
+      await page.keyboard.press('Control+a');
+      await page.keyboard.press('Delete');
+      await page.keyboard.press('Control+d');
+      await page.locator('.zoom-input').fill('1600');
+      await page.locator('.zoom-input').press('Enter');
+      await until(page, () => page.evaluate(() => window.__maginetic.view.zoom === 16));
+      await page.evaluate(() => document.activeElement?.blur());
+      await shape('shape-polygon');
+      await option('Anti-alias', false);
+      for (const [x, y] of [
+        [12.5, 12.5],
+        [20.5, 12.5],
+        [20.5, 18.5],
+      ])
+        await clickDoc(x, y);
+      // on the first corner's own pixel, but further from its middle than the 7 screen px a click closes by
+      await clickDoc(12.08, 12.08);
+      const n = await until(page, async () => !(await busy()) && (await layerPixels(page)).length);
+      check(n > 0, `a click on the first corner's pixel closes a pixel polygon at 1600% (${n ? `${n} px` : 'still open'})`);
+      if (await busy()) await page.keyboard.press('Escape');
+      await page.evaluate(() => (window.__maginetic.doc.activeRaster.locked = true));
+      for (const [x, y] of [
+        [14.5, 14.5],
+        [18.5, 14.5],
+        [18.5, 18.5],
+        [14.5, 18.5],
+      ])
+        await clickDoc(x, y);
+      const warned = await page.locator('.toast', { hasText: 'is locked' }).count();
+      await page.evaluate(() => (window.__maginetic.doc.activeRaster.locked = false));
+      check(warned === 1, `corners clicked on a locked layer warn once, not once a click (${warned} shown)`);
+    });
   } catch (err) {
     check(false, `drawing tools stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
@@ -2654,9 +2688,10 @@ async function filesWorkflow() {
       const save = await look('ctrl+shift+s');
       await page.keyboard.press('Escape');
       const help = await look('shift f1');
+      const helpRows = await page.locator('.cmdp-row').count();
       await page.keyboard.press('Escape');
       check(save === 'Shortcut Ctrl+Shift+S | Save As | Ctrl+Shift+S', `"ctrl+shift+s" finds Save As (${save})`);
-      check(help === 'Shortcut Shift+F1 | Open Tutorials | Shift+F1', `"shift f1" finds the Tutorials (${help})`);
+      check(help === 'Shortcut Shift+F1 | Open Tutorials | Shift+F1' && helpRows === 1, `"shift f1" finds the Tutorials, once (${help}; ${helpRows} rows)`);
       const frames = (await docInfo(page)).frames;
       const frame = await look('alt+n');
       await page.keyboard.press('Enter');

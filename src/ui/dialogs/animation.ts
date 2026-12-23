@@ -33,7 +33,7 @@ import {
 } from '../../io/spritesheet';
 import { isElectron, platform, stripExt } from '../../platform';
 import { Dialog, row } from '../dialog';
-import { cssVar, h } from '../dom';
+import { cssVar, fmtBytes, h } from '../dom';
 import { toast } from '../feedback';
 import { checkbox, Dropdown, NumberField, segmented, sliderField } from '../widgets';
 
@@ -69,8 +69,6 @@ function renderFrames(d: Doc, indices: number[]): Map<number, HTMLCanvasElement>
   for (const i of indices) if (!out.has(i)) out.set(i, cloneCanvas(d.renderFrame(i)).canvas);
   return out;
 }
-
-const kb = (n: number) => (n > 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** A canvas preview that fits a box, with a checkerboard behind transparent pixels. */
 export function previewBox(maxW: number, maxH: number) {
@@ -442,7 +440,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       await platform.writeTo(jt, new TextEncoder().encode(JSON.stringify(json, null, 1)));
       note += ` and ${jt.name}`;
     }
-    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${kb(png.length)})${note}`, 'ok', 4500);
+    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${fmtBytes(png.length)})${note}`, 'ok', 4500);
   } catch (err) {
     toast(`Export failed: ${(err as Error).message}`, 'error', 6000);
   } finally {
@@ -542,7 +540,7 @@ export async function pngSequenceDialog(d: Doc) {
       const t = await platform.pickSavePath({ name: `${safeName(base)}-frames.zip`, filters: [{ name: 'ZIP archive', extensions: ['zip'] }], title: 'Export Frames' });
       if (!t) return;
       await platform.writeTo(t, zip);
-      toast(`Downloaded ${t.name}: ${files.length} PNG${files.length === 1 ? '' : 's'} (${kb(zip.length)})`, 'ok', 5000);
+      toast(`Downloaded ${t.name}: ${files.length} PNG${files.length === 1 ? '' : 's'} (${fmtBytes(zip.length)})`, 'ok', 5000);
     }
   } catch (err) {
     toast(`Export failed: ${(err as Error).message}`, 'error', 6000);
@@ -658,7 +656,7 @@ export async function gifDialog(d: Doc) {
       ? encodeAPNG(pixels.map((f) => ({ rgba: f.data, delay: f.delay })), w, hh, { loop: o.loop ? 0 : 1 })
       : encodeGIF(pixels, w, hh, { loop: o.loop ? 0 : -1 });
     await platform.writeTo(target, bytes);
-    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${kb(bytes.length)})`, 'ok', 4500);
+    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${fmtBytes(bytes.length)})`, 'ok', 4500);
   } catch (err) {
     toast(`Export failed: ${(err as Error).message}`, 'error', 6000);
   } finally {

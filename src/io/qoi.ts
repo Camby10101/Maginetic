@@ -51,7 +51,7 @@ export function decodeQOI(bytes: Uint8Array): QOIImage {
   if (colorspace > 1) throw new Error(`This QOI file gives an unknown color space (${colorspace}).`);
   if (!width || !height) throw new Error('This QOI image has no pixels.');
   if (width > QOI_MAX_SIDE || height > QOI_MAX_SIDE || width * height > QOI_MAX_PIXELS) {
-    throw new Error(`This QOI image is ${width} × ${height} px, too large to open (up to ${QOI_MAX_SIDE} px a side).`);
+    throw new Error(`This QOI image is ${width} × ${height} px, too large to open (up to ${QOI_MAX_SIDE} px a side and ${QOI_MAX_PIXELS / 1e6} megapixels).`);
   }
   const end = bytes.length - END.length;
   // one byte covers at most 62 pixels, so a header that asks for more than the data can hold is a damaged file

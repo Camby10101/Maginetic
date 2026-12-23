@@ -9,7 +9,7 @@ import type { Doc } from '../../core/doc';
 import { isRaster, RasterLayer } from '../../core/layer';
 import { canvasSize, resizeImage, rotateDocument, type Interp } from '../../core/ops';
 import { Dialog, row } from '../dialog';
-import { h } from '../dom';
+import { fmtBytes, h } from '../dom';
 import { toast } from '../feedback';
 import { icon } from '../icons';
 import { checkbox, Dropdown, NumberField, segmented } from '../widgets';
@@ -63,8 +63,6 @@ function bgColor(b: BgChoice): RGB | 'transparent' {
 
 const MAX_SIDE = 30000;
 const MAX_PIXELS = 200_000_000;
-
-const fmtBytes = (n: number) => (n >= 1 << 30 ? `${(n / (1 << 30)).toFixed(1)} GB` : n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** Creates a document from a preset with no questions (welcome screen). */
 export function createFromPreset(p: DocPreset, bg: BgChoice = p.pixel ? 'transparent' : 'white') {
