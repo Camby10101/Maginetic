@@ -169,9 +169,9 @@ function report(count: number, sets: BrushSet[], notes: string[]) {
 
 /**
  * Imports files: brush set zips come in as they were; pictures go through the Import Brushes dialog (how to cut
- * them, and which set they go to). `name` names a new set for the loose pictures.
+ * them, and which set they go to), titled as the command that opened it. `name` names a new set for the loose pictures.
  */
-export async function importBrushes(app: App, files: BrushFile[], name: string, notes: string[] = []) {
+export async function importBrushes(app: App, files: BrushFile[], name: string, notes: string[] = [], title = 'Import Brushes') {
   await brushLibraryReady();
   document.body.classList.add('busy');
   let read: Awaited<ReturnType<typeof readBrushFiles>>;
@@ -192,7 +192,7 @@ export async function importBrushes(app: App, files: BrushFile[], name: string, 
     count += set.brushes.length;
   }
   if (read.sources.length) {
-    const choice = await brushImportDialog({ title: 'Import Brushes', sources: read.sources, name });
+    const choice = await brushImportDialog({ title, sources: read.sources, name });
     if (choice) {
       const r = addPlan(choice.plan, choice.target);
       sets.push(...r.sets.filter((s) => !sets.includes(s)));
@@ -230,7 +230,7 @@ export async function importBrushFolder(app: App) {
     toast(`There are no pictures in "${r.name}" or the folders in it.`);
     return;
   }
-  await importBrushes(app, r.files, r.name, r.more ? [`Only the first ${plural(r.files.length, 'picture')} of the folder were read.`] : []);
+  await importBrushes(app, r.files, r.name, r.more ? [`Only the first ${plural(r.files.length, 'picture')} of the folder were read.`] : [], 'Import Brush Folder');
 }
 
 /** A file name for a set's zip. */
