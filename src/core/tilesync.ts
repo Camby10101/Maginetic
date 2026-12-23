@@ -6,7 +6,7 @@
 import type { Doc } from './doc';
 import { intersect, union, type Mat, type Rect } from './geom';
 import { CompoundEntry, PixelEntry, type HistoryEntry, type HistoryRider, type PixelTarget } from './history';
-import { isRaster, type RasterLayer } from './layer';
+import { applyCel, celOf, isRaster, RasterLayer } from './layer';
 import { cellRect, gridValue, reconcile, renderTile, scaleTilemap, shiftTilemap, SHARED, type CelCheck, type Tilemap } from './tilemap';
 
 interface CelId {
@@ -43,6 +43,29 @@ function celFor(doc: Doc, l: RasterLayer, key: string): Cel | null {
   if (!l.animated || key === doc.loadedFrameId) return { canvas: l.canvas, ctx: l.ctx, x: l.x, y: l.y };
   const c = l.cels.get(key);
   return c ? { canvas: c.canvas, ctx: c.canvas.getContext('2d')!, x: c.x, y: c.y } : null;
+}
+
+/**
+ * A layer's cel grown so it covers r (doc coords), for drawing whole tiles into it: a cel cut by a
+ * cell's edge (a new frame grows only as far as what is drawn on it) still shows all of its tile.
+ */
+function coverCel(doc: Doc, l: RasterLayer, key: string, r: Rect): Cel | null {
+  if (!l.animated || key === doc.loadedFrameId) {
+    l.ensureCovers(r);
+    return celFor(doc, l, key);
+  }
+  const c = l.cels.get(key);
+  if (!c) return null;
+  const b = { x: c.x, y: c.y, w: c.canvas.width, h: c.canvas.height };
+  const inside = intersect(b, r);
+  if (!inside || inside.w !== r.w || inside.h !== r.h) {
+    // cels are never changed in place (history states share them): a grown copy takes its place
+    const k = new RasterLayer('', 1, 1);
+    applyCel(k, c, false);
+    k.ensureCovers(r);
+    l.cels.set(key, celOf(k));
+  }
+  return celFor(doc, l, key);
 }
 
 /** A check of every cell of a cel (see reconcile). */
@@ -172,7 +195,8 @@ class TileRider implements HistoryRider {
 }
 
 function putPatch(doc: Doc, l: RasterLayer, p: Patch, img: ImageData) {
-  const cel = celFor(doc, l, p.key);
+  // (undoing a step before this one may have put back a smaller canvas)
+  const cel = coverCel(doc, l, p.key, p.rect);
   if (!cel) return;
   cel.ctx.putImageData(img, p.rect.x - cel.x, p.rect.y - cel.y);
   if (p.key === loadedKey(doc, l)) {
@@ -304,25 +328,20 @@ function drawWrites(doc: Doc, l: RasterLayer, tm: Tilemap, writes: { key: string
   const patches: Patch[] = [];
   const loaded = loadedKey(doc, l);
   for (const [key, list] of byKey) {
-    const cel = celFor(doc, l, key);
-    if (!cel) continue;
-    const cb = { x: cel.x, y: cel.y, w: cel.canvas.width, h: cel.canvas.height };
     let area: Rect | null = null;
-    for (const w of list) area = union(area, intersect(cellRect(tm, w.col, w.row), cb));
-    if (!area) continue;
+    for (const w of list) area = union(area, cellRect(tm, w.col, w.row));
+    // the whole of each cell, so the edit reaches the parts of the tile past the cel's edge too
+    const cel = area && coverCel(doc, l, key, area);
+    if (!area || !cel) continue;
     const a = area;
     const before = cel.ctx.getImageData(a.x - cel.x, a.y - cel.y, a.w, a.h);
     const img = new ImageData(new Uint8ClampedArray(before.data), a.w, a.h);
     const g = tm.maps.get(key);
+    const rowBytes = tm.tileW * 4;
     for (const w of list) {
       const cr = cellRect(tm, w.col, w.row);
-      const r = intersect(cr, cb);
-      if (!r) continue;
       const px = renderTile(tm, gridValue(g, w.col, w.row));
-      for (let y = r.y; y < r.y + r.h; y++) {
-        const s = ((y - cr.y) * tm.tileW + (r.x - cr.x)) * 4;
-        img.data.set(px.subarray(s, s + r.w * 4), ((y - a.y) * a.w + (r.x - a.x)) * 4);
-      }
+      for (let y = 0; y < cr.h; y++) img.data.set(px.subarray(y * rowBytes, (y + 1) * rowBytes), ((cr.y + y - a.y) * a.w + (cr.x - a.x)) * 4);
     }
     cel.ctx.putImageData(img, a.x - cel.x, a.y - cel.y);
     const after = cel.ctx.getImageData(a.x - cel.x, a.y - cel.y, a.w, a.h);
