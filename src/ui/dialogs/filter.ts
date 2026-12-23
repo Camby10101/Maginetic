@@ -9,6 +9,7 @@ import { Dialog, row } from '../dialog';
 import { h } from '../dom';
 import { toast } from '../feedback';
 import { currentSwatches } from '../../app/settings';
+import { currentRamps } from '../../app/ramps';
 import { checkbox, Dropdown, NumberField, sliderField } from '../widgets';
 
 const lastParams = new Map<string, Record<string, any>>();
@@ -55,7 +56,7 @@ export function commitNow(edit: RegionEdit, label: string, icon: string, fn: Reg
 }
 
 function env(info: RegionInfo): FilterEnv {
-  return { ...info, fg: app.fg, bg: app.bg, swatches: currentSwatches() };
+  return { ...info, fg: app.fg, bg: app.bg, swatches: currentSwatches(), ramps: currentRamps() };
 }
 
 function makeEdit(): RegionEdit | null {

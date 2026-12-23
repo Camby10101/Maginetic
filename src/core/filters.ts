@@ -6,6 +6,7 @@ import { medianCut, paletteById, PRESET_GROUP_STARTS, PRESET_PALETTES, quantize,
 import type { RegionInfo } from './ops';
 import { normalMap } from './normalmap';
 import { rotateNearest, rotSprite } from './pixelscale';
+import type { Ramp } from './ramp';
 import { sharpenFilter, svgFilter } from './svgfilters';
 
 export type FilterControl = (
@@ -23,6 +24,8 @@ export interface FilterEnv extends RegionInfo {
   fg: RGB;
   bg: RGB;
   swatches: string[];
+  /** The ramps of the palette in the Swatches panel, darkest colour first (look colours up with RampLookup). */
+  ramps: Ramp[];
 }
 
 export interface FilterDef {

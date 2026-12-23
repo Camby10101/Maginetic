@@ -6,6 +6,7 @@ import { platform } from '../platform';
 import { toast } from '../ui/feedback';
 import type { MenuItem } from '../ui/menu';
 import { app } from './app';
+import { swatchesAdded } from './ramps';
 import { saveSettings, settings } from './settings';
 
 const NO_CODE = 'The clipboard holds no hex color code, such as #1a2b3c.';
@@ -44,6 +45,7 @@ export async function pasteHexSwatches() {
   const added = codes.filter((c) => !have.has(c));
   settings.palette = 'custom';
   settings.swatches = [...settings.swatches, ...added];
+  swatchesAdded(added);
   saveSettings();
   app.events.emit('settings', undefined);
   const alpha = colors.some((c) => c.a < 255) ? ` ${OPAQUE}` : '';

@@ -1,6 +1,7 @@
 // Palette dialogs for pixel art: the colour ramp maker, palettes from Lospec, and palette swaps
 // (recolouring a sprite colour by colour, for enemy and team variants).
 import { app } from '../../app/app';
+import { swatchesAdded, swatchesReplaced } from '../../app/ramps';
 import { currentSwatches, saveSettings, settings } from '../../app/settings';
 import { createCanvas } from '../../core/canvas';
 import { hsvToRgb, packRGB, rgbToHsv, toHex, unpackRGB, type RGB } from '../../core/color';
@@ -24,6 +25,8 @@ export function useSwatches(colors: string[], mode: 'replace' | 'add', note: str
   const base = mode === 'add' ? settings.swatches : [];
   settings.swatches = [...new Set([...base, ...list])].slice(0, 1024);
   settings.palette = 'custom';
+  if (mode === 'add') swatchesAdded(list.filter((c) => !base.includes(c)));
+  else swatchesReplaced();
   saveSettings();
   app.events.emit('settings', undefined);
   toast(note, 'ok');

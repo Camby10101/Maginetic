@@ -3,6 +3,7 @@ import { ASCII } from '../io/bmfont';
 import { debounce } from '../core/events';
 import { paletteById } from '../core/palette';
 import type { SavedBrush } from '../core/brushes';
+import type { Ramp } from '../core/ramp';
 import type { CharacterView } from './character';
 
 export type ThemeId = 'studio' | 'retro' | 'mono' | 'neon';
@@ -37,6 +38,11 @@ export interface Settings {
   recent: RecentFile[];
   swatches: string[];
   palette: string;
+  /**
+   * Colour ramps arranged by hand, by palette id ('custom' for My Swatches): each a name and its colours, darkest
+   * first. A palette with no entry has its ramps found automatically (see app/ramps.ts).
+   */
+  ramps: Record<string, Ramp[]>;
   fg: string;
   bg: string;
   tool: string;
@@ -98,6 +104,7 @@ export const DEFAULT_SETTINGS: Settings = {
   recent: [],
   swatches: [],
   palette: 'default',
+  ramps: {},
   fg: '#000000',
   bg: '#ffffff',
   tool: 'brush',
