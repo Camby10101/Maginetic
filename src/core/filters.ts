@@ -5,6 +5,7 @@ import { parseHex, type RGB } from './color';
 import { medianCut, paletteById, PRESET_GROUP_STARTS, PRESET_PALETTES, quantize, toRGBs, type Dither } from './palette';
 import type { RegionInfo } from './ops';
 import { shadeFromLight, type ShadeForm } from './autoshade';
+import { smoothJaggies } from './jaggies';
 import { normalMap } from './normalmap';
 import { drawOutline } from './outline';
 import { rotateNearest, rotSprite } from './pixelscale';
@@ -983,6 +984,31 @@ export const FILTERS: FilterDef[] = [
       });
       if (!p.allowNew && !env.ramps.length) env.report?.('The palette has no ramps (rows of the Swatches panel) to shade along. Tick Allow new colors to shade anyway.');
       else if (!p.allowNew && res.unramped) env.report?.(`${res.unramped} ${res.unramped === 1 ? 'color is' : 'colors are'} in no ramp and stay as they are.`);
+      img.data.set(res.img.data);
+      return fromData(img);
+    },
+  },
+  {
+    id: 'smooth-jaggies',
+    label: 'Smooth Jaggies…',
+    group: 'Pixel Art',
+    // puts down palette colors only, so a soft selection edge must not blend them
+    crisp: true,
+    noMask: 'Smooth Jaggies works on the colors of a layer: select the layer, not its mask.',
+    hint: 'Puts a color between the two in the elbow of each step of an edge, as anti-aliasing by hand does. Clean diagonals and one-pixel bumps stay as they are.',
+    defaults: () => ({ onlyFgBg: false, outer: false, allowNew: false }),
+    controls: [
+      { type: 'check', key: 'onlyFgBg', label: 'Only between FG and BG colors', tip: 'Smooths only the edges where the foreground and background colors meet' },
+      { type: 'check', key: 'outer', label: 'Outer edge too, against BG', tip: 'Smooths the edge of the art against see-through pixels too, as if it stood on the background color. Only pixels of the art change.' },
+      { type: 'check', key: 'allowNew', label: 'Allow new colors', tip: 'Mixes the colors between exactly. Without it they come from the art and its ramps, and a step with no color between its two stays as it is.' },
+    ],
+    // long steps are measured up to 8 pixels, into the selection's surroundings too
+    pad: () => 8,
+    run: (src, p, env) => {
+      const img = getData(src);
+      const res = smoothJaggies(img, { ramps: new RampLookup(env.ramps), onlyFgBg: !!p.onlyFgBg, fg: env.fg, bg: env.bg, outer: !!p.outer, allowNew: !!p.allowNew });
+      if (res.skipped && !p.allowNew)
+        env.report?.(res.skipped === 1 ? '1 step has no color between its two colors and stays as it is.' : `${res.skipped} steps have no color between their two colors and stay as they are.`);
       img.data.set(res.img.data);
       return fromData(img);
     },
