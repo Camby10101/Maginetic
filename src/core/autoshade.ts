@@ -69,7 +69,7 @@ export const SHADE_DEFAULTS: Omit<ShadeOptions, 'ramps'> = {
 
 export interface ShadeResult {
   img: Img;
-  /** Colours of the shaded pixels that are in no ramp (left as they are unless new colours are allowed). */
+  /** Colours of the art left as they are because they are in no ramp (none when new colours are allowed). */
   unramped: number;
   /** The tones each colour got (the base colour included). */
   tones: number;
