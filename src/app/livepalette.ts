@@ -310,15 +310,15 @@ export async function deleteDocSwatches(a: App, places: Iterable<number>) {
 
 /**
  * Uses another palette for the document (picked in the Swatches panel while it is in Indexed Color). As in Aseprite,
- * the pixels can keep their places, each taking the new palette's colour at its place, or keep their colours as
- * near as the new palette allows (dithered or not).
+ * where pixels hold places, by default each pixel keeps its place and takes the new palette's colour there; or the
+ * pixels keep their colours as near as the new palette allows (dithered or not).
  */
 export async function loadDocPalette(a: App, colors: string[], name: string) {
   const doc = docPaletteDoc(a);
   if (!doc) return;
   const pal = normalPalette(colors).slice(0, MAX_INDEXED);
   if (!pal.length) return;
-  let keep = 'colors' as 'colors' | 'places';
+  let keep = 'places' as 'colors' | 'places';
   let dither: Dither = 'none';
   const dlg = new Dialog<boolean>('Load Palette', { icon: 'palette', width: 440 });
   const ditherRow = h('div');
@@ -337,8 +337,8 @@ export async function loadDocPalette(a: App, colors: string[], name: string) {
   };
   const how = new Dropdown<typeof keep>(
     [
-      { value: 'colors', label: 'Keep their colors (nearest)' },
       { value: 'places', label: 'Keep their places in the palette' },
+      { value: 'colors', label: 'Keep their colors (nearest)' },
     ],
     keep,
     (v) => {
@@ -351,7 +351,7 @@ export async function loadDocPalette(a: App, colors: string[], name: string) {
     h('div', { class: 'message' }, `Use ${name} (${pal.length} colors) as the palette of ${doc.name}?`),
     row('The pixels', how.el),
     ditherRow,
-    h('div', { class: 'form-hint' }, 'Keeping their places, each pixel takes the color at its place in the new palette, as when swapping palettes in Aseprite.'),
+    h('div', { class: 'form-hint' }, 'Keeping their places, each pixel takes the color at its place in the new palette, as in Aseprite. Keeping their colors, each takes the nearest color of the new palette.'),
   );
   showDither();
   dlg.button('Cancel', false);

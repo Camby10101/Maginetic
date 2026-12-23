@@ -4877,6 +4877,31 @@ async function palette() {
       check(sorted && same([...sorted].sort(), [...palNow].sort()) && same(await pictures(), pics), `sorting the palette moves the colors, not the picture (${sorted?.join(' ')})`);
       await page.keyboard.press('Control+z');
       await until(page, async () => same((await mode()).palette, palNow));
+      // another palette picked in the Swatches panel: each pixel keeps its place in it, as in Aseprite
+      // (followed on a colored pixel of the body: black keeps its place's color in PICO-8 too)
+      const spot = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        return d.withFrame(0, () => {
+          const l = d.layers.find((k) => k.name === 'Body');
+          const w = l.canvas.width;
+          const p = l.canvas.getContext('2d').getImageData(0, 0, w, l.canvas.height).data;
+          for (let i = 0; i < p.length; i += 4) if (p[i + 3] && p[i] + p[i + 1] + p[i + 2]) return { x: l.x + ((i / 4) % w), y: l.y + Math.floor(i / 4 / w) };
+          return { x: -1, y: -1 };
+        });
+      });
+      const was = await hexAt('Body', spot.x, spot.y, 0);
+      await page.locator('.swatches-panel .sw-head .dropdown').first().click();
+      await menuItem('PICO-8').click();
+      await page.waitForSelector('.dialog');
+      const keeps = (await rowDropdown('The pixels').innerText()).includes('Keep their places');
+      await dialogButton('Use Palette').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const swapped = await until(page, async () => { const x = (await mode()).palette; return x.length === 16 && x; });
+      const k = palNow.indexOf(was);
+      const now = await hexAt('Body', spot.x, spot.y, 0);
+      check(keeps && swapped && k >= 0 && now === swapped[k] && now !== was, `picking another palette for it keeps each pixel's place, as in Aseprite (${was} at ${k}: ${now})`);
+      await page.keyboard.press('Control+z');
+      check(!!(await until(page, async () => same((await mode()).palette, palNow) && (await hexAt('Body', spot.x, spot.y, 0)) === was)), 'and undo puts the palette and the pixels back');
     });
 
     await part('Grayscale', async () => {
