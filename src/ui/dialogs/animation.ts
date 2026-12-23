@@ -1,7 +1,8 @@
 // Animation dialogs: sprite sheet export and import, animated GIF and PNG, tags, frame timing and onion skin.
 import { playOrder, selectedFrames } from '../../app/animation';
 import { app } from '../../app/app';
-import { saveSettings, settings } from '../../app/settings';
+import { registerExportRunner, rememberAfterExport } from '../../app/reexport';
+import { DEFAULT_SETTINGS, saveSettings, settings } from '../../app/settings';
 import { checkerPattern, cloneCanvas, createCanvas } from '../../core/canvas';
 import { createDocument, TAG_COLORS, type Doc, type Frame, type Tag, type TagDir } from '../../core/doc';
 import { uid } from '../../core/events';
@@ -9,11 +10,13 @@ import { applyCel, type Cel } from '../../core/layer';
 import { normalMap } from '../../core/normalmap';
 import { imgCanvas } from '../../core/ops';
 import type { Img } from '../../core/pixelscale';
+import { lastPart, settingsFrom } from '../../core/repeatexports';
 import { zipSync } from 'fflate';
 import { encodeAPNG } from '../../io/apng';
 import { encodeGIF } from '../../io/gif';
 import { decodeImage, encodePNG } from '../../io/formats';
 import { godotSpriteFrames } from '../../io/gamedata';
+import { splitByGroup, type SheetSplit } from '../../io/sheetgroups';
 import {
   drawSheet,
   framesWithPixels,
@@ -36,6 +39,7 @@ import { Dialog, row } from '../dialog';
 import { cssVar, fmtBytes, h } from '../dom';
 import { toast } from '../feedback';
 import { checkbox, Dropdown, NumberField, segmented, sliderField } from '../widgets';
+import { repeatOption } from './reexport';
 import { groupPicker } from './taggroups';
 
 // ---------- shared ----------
@@ -63,6 +67,45 @@ function framesFor(d: Doc, c: FrameChoice): { indices: number[]; tag: Tag | null
   if (c.kind === 'sel') return { indices: selectedFrames(d), tag: null };
   return { indices: d.frames.map((_, i) => i), tag: null };
 }
+
+/**
+ * Which frames an export takes, as an export repeated on save keeps it: a tag by its name (tag ids are new each time a
+ * file opens) and selected frames by their numbers.
+ */
+type FrameRef = { kind: 'all' } | { kind: 'tag'; name: string } | { kind: 'frames'; list: number[] };
+
+function frameRef(d: Doc, c: FrameChoice): FrameRef {
+  const t = c.kind === 'tag' ? d.tags.find((x) => x.id === c.id) : null;
+  if (t) return { kind: 'tag', name: t.name };
+  if (c.kind === 'sel') return { kind: 'frames', list: selectedFrames(d) };
+  return { kind: 'all' };
+}
+
+/** The frames an export repeated on save takes now. Throws, saying why, when its tag or its frames have gone. */
+function framesAgain(d: Doc, raw: unknown): { indices: number[]; tag: Tag | null } {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as { kind?: unknown; name?: unknown; list?: unknown };
+  if (r.kind === 'tag') {
+    const t = d.tags.find((x) => x.name === r.name);
+    if (!t) throw new Error(`its tag “${String(r.name)}” is gone`);
+    return framesFor(d, { kind: 'tag', id: t.id });
+  }
+  if (r.kind === 'frames') {
+    const list = Array.isArray(r.list) ? r.list.filter((i): i is number => Number.isInteger(i) && i >= 0 && i < d.frames.length) : [];
+    if (!list.length) throw new Error('its frames are gone');
+    return { indices: [...new Set(list)].sort((a, b) => a - b), tag: null };
+  }
+  return framesFor(d, { kind: 'all' });
+}
+
+/** A file an export wrote: its name, its path (none in the browser) and its size. */
+interface Written {
+  name: string;
+  path: string | null;
+  size: number;
+}
+
+/** The paths of written files, for keeping the approval to write them again. */
+const pathsOf = (files: Written[]) => files.map((f) => f.path).filter((p): p is string => !!p);
 
 /** Each frame flattened into its own canvas (doc size). */
 function renderFrames(d: Doc, indices: number[]): Map<number, HTMLCanvasElement> {
@@ -168,7 +211,8 @@ function previewFrames(d: Doc, maxW: number, maxH: number): (i: number) => HTMLC
   };
 }
 
-const sheetTags = (d: Doc): SheetTag[] => d.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color, repeat: t.repeat }));
+const sheetTags = (d: Doc): SheetTag[] =>
+  d.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color, repeat: t.repeat, group: d.tagGroups.find((g) => g.id === t.group)?.name }));
 
 /** A frame's pixels, read from its canvas the first time they're asked for. */
 function pixelReader(frames: Map<number, HTMLCanvasElement>): (i: number) => ImageData {
@@ -221,6 +265,31 @@ function packSavings(plan: SheetPlan, frameArea: number): string {
   return text && `${text[0].toUpperCase()}${text.slice(1)}.`;
 }
 
+/** A sprite sheet export as it repeats on save: the dialog's options, its frames and the base name of sheets split by tag group. */
+type SheetJob = typeof settings.sheet & { frames: FrameRef; base: string };
+
+const NO_PLAN: SheetPlan = { width: 0, height: 0, frames: [] };
+
+/** The sheet of frames `indices` with tags `tags`, as laid out (`base`) and padded to power-of-two sides when asked (`plan`). */
+function sheetPlan(d: Doc, indices: number[], o: typeof settings.sheet, pixels: (i: number) => ImageData, tags: SheetTag[]): { base: SheetPlan; plan: SheetPlan } {
+  const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale };
+  const base = o.layout === 'packed' ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude, pow2: o.pow2 }) : layoutSheet(indices, d.width, d.height, lay, tags);
+  return { base, plan: o.pow2 ? powerOfTwoPlan(base) : base };
+}
+
+/** True when a sheet can be one image. */
+const sheetFits = (plan: SheetPlan) => plan.width > 0 && plan.width <= MAX_SIDE && plan.height <= MAX_SIDE && plan.width * plan.height <= MAX_AREA;
+
+/** Draws a planned sheet from the rendered frames. */
+function sheetCanvas(plan: SheetPlan, frames: Map<number, HTMLCanvasElement>, pixels: (i: number) => ImageData, o: { layout: SheetLayout; scale: number }): HTMLCanvasElement {
+  // a packed sheet is drawn from the pixels, so edges can be extruded
+  if (o.layout === 'packed') return imgCanvas(drawSheet(plan, pixels, o.scale));
+  const c = createCanvas(plan.width, plan.height);
+  c.ctx.imageSmoothingEnabled = false;
+  for (const f of plan.frames) c.ctx.drawImage(frames.get(f.index)!, f.x, f.y, f.w, f.h);
+  return c.canvas;
+}
+
 /** Animation › Export Sprite Sheet: lays the frames out on one image, with a JSON file for game engines. */
 export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   app.finishTool();
@@ -242,18 +311,25 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   let plan: SheetPlan = { width: 0, height: 0, frames: [] };
   let ok = true;
   let exportBtn: HTMLButtonElement | null = null;
+  // split by tag group: a sheet per group, named after the document and the group
+  const docBase = stripExt(d.name) || 'sprite';
+  const splitting = () => o.splitGroups && d.tagGroups.length > 0;
+  let parts: SheetSplit[] | null = null;
 
   const build = () => {
     const chosen = framesFor(d, choice).indices;
     const indices = o.ignoreEmpty ? framesWithPixels(chosen, pixels) : chosen;
     const packed = o.layout === 'packed';
     const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale };
-    const base = packed ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude, pow2: o.pow2 }) : layoutSheet(indices, d.width, d.height, lay, sheetTags(d));
-    plan = o.pow2 ? powerOfTwoPlan(base) : base;
-    ok = plan.width > 0 && plan.width <= MAX_SIDE && plan.height <= MAX_SIDE && plan.width * plan.height <= MAX_AREA;
+    // split, every group's sheet must fit, and the first one is shown
+    parts = splitting() ? splitByGroup(indices, sheetTags(d), d.tagGroups.map((g) => g.name), docBase) : null;
+    const plans = (parts ?? [{ group: '', name: docBase, indices, tags: sheetTags(d) }]).map((p) => sheetPlan(d, p.indices, o, pixels, p.tags));
+    const base = plans[0]?.base ?? NO_PLAN;
+    plan = plans[0]?.plan ?? NO_PLAN;
+    ok = plans.length > 0 && plans.every((p) => sheetFits(p.plan));
+    const worst = plans.find((p) => !sheetFits(p.plan))?.plan ?? plan;
     if (ok && packed) {
-      // drawn from the pixels, so edges can be extruded
-      sheet = imgCanvas(drawSheet(plan, pixels, o.scale));
+      sheet = sheetCanvas(plan, frames, pixels, o);
       preview.show(sheet, (ctx, k) => {
         for (const r of paddingOf(base, plan)) hatch(ctx, k, r);
         ctx.strokeStyle = 'rgba(255, 178, 63, 0.9)';
@@ -261,10 +337,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
         for (const f of plan.frames) if (f.sameAs === undefined) ctx.strokeRect(f.x + 0.5 / k, f.y + 0.5 / k, f.w - 1 / k, f.h - 1 / k);
       });
     } else if (ok) {
-      const c = createCanvas(plan.width, plan.height);
-      c.ctx.imageSmoothingEnabled = false;
-      for (const f of plan.frames) c.ctx.drawImage(frames.get(f.index)!, f.x, f.y, f.w, f.h);
-      sheet = c.canvas;
+      sheet = sheetCanvas(plan, frames, pixels, o);
       preview.show(sheet, (ctx, k) => {
         for (const r of [...emptyCells(base, o.border, o.spacing), ...paddingOf(base, plan)]) hatch(ctx, k, r);
         // frame outlines, so the cuts are easy to see
@@ -290,11 +363,14 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     }
     const left = chosen.length - indices.length;
     const skipped = left ? ` (${left} empty left out)` : '';
+    const sheets = parts && `${parts.length} sheet${parts.length === 1 ? '' : 's'}, one per tag group${parts.some((p) => !p.group) ? ' and one for the frames in no group' : ''}`;
     info.textContent = ok
-      ? `${size} · ${plan.frames.length} frame${plan.frames.length === 1 ? '' : 's'} of ${fw} × ${fh}${skipped} · ${files}`
+      ? sheets
+        ? `${sheets} · ${files} each${skipped}`
+        : `${size} · ${plan.frames.length} frame${plan.frames.length === 1 ? '' : 's'} of ${fw} × ${fh}${skipped} · ${files}`
       : !indices.length && left
         ? 'Every frame here is empty, so Ignore empty frames leaves nothing to export.'
-        : `The sheet would be ${plan.width} × ${plan.height} px, too large for one image (up to ${MAX_SIDE} px a side). Try ${packed ? 'a smaller scale' : 'a grid layout or a smaller scale'}.`;
+        : `The sheet would be ${worst.width} × ${worst.height} px, too large for one image (up to ${MAX_SIDE} px a side). Try ${packed ? 'a smaller scale' : 'a grid layout or a smaller scale'}.`;
     info.classList.toggle('error', !ok);
     if (exportBtn) exportBtn.disabled = !ok;
     // shown either way (dimmed when they don't apply), so the dialog keeps its size
@@ -304,7 +380,9 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     packRow.classList.toggle('off', !packed);
     let note = '';
     let caution = false;
-    if (o.layout === 'tags' && plan.tagSlots) {
+    if (parts && ok) {
+      note = `Shown: ${parts[0].name}.png, ${size}. Sheets, into a folder you choose: ${parts.map((p) => `${p.name}.png`).join(', ')}`;
+    } else if (o.layout === 'tags' && plan.tagSlots) {
       const names: string[] = [];
       const tags = sheetTags(d);
       plan.tagSlots.forEach((s, i) => s && names.push(tags[i].name));
@@ -326,6 +404,8 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   }, 260);
   const ignoreEmpty = checkbox('Ignore empty frames', o.ignoreEmpty, (v) => ((o.ignoreEmpty = v), build()), 'Leaves out frames with nothing visible on them. The data file numbers only the frames on the sheet, and tags keep the frames that are left.');
   const pow2 = checkbox('Power-of-two size', o.pow2, (v) => ((o.pow2 = v), build()), 'Makes the sheet’s width and height powers of two (64, 128, 256…), as some engines and older graphics cards need. The extra space is left empty.');
+  const split = checkbox('Split by tag group', o.splitGroups, (v) => ((o.splitGroups = v), build()), 'A sheet, with its own data file, for each tag group, named after it (hero-down.png…), and one more for the frames in no group. They go into a folder you choose.');
+  const again = repeatOption();
   const layout = segmented<SheetLayout>(LAYOUTS.map((l) => ({ value: l.value, label: l.label, tip: l.tip })), o.layout, (v) => {
     o.layout = v;
     build();
@@ -384,6 +464,8 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       '',
       checkbox('Normal map sheet for 2D lights (_n.png)', o.normals, (v) => ((o.normals = v), build()), 'A second sheet with the same layout, holding each frame’s normal map (bevelled from its edges), for lit sprites in Godot, Unity and others.').el,
     ),
+    d.tagGroups.length ? row('Tag groups', split.el) : null,
+    again.el,
     preview.el,
     info,
     rowsInfo,
@@ -394,60 +476,109 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   if (!(await dlg.open()) || !ok || !sheet) return;
   settings.sheet = { ...o };
   saveSettings();
-
-  const base = stripExt(d.name) || 'sprite';
-  const { tag } = framesFor(d, choice);
+  const job: SheetJob = { ...o, frames: frameRef(d, choice), base: docBase };
+  const { indices: chosen, tag } = framesFor(d, choice);
+  if (splitting()) {
+    const dir = await platform.pickFolder({ title: 'Export Sprite Sheets to Folder' });
+    if (dir === null) return;
+    await exporting(async () => {
+      const files = await writeSpriteSheet(d, job, chosen, { dir });
+      const sheets = files.filter((f) => /\.png$/i.test(f.name) && !/_n\.png$/i.test(f.name));
+      if (!dir) toast(`Downloaded ${files[0]?.name ?? 'nothing'} (${fmtBytes(files[0]?.size ?? 0)})`, 'ok', 4500);
+      else toast(`Exported ${sheets.length} sheet${sheets.length === 1 ? '' : 's'} to ${dir}: ${sheets.map((f) => f.name).join(', ')}${files.length > sheets.length ? ', each with its other files' : ''}`, 'ok', 6000);
+      if (dir) await rememberAfterExport(d, { kind: 'sheet', path: dir, folder: true, settings: job }, again.value(), { files: [], dirs: [dir] });
+    });
+    return;
+  }
   const suffix = tag ? `-${tag.name.replace(/[^\w-]+/g, '_')}` : '';
   const target = await platform.pickSavePath({
-    name: `${base}${suffix}.png`,
+    name: `${docBase}${suffix}.png`,
     filters: [{ name: 'PNG image', extensions: ['png'] }],
     title: 'Export Sprite Sheet',
     companions: [...(o.data === 'none' ? [] : [o.data === 'godot' ? 'tres' : 'json']), ...(o.normals ? ['_n.png'] : [])],
   });
   if (!target) return;
+  await exporting(async () => {
+    const files = await writeSpriteSheet(d, job, chosen, { file: target });
+    const note = files
+      .slice(1)
+      .map((f) => ` and ${f.name}`)
+      .join('');
+    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${fmtBytes(files[0].size)})${note}`, 'ok', 4500);
+    if (target.path) await rememberAfterExport(d, { kind: 'sheet', path: target.path, folder: false, settings: job }, again.value(), { files: pathsOf(files), dirs: [] });
+  });
+}
+
+/** Runs an export dialog's writing with the busy cursor, and says so when it fails. */
+async function exporting(fn: () => Promise<void>) {
   document.body.classList.add('busy');
   try {
-    const png = await encodePNG(sheet);
-    await platform.writeTo(target, png);
-    let note = '';
-    if (o.normals) {
-      const nt = platform.companion(target, '_n.png');
-      await platform.writeTo(nt, await encodePNG(normalSheet(plan, pixels, o.scale)));
-      note += ` and ${nt.name}`;
-    }
-    if (o.data === 'godot') {
-      const tres = godotSpriteFrames({
-        image: target.name,
-        regions: godotRegions(plan, d.width, d.height, o.scale),
-        animations: godotAnimations(plan, sheetTags(d), d.frames.map((f) => f.duration)),
-      });
-      const gt = platform.companion(target, 'tres');
-      await platform.writeTo(gt, new TextEncoder().encode(tres));
-      note += ` and ${gt.name}`;
-    } else if (o.data !== 'none') {
-      const info = await platform.appInfo();
-      const json = sheetData(plan, {
-        image: target.name,
-        format: o.data,
-        frameW: d.width,
-        frameH: d.height,
-        scale: o.scale,
-        durations: d.frames.map((f) => f.duration),
-        tags: sheetTags(d),
-        appVersion: info.version,
-        slices: d.slices,
-      });
-      const jt = platform.companion(target, 'json');
-      await platform.writeTo(jt, new TextEncoder().encode(JSON.stringify(json, null, 1)));
-      note += ` and ${jt.name}`;
-    }
-    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${fmtBytes(png.length)})${note}`, 'ok', 4500);
+    await fn();
   } catch (err) {
     toast(`Export failed: ${(err as Error).message}`, 'error', 6000);
   } finally {
     document.body.classList.remove('busy');
   }
 }
+
+/**
+ * Writes a sprite sheet of frames `chosen`, as Export Sprite Sheet does and again on save: one sheet with its normal map
+ * and data file next to the picked `file`, or split by tag group, each group's sheet and files into the folder `dir`
+ * ('' in the browser, which downloads them as one ZIP). Returns the files written, each sheet before its other files.
+ */
+async function writeSpriteSheet(d: Doc, s: SheetJob, chosen: number[], to: { file: { path: string | null; name: string } } | { dir: string }): Promise<Written[]> {
+  const frames = renderFrames(d, chosen);
+  const pixels = pixelReader(frames);
+  const indices = s.ignoreEmpty ? framesWithPixels(chosen, pixels) : chosen;
+  if (!indices.length) throw new Error('every frame in it is empty');
+  const tags = sheetTags(d);
+  const parts = 'dir' in to ? splitByGroup(indices, tags, d.tagGroups.map((g) => g.name), s.base) : [{ group: '', name: stripExt(to.file.name), indices, tags }];
+  const durations = d.frames.map((f) => f.duration);
+  const appVersion = s.data === 'hash' || s.data === 'array' ? (await platform.appInfo()).version : '';
+  const text = (t: string) => new TextEncoder().encode(t);
+  const out: { target: { path: string | null; name: string }; data: Uint8Array }[] = [];
+  for (const p of parts) {
+    // the picked file and the files beside it, or split, files named after the group
+    const image = 'file' in to ? to.file : { path: null, name: `${p.name}.png` };
+    const beside = (ext: string) => platform.companion(image, ext);
+    const { plan } = sheetPlan(d, p.indices, s, pixels, p.tags);
+    if (!sheetFits(plan)) throw new Error(`${image.name} would be ${plan.width} × ${plan.height} px, too large for one image`);
+    out.push({ target: image, data: await encodePNG(sheetCanvas(plan, frames, pixels, s)) });
+    if (s.normals) out.push({ target: beside('_n.png'), data: await encodePNG(normalSheet(plan, pixels, s.scale)) });
+    if (s.data === 'godot') {
+      const tres = godotSpriteFrames({ image: image.name, regions: godotRegions(plan, d.width, d.height, s.scale), animations: godotAnimations(plan, p.tags, durations) });
+      out.push({ target: beside('tres'), data: text(tres) });
+    } else if (s.data !== 'none') {
+      const json = sheetData(plan, { image: image.name, format: s.data, frameW: d.width, frameH: d.height, scale: s.scale, durations, tags: p.tags, appVersion, slices: d.slices });
+      out.push({ target: beside('json'), data: text(JSON.stringify(json, null, 1)) });
+    }
+  }
+  if ('file' in to) {
+    for (const f of out) await platform.writeTo(f.target, f.data);
+    return out.map((f) => ({ name: f.target.name, path: f.target.path, size: f.data.length }));
+  }
+  if (to.dir) {
+    const done: Written[] = [];
+    for (const f of out) done.push({ name: f.target.name, path: await platform.writeInFolder(to.dir, f.target.name, f.data), size: f.data.length });
+    return done;
+  }
+  // the browser has no folders: one ZIP
+  const zip = zipSync(Object.fromEntries(out.map((f) => [f.target.name, [f.data, { level: 0 }]])));
+  const t = await platform.pickSavePath({ name: `${safeName(s.base)}-sheets.zip`, filters: [{ name: 'ZIP archive', extensions: ['zip'] }], title: 'Export Sprite Sheets' });
+  if (!t) return [];
+  await platform.writeTo(t, zip);
+  return [{ name: t.name, path: null, size: zip.length }];
+}
+
+const SHEET_LIMITS = { columns: [0, 999], spacing: [0, 64], border: [0, 64], scale: [1, 10], extrude: [0, 16] } as const;
+
+// Export Sprite Sheet again on save, with the settings it was remembered with.
+registerExportRunner('sheet', async (d, e) => {
+  const defaults: SheetJob = { ...DEFAULT_SETTINGS.sheet, frames: { kind: 'all' }, base: stripExt(d.name) || 'sprite' };
+  const s = settingsFrom(e.settings, defaults, SHEET_LIMITS, { layout: LAYOUTS.map((l) => l.value), data: ['none', 'hash', 'array', 'godot'] });
+  const { indices } = framesAgain(d, e.settings.frames);
+  await writeSpriteSheet(d, s, indices, e.folder ? { dir: e.path } : { file: { path: e.path, name: lastPart(e.path) } });
+});
 
 /**
  * The sheet's normal map: each frame's normals worked out at its own size, then placed like the frame (trimmed,
@@ -508,10 +639,12 @@ export async function pngSequenceDialog(d: Doc) {
     o.start === 1 ? 1 : 0,
     (v) => ((o.start = v), build()),
   );
+  const again = repeatOption();
   dlg.add(
     row('Frames', which.el),
     row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels')),
     row('File names', naming.el, h('span', { class: 'gap' }), h('span', { class: 'opt-label' }, 'Count from'), start.el),
+    again.el,
     list,
     info,
   );
@@ -523,32 +656,51 @@ export async function pngSequenceDialog(d: Doc) {
   saveSettings();
   const dir = await platform.pickFolder({ title: 'Export Frames to Folder' });
   if (dir === null) return;
-  document.body.classList.add('busy');
-  try {
-    const files: [string, Uint8Array][] = [];
-    for (let k = 0; k < indices.length; k++) {
-      // the render is shared: copy it before the next one
-      const c = createCanvas(d.width * o.scale, d.height * o.scale);
-      c.ctx.imageSmoothingEnabled = false;
-      c.ctx.drawImage(d.renderFrame(indices[k]), 0, 0, c.canvas.width, c.canvas.height);
-      files.push([names[k], await encodePNG(c.canvas)]);
+  const job: FramesJob = { ...o, frames: frameRef(d, choice), base };
+  await exporting(async () => {
+    const files = await writeFrames(d, job, indices, dir);
+    if (!dir) {
+      if (files[0]) toast(`Downloaded ${files[0].name}: ${indices.length} PNG${indices.length === 1 ? '' : 's'} (${fmtBytes(files[0].size)})`, 'ok', 5000);
+      return;
     }
-    if (dir) {
-      for (const [n, data] of files) await platform.writeInFolder(dir, n, data);
-      toast(`Exported ${files.length} PNG${files.length === 1 ? '' : 's'} to ${dir}`, 'ok', 5000);
-    } else {
-      const zip = zipSync(Object.fromEntries(files.map(([n, data]) => [n, [data, { level: 0 }]])));
-      const t = await platform.pickSavePath({ name: `${safeName(base)}-frames.zip`, filters: [{ name: 'ZIP archive', extensions: ['zip'] }], title: 'Export Frames' });
-      if (!t) return;
-      await platform.writeTo(t, zip);
-      toast(`Downloaded ${t.name}: ${files.length} PNG${files.length === 1 ? '' : 's'} (${fmtBytes(zip.length)})`, 'ok', 5000);
-    }
-  } catch (err) {
-    toast(`Export failed: ${(err as Error).message}`, 'error', 6000);
-  } finally {
-    document.body.classList.remove('busy');
-  }
+    toast(`Exported ${files.length} PNG${files.length === 1 ? '' : 's'} to ${dir}`, 'ok', 5000);
+    await rememberAfterExport(d, { kind: 'frames', path: dir, folder: true, settings: job }, again.value(), { files: [], dirs: [dir] });
+  });
 }
+
+/** A Frames as PNGs export as it repeats on save: the dialog's options, its frames and the base name of the files. */
+type FramesJob = typeof settings.seq & { frames: FrameRef; base: string };
+
+/** Writes frames `indices` as one PNG each into the folder `dir` ('' in the browser, which downloads one ZIP). */
+async function writeFrames(d: Doc, s: FramesJob, indices: number[], dir: string): Promise<Written[]> {
+  const names = sequenceNames(d, indices, s.base, s.names, s.start);
+  const files: [string, Uint8Array][] = [];
+  for (let k = 0; k < indices.length; k++) {
+    // the render is shared: copy it before the next one
+    const c = createCanvas(d.width * s.scale, d.height * s.scale);
+    c.ctx.imageSmoothingEnabled = false;
+    c.ctx.drawImage(d.renderFrame(indices[k]), 0, 0, c.canvas.width, c.canvas.height);
+    files.push([names[k], await encodePNG(c.canvas)]);
+  }
+  if (dir) {
+    const done: Written[] = [];
+    for (const [n, data] of files) done.push({ name: n, path: await platform.writeInFolder(dir, n, data), size: data.length });
+    return done;
+  }
+  const zip = zipSync(Object.fromEntries(files.map(([n, data]) => [n, [data, { level: 0 }]])));
+  const t = await platform.pickSavePath({ name: `${safeName(s.base)}-frames.zip`, filters: [{ name: 'ZIP archive', extensions: ['zip'] }], title: 'Export Frames' });
+  if (!t) return [];
+  await platform.writeTo(t, zip);
+  return [{ name: t.name, path: null, size: zip.length }];
+}
+
+// Export Frames as PNGs again on save, into the folder it was remembered with.
+registerExportRunner('frames', async (d, e) => {
+  const defaults: FramesJob = { ...DEFAULT_SETTINGS.seq, frames: { kind: 'all' }, base: stripExt(d.name) || 'sprite' };
+  const s = settingsFrom(e.settings, defaults, { scale: [1, 10], start: [0, 1] }, { names: ['tag', 'number'] });
+  const { indices } = framesAgain(d, e.settings.frames);
+  await writeFrames(d, s, indices, e.path);
+});
 
 // ---------- animated GIF and PNG ----------
 
@@ -613,11 +765,13 @@ export async function gifDialog(d: Doc) {
     o.loop,
     (v) => ((o.loop = v), update()),
   );
+  const again = repeatOption();
   dlg.add(
     row('Format', format.el),
     row('Frames', which.el),
     row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels')),
     row('Loop', loop.el),
+    again.el,
     preview.el,
     info,
     hint,
@@ -632,7 +786,6 @@ export async function gifDialog(d: Doc) {
   settings.gif = { ...o };
   saveSettings();
   const { indices, tag } = framesFor(d, choice);
-  const order = playOrder(indices, tag?.dir ?? 'forward');
   const base = stripExt(d.name) || 'animation';
   const apng = o.format === 'apng';
   const target = await platform.pickSavePath({
@@ -641,29 +794,45 @@ export async function gifDialog(d: Doc) {
     title: apng ? 'Export Animated PNG' : 'Export Animated GIF',
   });
   if (!target) return;
-  document.body.classList.add('busy');
-  try {
-    const w = d.width * o.scale;
-    const hh = d.height * o.scale;
-    const rendered = renderFrames(d, order);
-    const c = createCanvas(w, hh, true);
-    c.ctx.imageSmoothingEnabled = false;
-    const pixels = order.map((i) => {
-      c.ctx.clearRect(0, 0, w, hh);
-      c.ctx.drawImage(rendered.get(i)!, 0, 0, w, hh);
-      return { data: c.ctx.getImageData(0, 0, w, hh).data, delay: d.frames[i].duration };
-    });
-    const bytes = apng
-      ? encodeAPNG(pixels.map((f) => ({ rgba: f.data, delay: f.delay })), w, hh, { loop: o.loop ? 0 : 1 })
-      : encodeGIF(pixels, w, hh, { loop: o.loop ? 0 : -1 });
-    await platform.writeTo(target, bytes);
-    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${fmtBytes(bytes.length)})`, 'ok', 4500);
-  } catch (err) {
-    toast(`Export failed: ${(err as Error).message}`, 'error', 6000);
-  } finally {
-    document.body.classList.remove('busy');
-  }
+  const job: AnimJob = { ...o, frames: frameRef(d, choice) };
+  await exporting(async () => {
+    const files = await writeAnimation(d, job, indices, tag, target);
+    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${fmtBytes(files[0].size)})`, 'ok', 4500);
+    if (target.path) await rememberAfterExport(d, { kind: 'animation', path: target.path, folder: false, settings: job }, again.value(), { files: pathsOf(files), dirs: [] });
+  });
 }
+
+/** An Export Animation as it repeats on save: the dialog's options and its frames. */
+type AnimJob = typeof settings.gif & { frames: FrameRef };
+
+/** Writes frames `indices` (played as `tag` plays them) as an animated GIF or PNG to `target`. */
+async function writeAnimation(d: Doc, s: AnimJob, indices: number[], tag: Tag | null, target: { path: string | null; name: string }): Promise<Written[]> {
+  const order = playOrder(indices, tag?.dir ?? 'forward');
+  const w = d.width * s.scale;
+  const hh = d.height * s.scale;
+  const rendered = renderFrames(d, order);
+  const c = createCanvas(w, hh, true);
+  c.ctx.imageSmoothingEnabled = false;
+  const pixels = order.map((i) => {
+    c.ctx.clearRect(0, 0, w, hh);
+    c.ctx.drawImage(rendered.get(i)!, 0, 0, w, hh);
+    return { data: c.ctx.getImageData(0, 0, w, hh).data, delay: d.frames[i].duration };
+  });
+  const bytes =
+    s.format === 'apng'
+      ? encodeAPNG(pixels.map((f) => ({ rgba: f.data, delay: f.delay })), w, hh, { loop: s.loop ? 0 : 1 })
+      : encodeGIF(pixels, w, hh, { loop: s.loop ? 0 : -1 });
+  await platform.writeTo(target, bytes);
+  return [{ name: target.name, path: target.path, size: bytes.length }];
+}
+
+// Export Animation again on save, to the file it was remembered with.
+registerExportRunner('animation', async (d, e) => {
+  const defaults: AnimJob = { ...DEFAULT_SETTINGS.gif, frames: { kind: 'all' } };
+  const s = settingsFrom(e.settings, defaults, { scale: [1, 10] }, { format: ['gif', 'apng'] });
+  const { indices, tag } = framesAgain(d, e.settings.frames);
+  await writeAnimation(d, s, indices, tag, { path: e.path, name: lastPart(e.path) });
+});
 
 // ---------- sprite sheet import ----------
 

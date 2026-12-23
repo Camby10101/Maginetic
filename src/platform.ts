@@ -46,6 +46,8 @@ interface Bridge {
   saveDialog(o: { defaultPath?: string; filters?: FileFilter[]; title?: string; companions?: string[] }): Promise<string | null>;
   writeFile(path: string, data: Uint8Array): Promise<boolean>;
   pickFolder(o: { title?: string; defaultPath?: string }): Promise<string | null>;
+  keepApprovals(files: string[], dirs: string[]): Promise<boolean>;
+  exportFolders(targets: { path: string; folder: boolean }[]): Promise<('ok' | 'missing' | 'denied')[]>;
   openFolderImages(o: { title?: string }): Promise<FolderImages | null>;
   lospecPalette(slug: string): Promise<LospecPalette>;
   clipboardReadImage(): Promise<Uint8Array | null>;
@@ -220,6 +222,23 @@ export const platform = {
   async pickFolder(o: { title?: string } = {}): Promise<string | null> {
     if (bridge) return bridge.pickFolder({ title: o.title });
     return '';
+  },
+
+  /**
+   * Keeps the approval to write these files and folders (picked in a dialog this session) for later sessions, so an export
+   * repeated on save can write there again after a restart. Desktop app only.
+   */
+  async keepWriteApprovals(files: string[], dirs: string[]): Promise<void> {
+    if (bridge) await bridge.keepApprovals(files, dirs);
+  },
+
+  /**
+   * Whether each export's folder is there ('ok'), has gone ('missing') or may not be written to ('denied'): a file's
+   * folder, or a folder itself when `folder` is set. Nothing is created. The browser writes nowhere by path.
+   */
+  async exportFolders(targets: { path: string; folder: boolean }[]): Promise<('ok' | 'missing' | 'denied')[]> {
+    if (!bridge) return targets.map(() => 'denied');
+    return bridge.exportFolders(targets);
   },
 
   /** Asks for a folder and reads the pictures in it, and in the folders inside it (Import Brushes). Null when cancelled. */

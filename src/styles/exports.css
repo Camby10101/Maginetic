@@ -1,0 +1,45 @@
+/* Exports repeated on save (ui/dialogs/reexport.ts). */
+
+.rx-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 2px 0 8px;
+  background: var(--c-input);
+  border: 1px solid var(--c-line-dark);
+}
+
+.rx-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 4px 0 8px;
+  color: var(--c-text);
+}
+
+.rx-row + .rx-row {
+  border-top: 1px solid var(--c-line-dark);
+}
+
+.rx-kind {
+  flex: none;
+  width: 150px;
+  color: var(--c-text-off);
+}
+
+.rx-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.rx-state {
+  flex: none;
+  font-size: 11px;
+}

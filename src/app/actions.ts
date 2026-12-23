@@ -74,6 +74,7 @@ import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
 import { tilemapCommands, tilemapItems, tilemapWhyOff } from './tilemaps';
 import { tagGroupCommands, tagGroupItems, tagGroupWhyOff } from './taggroups';
+import { exportCommands, exportItems } from './exports';
 
 /** Filled in by the shell so commands can reach the panels. */
 export const shellHooks = {
@@ -822,6 +823,7 @@ export function registerCommands() {
   for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
   list.push(...tilemapCommands(() => shellHooks.showPanel('tileset')));
   list.push(...tagGroupCommands());
+  list.push(...exportCommands());
 
   defineCommands(list);
 }
@@ -910,6 +912,7 @@ export const MENUS: MenuDef[] = [
       item('file.place'),
       item('file.export'),
       item('file.quickExport'),
+      { label: 'Export', icon: 'export', submenu: exportItems },
       sep,
       item('file.showInFolder', { hidden: !isElectron }),
       item('file.recover'),

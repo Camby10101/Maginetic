@@ -86,6 +86,34 @@ export function readExports(raw: unknown): RememberedExport[] {
   return out;
 }
 
+/**
+ * A remembered export's settings, read safely (they come from a file): each key of `defaults` is taken from `raw` when it
+ * has the same type, a number when it is finite (and inside `limits`, rounded, for the keys listed there), a string when
+ * it is one of `choices` (for the keys listed there); anything else keeps the default. Keys not in `defaults` are left out.
+ */
+export function settingsFrom<T extends object>(
+  raw: Record<string, unknown>,
+  defaults: T,
+  limits: Partial<Record<keyof T, readonly [number, number]>> = {},
+  choices: Partial<Record<keyof T, readonly string[]>> = {},
+): T {
+  const out = { ...defaults } as Record<string, unknown>;
+  for (const [k, d] of Object.entries(defaults)) {
+    const v = raw[k];
+    if (typeof v !== typeof d || v === null || Array.isArray(v) !== Array.isArray(d)) continue;
+    if (typeof v === 'number') {
+      if (!Number.isFinite(v)) continue;
+      const lim = limits[k as keyof T];
+      out[k] = lim ? Math.max(lim[0], Math.min(lim[1], Math.round(v))) : v;
+    } else if (typeof v === 'string') {
+      const ok = choices[k as keyof T];
+      if (ok && !ok.includes(v)) continue;
+      out[k] = v;
+    } else if (typeof v !== 'object') out[k] = v;
+  }
+  return out as T;
+}
+
 /** An export in a few words, for messages: the file it writes, or the folder it writes into. */
 export function exportLabel(e: RememberedExport): string {
   return e.folder ? `${EXPORT_NAMES[e.kind].toLowerCase()} in ${lastPart(e.path)}` : lastPart(e.path);

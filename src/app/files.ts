@@ -10,6 +10,7 @@ import { confirmDialog, dialogOpen } from '../ui/dialog';
 import { toast } from '../ui/feedback';
 import { app } from './app';
 import { addRecent, currentSwatches, saveSettings, settings } from './settings';
+import { repeatExports } from './reexport';
 
 let untitled = 0;
 
@@ -150,7 +151,8 @@ export async function saveDoc(doc: Doc, forceDialog = false): Promise<boolean> {
   app.events.emit('docs', undefined);
   if (target.path) addRecent(target.path, target.name);
   void recovery.remove(doc.id);
-  toast(isElectron ? `Saved ${target.name}` : `Downloaded ${target.name}`, 'ok');
+  // the exports the document repeats on save run now, and the one message says so with the save
+  if (!(await repeatExports(doc, target.name))) toast(isElectron ? `Saved ${target.name}` : `Downloaded ${target.name}`, 'ok');
   return true;
 }
 

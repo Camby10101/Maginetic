@@ -18,6 +18,8 @@ export interface SheetTag {
   color?: string;
   /** Plays this many times, as in Aseprite; 0 or missing loops forever. */
   repeat?: number;
+  /** The name of the tag group the tag is in, written into the JSON's frameTags (missing: in no group). */
+  group?: string;
 }
 
 export interface SheetOptions {
@@ -261,7 +263,8 @@ function sheetSlices(slices: Slice[] | undefined, plan: SheetPlan, scale: number
  * which Phaser's createFromAseprite needs to find a tag's frames. A trimmed frame (packed sheets) says so,
  * as Aseprite and TexturePacker write it: "frame" is its piece of the sheet, "spriteSourceSize" where that
  * piece sits in the whole frame and "sourceSize" the whole frame. Merged frames point at the same piece.
- * A tag that plays a set number of times has "repeat" (a string, as Aseprite 1.3 writes it). Slices
+ * A tag that plays a set number of times has "repeat" (a string, as Aseprite 1.3 writes it), and a tag in a tag group
+ * has "group", the group's name. Slices
  * (hitboxes, pivots, 9-slices) go in meta.slices, keyed to the frames in the file; an empty list when there are
  * none, as Aseprite writes it (importers read meta.slices without checking for it).
  */
@@ -291,7 +294,7 @@ export function sheetData(plan: SheetPlan, o: SheetDataOptions): Record<string, 
     .map((t, ti) => {
       const s = slotsOf(t, ti);
       const times = repeatOf(t);
-      return s && { name: t.name, from: s.from, to: s.to, direction: t.direction, ...(times ? { repeat: String(times) } : {}), color: tagColor(t.color) };
+      return s && { name: t.name, from: s.from, to: s.to, direction: t.direction, ...(times ? { repeat: String(times) } : {}), color: tagColor(t.color), ...(t.group ? { group: t.group } : {}) };
     })
     .filter((t): t is NonNullable<typeof t> => !!t);
   const name = (i: number) => String(i);
