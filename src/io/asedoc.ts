@@ -1,6 +1,7 @@
 // Aseprite files as Maginetic documents: opening .aseprite / .ase (frames, durations, tags, layers,
 // cel positions, palette) and saving a document back as one. The byte-level work is in aseprite.ts.
 import { createCanvas } from '../core/canvas';
+import { linkFirsts } from '../core/cellinks';
 import { Doc, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc';
 import { uid } from '../core/events';
 import { applyCel, celOf, emptyCel, isRaster, RasterLayer, type BlendMode, type Cel } from '../core/layer';
@@ -34,6 +35,9 @@ function celCanvas(c: AseCel): HTMLCanvasElement | null {
   k.ctx.putImageData(new ImageData(px, c.width, c.height), 0, 0);
   return k.canvas;
 }
+
+/** Whether two cels' pixels are the same. */
+const sameRGBA = (a: Uint8Array, b: Uint8Array) => a === b || (a.length === b.length && a.every((v, i) => v === b[i]));
 
 export { celOpacityFromByte, celOpacityToByte };
 
@@ -125,22 +129,22 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
     }
 
     const cels = byLayer.get(i) ?? new Map<number, AseCel>();
-    // linked cels share one image; Maginetic gives every frame its own canvas, so later uses get a copy
-    const made = new Map<number, HTMLCanvasElement>();
+    // Linked cels share one image, and stay linked (see Cel.link): the frames that use it share one cel. An indexed
+    // link can come out in other colours when the palette changes between frames, so then it gets a copy.
+    const made = new Map<number, { cel: Cel; rgba: Uint8Array }>();
     const celFor = (c: AseCel | undefined): Cel => {
       if (!c) return emptyCel();
       const src = c.linkedFrame ?? c.frame;
       const have = made.get(src);
-      let canvas: HTMLCanvasElement | null;
-      if (have) {
-        const k = createCanvas(have.width, have.height);
-        k.ctx.drawImage(have, 0, 0);
-        canvas = k.canvas;
-      } else {
-        canvas = celCanvas(c);
-        if (canvas) made.set(src, canvas);
+      if (have && sameRGBA(have.rgba, c.rgba)) {
+        if (!have.cel.link) have.cel.link = uid('K');
+        return have.cel;
       }
-      return canvas ? { canvas, x: c.x, y: c.y, mask: null, kind: 'raster', text: null, opacity: celOpacityFromByte(c.opacity) } : emptyCel();
+      const canvas = celCanvas(c);
+      if (!canvas) return emptyCel();
+      const cel: Cel = { canvas, x: c.x, y: c.y, mask: null, kind: 'raster', text: null, opacity: celOpacityFromByte(c.opacity) };
+      if (!have) made.set(src, { cel, rgba: c.rgba });
+      return cel;
     };
 
     const sources = [...Array(frames.length).keys()].map((f) => {
@@ -246,11 +250,21 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
       for (let f = 1; f < doc.frames.length; f++) cels.push({ layer: li, frame: f, x: 0, y: 0, width: 0, height: 0, rgba: new Uint8Array(0), linkTo: 0, opacity });
       return;
     }
+    // linked cels (see Cel.link) are stored once, and the later frames of a link point at the first
+    const first = linkFirsts(doc.frames.map((fr) => l.cels.get(fr.id)?.link));
+    const written = new Set<number>();
     doc.frames.forEach((fr, f) => {
       const c = l.cels.get(fr.id);
       if (!c) return;
+      const to = first[f];
+      if (to !== null && to < f) {
+        if (written.has(to)) cels.push({ layer: li, frame: f, x: 0, y: 0, width: 0, height: 0, rgba: new Uint8Array(0), linkTo: to, opacity: celOpacityToByte(c.opacity) });
+        return;
+      }
       const g = grabCel(c, warnings);
-      if (g) cels.push({ layer: li, frame: f, ...g, opacity: celOpacityToByte(c.opacity) });
+      if (!g) return;
+      cels.push({ layer: li, frame: f, ...g, opacity: celOpacityToByte(c.opacity) });
+      written.add(f);
     });
   });
   if (!layers.length) layers.push({ name: 'Layer 1', visible: true, opacity: 255, blend: 0 });

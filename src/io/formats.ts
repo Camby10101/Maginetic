@@ -4,6 +4,7 @@ import { readPsd, writePsd, type Layer as PsdLayer, type Psd } from 'ag-psd';
 import { strFromU8, strToU8, unzipSync, zipSync, zlibSync } from 'fflate';
 import { ADJ_DEFS } from '../core/adjust';
 import { canvasToBlob, cloneCanvas, createCanvas } from '../core/canvas';
+import { linkFirsts, sharedLinks } from '../core/cellinks';
 import { Doc, flattenToCanvas, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc';
 import { uid } from '../core/events';
 import {
@@ -100,6 +101,11 @@ interface MgnCel {
   mask?: { file: string; enabled: boolean };
   /** The cel's own opacity, 0–1 (0.6); missing: 1. */
   opacity?: number;
+  /**
+   * Linked cels (0.8): the first frame of the cel's link. Cels with the same number are one cel, stored once (their
+   * files are the same); older versions open them as copies.
+   */
+  link?: number;
 }
 
 interface MgnLayer {
@@ -127,6 +133,8 @@ interface MgnLayer {
   celOpacity?: number;
   /** A tilemap layer's tiles (0.6). */
   tilemap?: MgnTilemap;
+  /** New Frame links the layer's new cel to the one it copies (0.8, see RasterLayer.continuous). */
+  continuous?: boolean;
 }
 
 interface MgnDoc {
@@ -198,8 +206,11 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
       if ((c0.opacity ?? 1) < 1) e.celOpacity = c0.opacity;
       mask = c0.mask;
       e.animated = l.animated;
+      if (l.continuous) e.continuous = true;
       if (multi && l.animated) {
         e.cels = [];
+        // linked cels share their canvases, so their pixels are stored once
+        const links = linkFirsts(doc.frames.map((fr) => l.cels.get(fr.id)?.link));
         for (let f = 0; f < doc.frames.length; f++) {
           const c = l.cels.get(doc.frames[f].id);
           if (!c) {
@@ -210,6 +221,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
           if (c.text) mc.text = c.text;
           if ((c.opacity ?? 1) < 1) mc.opacity = c.opacity;
           if (c.mask) mc.mask = { file: await put(c.mask.canvas, `cels/${i}/${f}-mask.png`), enabled: c.mask.enabled };
+          if (links[f] !== null) mc.link = links[f]!;
           e.cels.push(mc);
         }
       }
@@ -314,17 +326,27 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
       const r = new RasterLayer(e.name, 1, 1);
       r.alphaLocked = !!e.alphaLocked;
       r.animated = e.animated !== false;
+      r.continuous = e.continuous === true;
       const text0 = e.kind === 'text' ? textOf(e.text) : null;
       const c0: Cel = { canvas: await image(e.file), x: e.x ?? 0, y: e.y ?? 0, mask: await maskOf(e.mask), kind: text0 ? 'text' : 'raster', text: text0, opacity: celOpacity(e.celOpacity) };
       if (frames.length > 1 && r.animated && Array.isArray(e.cels)) {
+        // linked cels (0.8) are one cel on all their frames; tilemap layers keep cels of their own
+        const links = e.tilemap ? [] : sharedLinks(e.cels.slice(0, frames.length).map((mc) => (Number.isInteger(mc?.link) ? String(mc!.link) : null)));
+        const linked = new Map<string, Cel>();
         for (let f = 0; f < frames.length; f++) {
           const mc = e.cels[f];
-          let cel: Cel;
+          const k = links[f] ?? null;
+          let cel = k === null ? undefined : linked.get(k);
+          if (cel) {
+            r.cels.set(frames[f].id, cel);
+            continue;
+          }
           if (!mc) cel = emptyCel();
           else {
             const text = mc.kind === 'text' ? textOf(mc.text) : null;
             cel = { canvas: await image(mc.file), x: mc.x ?? 0, y: mc.y ?? 0, mask: await maskOf(mc.mask), kind: text ? 'text' : 'raster', text, opacity: celOpacity(mc.opacity) };
           }
+          if (k !== null) linked.set(k, (cel = { ...cel, link: uid('K') }));
           r.cels.set(frames[f].id, cel);
         }
         applyCel(r, r.cels.get(doc.frame.id)!);

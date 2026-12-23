@@ -1,5 +1,6 @@
 // Tilemap layer commands: Layer › New Tilemap Layer…, Convert to Tilemap / Convert to Normal Layer
 // and the tile modes. The tiles themselves are kept in step with the pixels in core/tilesync.ts.
+import { hasLinkedCels } from '../core/cellinks';
 import type { Doc } from '../core/doc';
 import { isRaster, RasterLayer } from '../core/layer';
 import { OpError } from '../core/ops';
@@ -28,6 +29,7 @@ function convertWhy(d: Doc): string | null {
   if (!isRaster(l)) return 'adjustment layers have no pixels to make tiles from.';
   if (l.kind === 'text') return "type layers can't be tilemaps: rasterize the type first (Layer › Rasterize Type).";
   if (l.tilemap) return 'this layer is a tilemap layer already.';
+  if (hasLinkedCels(d, l)) return "this layer has linked cels, and tilemap cels can't be linked: unlink them first (Animation › Unlink Cel).";
   return null;
 }
 
