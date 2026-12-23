@@ -1,16 +1,21 @@
-// Free transform (scale, rotate and move with handles) and the crop tool.
+// Free transform (scale, rotate and move with handles; skew, distort and perspective with Ctrl) and the crop tool.
 import type { App } from '../app/app';
 import { toolOptions } from '../app/settings';
 import { alphaBounds, createCanvas, cropCanvas, readPixels } from '../core/canvas';
 import type { Doc, FloatLive } from '../core/doc';
-import { apply, multiply, type Mat, type Point, type Rect } from '../core/geom';
+import { apply, boundsOfPoints, invert, multiply, type Mat, type Point, type Rect } from '../core/geom';
 import { isRaster, type RasterLayer } from '../core/layer';
 import { cropDocument, pixelArtOf, pixelArtThrough, pixelMaskThrough, transformedBounds, transformLayer, type Interp } from '../core/ops';
 import type { PixelArtSource } from '../core/pixelscale';
+import { isSkew } from '../core/pixelskew';
+import { snapBoxMove, snapPoint } from '../core/snapping';
+import { affineOf, applyH, convexQuad, fromAffine, isAffineH, multiplyH, rectToQuad, warpImage, type Homography, type Quad } from '../core/warp';
+import { skewArtThrough, skewMaskThrough, warpBounds, warpLayer, type Warp } from '../core/warpops';
 import { toast } from '../ui/feedback';
 import { button } from '../ui/widgets';
 import type { CanvasView } from '../view/view';
 import { liftSelection } from './move';
+import { snapper } from './snapto';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 /** Square white handle with a dark outline, centred on a viewport point. */
@@ -49,11 +54,58 @@ interface XState {
   sx: number;
   sy: number;
   angle: number;
+  /** Skew: how far the box's sides lean, as tangents of the Skew H and Skew V angles (0 when upright). */
+  kx?: number;
+  ky?: number;
+  /**
+   * Distort and perspective: where the box's corners have been pulled to, in the box's own pixels (top-left,
+   * top-right, bottom-right, bottom-left), before the scale, skew, turn and move above. Null for a plain box.
+   */
+  warp?: Quad | null;
 }
 
-type XHit = { kind: 'move' | 'scale' | 'rotate'; hx: number; hy: number };
+/** What plain handle drags do: Free Transform's scaling, or Edit › Transform's Skew, Distort or Perspective. */
+export type TransformMode = 'free' | 'skew' | 'distort' | 'perspective';
+
+/** What a drag does, and from which handle; `along` keeps a skewed side sliding along itself. */
+type XHit = { kind: 'move' | 'scale' | 'rotate' | 'skew' | 'slide' | 'distort' | 'perspective'; hx: number; hy: number; along?: boolean };
+
+/** Skew stops short of lying flat (89°). */
+const MAX_SKEW = Math.tan((89 * Math.PI) / 180);
+const clampSkew = (k: number) => Math.max(-MAX_SKEW, Math.min(MAX_SKEW, Number.isFinite(k) ? k : 0));
+
+/** The box's corners, in its own pixels, as handle order (hx, hy) names them: 0 top-left … 3 bottom-left. */
+const cornerIndex = (hx: number, hy: number) => (hy < 0 ? (hx < 0 ? 0 : 1) : hx > 0 ? 2 : 3);
+
+/** Whether p lies inside the quad (any convex quad, either way round). */
+function insideQuad(q: Point[], p: Point): boolean {
+  let sign = 0;
+  for (let i = 0; i < q.length; i++) {
+    const a = q[i];
+    const b = q[(i + 1) % q.length];
+    const s = Math.sign((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x));
+    if (!s) continue;
+    if (sign && s !== sign) return false;
+    sign = s;
+  }
+  return true;
+}
 
 const RESAMPLE: Interp[] = ['bicubic', 'nearest', 'pixel'];
+
+const FREE_HINT =
+  'Drag a handle to scale (Shift: free, Alt: from center). Ctrl-drag a side to skew, a corner to distort; Ctrl+Alt+Shift-drag a corner for perspective. Drag outside to rotate (Shift: 15°). Enter applies, Esc cancels.';
+const MODE_HINTS: Record<TransformMode, string> = {
+  free: FREE_HINT,
+  skew: 'Skew: drag a side to slant the box, a corner to slide it along an edge (Alt: from center). Enter applies, Esc cancels.',
+  distort: 'Distort: drag a corner anywhere, or a side to move it (Alt: from center). Enter applies, Esc cancels.',
+  perspective: 'Perspective: drag a corner to pull it and its neighbour apart or together. Enter applies, Esc cancels.',
+};
+
+const MODE_LABELS: Record<TransformMode, string> = { free: 'Free Transform', skew: 'Skew', distort: 'Distort', perspective: 'Perspective' };
+
+/** Pixels in a distorted preview worked out one by one while dragging; bigger ones are worked out coarsely until the drag ends. */
+const WARP_LIVE_PIXELS = 600_000;
 
 export class TransformTool extends Tool {
   readonly id = 'transform';
@@ -61,9 +113,12 @@ export class TransformTool extends Tool {
   readonly icon = 'transform';
   readonly group = 'transform';
   readonly transient = true;
-  hint = 'Drag a handle to scale (Shift: free, Alt: from center). Drag outside to rotate (Shift: 15°). Enter applies, Esc cancels.';
+  hint = FREE_HINT;
   cursor = 'move';
-  opts = toolOptions('transform', { interp: 'bicubic', w: 100, h: 100, angle: 0 });
+  opts = toolOptions('transform', { interp: 'bicubic', w: 100, h: 100, angle: 0, skewH: 0, skewV: 0 });
+  /** What plain handle drags do in this transform, and in the next one (Edit › Transform sets it, then starts). */
+  mode: TransformMode = 'free';
+  nextMode: TransformMode = 'free';
   /** Tool to go back to when the transform ends. */
   returnTo = 'move';
   private doc_: Doc | null = null;
@@ -84,9 +139,21 @@ export class TransformTool extends Tool {
   private art: PixelArtSource | null = null;
   private artMask: HTMLCanvasElement | null = null;
   private artFrame = 0;
+  /** For distort and perspective: the box's pixels and mask, read once per transform, and the frame drawing them. */
+  private warpSrc: { pixels: ImageData; mask: ImageData | null } | null = null;
+  private warpFrame = 0;
+  /** A big distorted picture was drawn coarsely during a drag: draw it properly once the drag ends. */
+  private warpCoarse = false;
 
   constructor(app: App) {
     super(app);
+  }
+
+  /** Changes what plain handle drags do (Edit › Transform › Skew, Distort, Perspective). */
+  setMode(mode: TransformMode) {
+    this.mode = mode;
+    this.hint = MODE_HINTS[mode];
+    this.app.status(this.hint);
   }
 
   options(): OptSpec[] {
@@ -94,6 +161,8 @@ export class TransformTool extends Tool {
       { type: 'number', key: 'w', label: 'W', min: -5000, max: 5000, step: 0.1, unit: '%', width: 58 },
       { type: 'number', key: 'h', label: 'H', min: -5000, max: 5000, step: 0.1, unit: '%', width: 58 },
       { type: 'number', key: 'angle', label: 'Angle', min: -180, max: 180, step: 0.1, unit: '°', width: 54 },
+      { type: 'number', key: 'skewH', label: 'Skew H', min: -89, max: 89, step: 0.1, unit: '°', width: 54, tip: 'Horizontal skew: how far the sides lean (or Ctrl-drag the top or bottom handle)' },
+      { type: 'number', key: 'skewV', label: 'Skew V', min: -89, max: 89, step: 0.1, unit: '°', width: 54, tip: 'Vertical skew: how far the top and bottom lean (or Ctrl-drag a side handle)' },
       { type: 'sep' },
       {
         type: 'select',
@@ -144,6 +213,8 @@ export class TransformTool extends Tool {
 
   /** Begins transforming the active layer, or the selected pixels of it. */
   private start(): boolean {
+    const mode = this.nextMode;
+    this.nextMode = 'free';
     const doc = this.app.doc;
     if (!doc) return false;
     const layer = doc.active;
@@ -164,6 +235,8 @@ export class TransformTool extends Tool {
     this.modified = false;
     this.art = null;
     this.artMask = null;
+    this.warpSrc = null;
+    this.setMode(mode);
     let rect: Rect;
     if (doc.selection.active && layer.kind === 'raster') {
       const f = liftSelection(doc, layer);
@@ -205,31 +278,41 @@ export class TransformTool extends Tool {
     return true;
   }
 
+  /** The box's own pixels to document coordinates, leaving out any distortion (see homography). */
   private matrix(s: XState = this.st): Mat {
     const c = Math.cos(s.angle);
     const n = Math.sin(s.angle);
-    // T(centre) * R(angle) * S(sx, sy) * T(-w/2, -h/2)
-    const a = c * s.sx;
-    const b = n * s.sx;
-    const cc = -n * s.sy;
-    const d = c * s.sy;
+    const kx = s.kx ?? 0;
+    const ky = s.ky ?? 0;
+    // T(centre) * R(angle) * K(skew) * S(sx, sy) * T(-w/2, -h/2), with K = [1 kx; ky 1]
+    const a = s.sx * (c - n * ky);
+    const b = s.sx * (n + c * ky);
+    const cc = s.sy * (c * kx - n);
+    const d = s.sy * (n * kx + c);
     const e = s.cx - (a * this.w) / 2 - (cc * this.h) / 2;
     const f = s.cy - (b * this.w) / 2 - (d * this.h) / 2;
     return [a, b, cc, d, e, f];
   }
 
-  private corners(s: XState = this.st): Point[] {
-    const m = this.matrix(s);
-    return [
-      apply(m, { x: 0, y: 0 }),
-      apply(m, { x: this.w, y: 0 }),
-      apply(m, { x: this.w, y: this.h }),
-      apply(m, { x: 0, y: this.h }),
-    ];
+  /** The box's own pixels to document coordinates, distortion included. */
+  private homography(s: XState = this.st): Homography {
+    const a = fromAffine(this.matrix(s));
+    const p = s.warp ? rectToQuad(this.w, this.h, s.warp) : null;
+    return p ? multiplyH(a, p) : a;
   }
 
-  private handlePos(hx: number, hy: number): Point {
-    return apply(this.matrix(), { x: ((hx + 1) / 2) * this.w, y: ((hy + 1) / 2) * this.h });
+  /** Where a point of the box (in its own pixels) lies in the document. */
+  private boxPoint(x: number, y: number, s: XState = this.st): Point {
+    if (!s.warp) return apply(this.matrix(s), { x, y });
+    return applyH(this.homography(s), { x, y }) ?? apply(this.matrix(s), { x, y });
+  }
+
+  private corners(s: XState = this.st): Point[] {
+    return [this.boxPoint(0, 0, s), this.boxPoint(this.w, 0, s), this.boxPoint(this.w, this.h, s), this.boxPoint(0, this.h, s)];
+  }
+
+  private handlePos(hx: number, hy: number, s: XState = this.st): Point {
+    return this.boxPoint(((hx + 1) / 2) * this.w, ((hy + 1) / 2) * this.h, s);
   }
 
   private update(userChange = true) {
@@ -238,13 +321,73 @@ export class TransformTool extends Tool {
     if (userChange) this.modified = true;
     this.live.matrix = multiply(this.matrix(), [1, 0, 0, 1, -this.cox, -this.coy]);
     this.live.smooth = this.interp === 'bicubic';
-    this.cleanPreview();
+    if (this.st.warp) this.warpPreview();
+    else this.cleanPreview();
     doc.markPixels(null);
     this.opts.w = Math.round(this.st.sx * 1000) / 10;
     this.opts.h = Math.round(this.st.sy * 1000) / 10;
     this.opts.angle = Math.round(((this.st.angle * 180) / Math.PI) * 10) / 10;
+    this.opts.skewH = Math.round(((Math.atan(this.st.kx ?? 0) * 180) / Math.PI) * 10) / 10;
+    this.opts.skewV = Math.round(((Math.atan(this.st.ky ?? 0) * 180) / Math.PI) * 10) / 10;
     this.app.events.emit('options', this.id);
     this.view.requestOverlay();
+  }
+
+  /** Pixel art (clean) slants a skewed box that isn't turned by sliding whole rows and columns (see pixelskew.ts). */
+  private cleanSkew(s: XState = this.st): boolean {
+    return this.interp === 'pixel' && !s.warp && Math.abs(Math.sin(s.angle)) < 1e-9 && Math.cos(s.angle) > 0 && isSkew(this.matrix(s));
+  }
+
+  /**
+   * Distort and perspective preview the result as Apply will make it: drawn at once the first time (so the box never
+   * shows undistorted), then at most once a frame. A big picture is worked out coarsely while it is dragged.
+   */
+  private warpPreview() {
+    if (!this.live) return;
+    if (!this.live.result) this.drawWarp();
+    else if (!this.warpFrame) {
+      this.warpFrame = requestAnimationFrame(() => {
+        this.warpFrame = 0;
+        this.drawWarp();
+      });
+    }
+  }
+
+  private drawWarp() {
+    const doc = this.doc_;
+    const live = this.live;
+    if (!doc || !live || !this.st.warp) return;
+    if (!this.warpSrc) {
+      const read = (c: HTMLCanvasElement) => c.getContext('2d', { willReadFrequently: true })!.getImageData(this.cox, this.coy, this.w, this.h);
+      this.warpSrc = { pixels: read(live.canvas), mask: live.maskCanvas ? read(live.maskCanvas) : null };
+    }
+    const smooth = this.interp === 'bicubic';
+    const h = this.homography();
+    const r = warpBounds(doc, { kind: 'projective', h, smooth }, this.w, this.h);
+    if (!r) {
+      live.result = { canvas: createCanvas(1, 1).canvas, x: 0, y: 0 };
+      doc.markPixels(null);
+      return;
+    }
+    const step = this.drag && r.w * r.h > WARP_LIVE_PIXELS ? Math.ceil(Math.sqrt((r.w * r.h) / WARP_LIVE_PIXELS)) : 1;
+    this.warpCoarse = step > 1;
+    const draw = (src: ImageData) => {
+      const out = createCanvas(r.w, r.h);
+      const img = warpImage(src, h, r, { smooth, step });
+      if (!img) return out.canvas;
+      const data = new ImageData(img.width, img.height);
+      data.data.set(img.data);
+      if (step === 1) out.ctx.putImageData(data, 0, 0);
+      else {
+        const small = createCanvas(img.width, img.height);
+        small.ctx.putImageData(data, 0, 0);
+        out.ctx.imageSmoothingEnabled = smooth;
+        out.ctx.drawImage(small.canvas, 0, 0, img.width * step, img.height * step);
+      }
+      return out.canvas;
+    };
+    live.result = { canvas: draw(this.warpSrc.pixels), x: r.x, y: r.y, mask: this.warpSrc.mask && draw(this.warpSrc.mask) };
+    doc.markPixels(null);
   }
 
   /** The resampling picked, as transformLayer takes it. */
@@ -269,7 +412,7 @@ export class TransformTool extends Tool {
       this.artFrame = 0;
       const doc = this.doc_;
       const live = this.live;
-      if (!doc || !live || this.interp !== 'pixel') return;
+      if (!doc || !live || this.interp !== 'pixel' || this.st.warp) return;
       if (!this.art) {
         const c = createCanvas(this.w, this.h);
         c.ctx.drawImage(live.canvas, -this.cox, -this.coy);
@@ -278,10 +421,16 @@ export class TransformTool extends Tool {
         if (this.art.plain) toast('Pixel art (clean) works on up to 512 × 512 pixels, so this is resampled as Nearest.');
       }
       const m = this.matrix();
-      const r = transformedBounds(doc, m, this.w, this.h);
-      live.result = r
-        ? { canvas: pixelArtThrough(this.art, m, r), x: r.x, y: r.y, mask: this.artMask && pixelMaskThrough(this.art, this.artMask, m, r) }
-        : { canvas: createCanvas(1, 1).canvas, x: 0, y: 0 };
+      // a slant without a turn slides whole rows and columns, as Apply does (see commit)
+      const skew = this.cleanSkew();
+      const r = skew ? warpBounds(doc, { kind: 'skew', m }, this.w, this.h) : transformedBounds(doc, m, this.w, this.h);
+      const art = this.art;
+      const artMask = this.artMask;
+      live.result = !r
+        ? { canvas: createCanvas(1, 1).canvas, x: 0, y: 0 }
+        : skew
+          ? { canvas: skewArtThrough(art, m, r), x: r.x, y: r.y, mask: artMask && skewMaskThrough(art, artMask, m, r) }
+          : { canvas: pixelArtThrough(art, m, r), x: r.x, y: r.y, mask: artMask && pixelMaskThrough(art, artMask, m, r) };
       doc.markPixels(null);
     });
   }
@@ -292,16 +441,33 @@ export class TransformTool extends Tool {
     if (key === 'w') this.st.sx = nz((this.opts.w as number) / 100);
     if (key === 'h') this.st.sy = nz((this.opts.h as number) / 100);
     if (key === 'angle') this.st.angle = ((this.opts.angle as number) * Math.PI) / 180;
+    if (key === 'skewH' || key === 'skewV') {
+      const k = clampSkew(Math.tan(((this.opts[key] as number) * Math.PI) / 180));
+      const next = { ...this.st, [key === 'skewH' ? 'kx' : 'ky']: k };
+      // leaning both ways by 45° or more would fold the box flat
+      if (Math.abs(1 - (next.kx ?? 0) * (next.ky ?? 0)) < 0.02) {
+        toast('That skew would fold the box flat.');
+        this.update(this.modified);
+        return;
+      }
+      this.st = next;
+    }
     this.update(key !== 'interp' || this.modified);
   }
 
-  /** Coordinates of a doc point relative to the box centre, with rotation removed. */
+  /** Coordinates of a doc point relative to the box centre, with rotation and skew removed (the sides run straight). */
   private toLocal(p: Point, s: XState): Point {
     const c = Math.cos(-s.angle);
     const n = Math.sin(-s.angle);
     const dx = p.x - s.cx;
     const dy = p.y - s.cy;
-    return { x: dx * c - dy * n, y: dx * n + dy * c };
+    const x = dx * c - dy * n;
+    const y = dx * n + dy * c;
+    const kx = s.kx ?? 0;
+    const ky = s.ky ?? 0;
+    if (!kx && !ky) return { x, y };
+    const det = 1 - kx * ky;
+    return { x: (x - kx * y) / det, y: (y - ky * x) / det };
   }
 
   private hit(p: ToolPointer): XHit {
@@ -310,28 +476,57 @@ export class TransformTool extends Tool {
       const q = this.view.toScreen(hp.x, hp.y);
       if (Math.abs(q.x - p.sx) <= 6 && Math.abs(q.y - p.sy) <= 6) return { kind: 'scale', hx, hy };
     }
-    const s = this.st;
-    const hw = Math.abs(this.w * s.sx) / 2;
-    const hh = Math.abs(this.h * s.sy) / 2;
-    const l = this.toLocal(p, s);
-    if (Math.abs(l.x) <= hw && Math.abs(l.y) <= hh) return { kind: 'move', hx: 0, hy: 0 };
+    // inside the box, skewed or distorted as it may be
+    if (insideQuad(this.corners(), p)) return { kind: 'move', hx: 0, hy: 0 };
     return { kind: 'rotate', hx: 0, hy: 0 };
+  }
+
+  /**
+   * What dragging handle (hx, hy) does with these keys: Ctrl skews with a side and distorts with a corner, Ctrl+Alt+Shift
+   * puts a corner in perspective, and Edit › Transform's modes make plain drags do so (Skew slides a corner along an edge).
+   */
+  private handleKind(hx: number, hy: number, k: { ctrl: boolean; alt: boolean; shift: boolean }): XHit['kind'] {
+    const side = hx === 0 || hy === 0;
+    let mode = this.mode;
+    if (mode === 'free' && k.ctrl) mode = side ? 'skew' : k.alt && k.shift ? 'perspective' : 'distort';
+    if (mode === 'free') return 'scale';
+    if (side) return 'skew';
+    return mode === 'skew' ? 'slide' : mode;
   }
 
   hover(p: ToolPointer) {
     if (!this.live) return;
     const t = this.hit(p);
-    const c = t.kind === 'scale' ? resizeCursor(t.hx, t.hy, this.st.angle) : t.kind === 'rotate' ? 'alias' : 'move';
+    let c = t.kind === 'rotate' ? 'alias' : 'move';
+    if (t.kind === 'scale') {
+      const k = this.handleKind(t.hx, t.hy, p);
+      // a skewed side moves along itself; corners pulled about show the plain arrow, as in Photoshop
+      c = k === 'scale' ? resizeCursor(t.hx, t.hy, this.st.angle) : k === 'skew' ? resizeCursor(Math.abs(t.hy), Math.abs(t.hx), this.st.angle) : 'default';
+    }
     if (c !== this.cursor) {
       this.cursor = c;
       this.view.updateCursor();
     }
   }
 
+  /** The cursor follows Ctrl, Alt and Shift as they go down and up over a handle. */
+  private hoverWith(e: KeyboardEvent) {
+    const p = this.view.lastToolPointer;
+    if (!p || this.drag || !this.live) return;
+    this.hover({ ...p, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey });
+  }
+
   down(p: ToolPointer) {
     if (!this.live) return;
     const t = this.hit(p);
-    this.drag = { ...t, start: { ...this.st }, p0: { x: p.x, y: p.y } };
+    let kind = t.kind;
+    let along = false;
+    if (t.kind === 'scale') {
+      kind = this.handleKind(t.hx, t.hy, p);
+      // Skew and Perspective slide a side along itself, as Ctrl+Shift does in Free Transform
+      along = kind === 'skew' && (this.mode === 'skew' || this.mode === 'perspective' || (this.mode === 'free' && p.shift));
+    }
+    this.drag = { ...t, kind, along, start: { ...this.st }, p0: { x: p.x, y: p.y } };
   }
 
   move(p: ToolPointer) {
@@ -346,9 +541,17 @@ export class TransformTool extends Tool {
         else dx = 0;
       }
       // whole-pixel moves keep pixel art crisp when nothing else changed
-      if (s0.angle === 0 && s0.sx === 1 && s0.sy === 1) {
+      const whole = s0.angle === 0 && s0.sx === 1 && s0.sy === 1;
+      if (whole) {
         dx = Math.round(dx);
         dy = Math.round(dy);
+      }
+      // the box's edges or middle line up with guides and the rest (Shift keeps to one axis)
+      const sn = snapper(this.doc_, this.view.zoom);
+      if (sn) {
+        const to = snapBoxMove(boundsOfPoints(this.corners(s0)), dx, dy, sn.t, sn.tol, whole);
+        if (!p.shift || dy === 0) dx = to.x;
+        if (!p.shift || dx === 0) dy = to.y;
       }
       this.st = { ...s0, cx: s0.cx + dx, cy: s0.cy + dy };
     } else if (d.kind === 'rotate') {
@@ -359,15 +562,150 @@ export class TransformTool extends Tool {
       ang = Math.atan2(Math.sin(ang), Math.cos(ang));
       this.st = { ...s0, angle: ang };
     } else {
-      this.st = this.scaled(s0, d, p);
+      // the dragged handle lands on guides and the rest
+      const sn = snapper(this.doc_, this.view.zoom);
+      const q = sn ? { ...p, ...snapPoint(p, sn.t, sn.tol) } : p;
+      if (d.kind === 'scale') this.st = this.scaled(s0, d, q);
+      else {
+        const next = d.kind === 'skew' && !s0.warp ? this.skewed(s0, d, q) : this.reshaped(s0, d, q);
+        // a box that would fold over or flatten keeps its last good shape
+        if (!next) return;
+        this.st = next;
+      }
     }
     this.update();
   }
 
+  /**
+   * A side of a plain box dragged (Ctrl, or Skew): the side moves with the pointer while the opposite side stays put
+   * (Alt: moves the other way, around the centre), so the box slants, and stretches as the side moves out or in. With
+   * `along` the side only slides along itself.
+   */
+  private skewed(s0: XState, d: XHit, p: ToolPointer): XState | null {
+    const c = Math.cos(s0.angle);
+    const n = Math.sin(s0.angle);
+    // how far the pointer is from where the handle started, turned into the box's frame
+    const h0 = this.handlePos(d.hx, d.hy, s0);
+    let mx = (p.x - h0.x) * c + (p.y - h0.y) * n;
+    let my = -(p.x - h0.x) * n + (p.y - h0.y) * c;
+    const kx = s0.kx ?? 0;
+    const ky = s0.ky ?? 0;
+    const W = this.w * s0.sx;
+    const H = this.h * s0.sy;
+    // the box's sides as vectors: across (left to right) and down (top to bottom)
+    let u = { x: W, y: ky * W };
+    let v = { x: kx * H, y: H };
+    const upright = d.hx !== 0;
+    if (d.along) {
+      const dir = upright ? v : u;
+      const t = (mx * dir.x + my * dir.y) / (dir.x * dir.x + dir.y * dir.y || 1);
+      mx = dir.x * t;
+      my = dir.y * t;
+    }
+    const k = p.alt ? 2 : 1;
+    const sgn = upright ? d.hx : d.hy;
+    if (upright) u = { x: u.x + sgn * k * mx, y: u.y + sgn * k * my };
+    else v = { x: v.x + sgn * k * mx, y: v.y + sgn * k * my };
+    if (Math.abs(u.x) < 1e-3 || Math.abs(v.y) < 1e-3) return null;
+    const next: XState = { ...s0, sx: u.x / this.w, sy: v.y / this.h, kx: clampSkew(v.x / v.y), ky: clampSkew(u.y / u.x) };
+    if (Math.abs(1 - next.kx! * next.ky!) < 0.02) return null;
+    // the centre goes half as far as the side (and stays with Alt)
+    const ox = k === 2 ? 0 : mx / 2;
+    const oy = k === 2 ? 0 : my / 2;
+    next.cx = s0.cx + ox * c - oy * n;
+    next.cy = s0.cy + ox * n + oy * c;
+    return next;
+  }
+
+  /**
+   * Distort and perspective, on the box's corners in its own pixels (see XState.warp): a corner follows the pointer
+   * (Alt: the opposite corner moves the other way); perspective pulls a corner and its neighbour along an edge apart or
+   * together; Skew's corners slide along an edge; a distorted box's side moves both its corners. Null when the box
+   * would fold over.
+   */
+  private reshaped(s0: XState, d: XHit & { p0: Point }, p: ToolPointer): XState | null {
+    const m0 = this.matrix(s0);
+    if (!(Math.abs(m0[0] * m0[3] - m0[1] * m0[2]) > 1e-9)) return null;
+    const toBox = invert(m0);
+    const w = this.w;
+    const h = this.h;
+    const q0: Quad = s0.warp ?? [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }];
+    const q = q0.map((c) => ({ ...c })) as Quad;
+    const at = apply(toBox, p);
+    if (d.kind === 'skew') {
+      // a side of a distorted box: both its corners move as the pointer does
+      const a = apply(toBox, d.p0);
+      let dx = at.x - a.x;
+      let dy = at.y - a.y;
+      const i = d.hy === -1 ? 0 : d.hx === 1 ? 1 : d.hy === 1 ? 2 : 3;
+      const j = (i + 1) % 4;
+      if (d.along) {
+        const ex = q0[j].x - q0[i].x;
+        const ey = q0[j].y - q0[i].y;
+        const t = (dx * ex + dy * ey) / (ex * ex + ey * ey || 1);
+        dx = ex * t;
+        dy = ey * t;
+      }
+      for (const k of [i, j]) q[k] = { x: q0[k].x + dx, y: q0[k].y + dy };
+      if (p.alt) for (const k of [(i + 2) % 4, (i + 3) % 4]) q[k] = { x: q0[k].x - dx, y: q0[k].y - dy };
+    } else {
+      const i = cornerIndex(d.hx, d.hy);
+      let dx = at.x - q0[i].x;
+      let dy = at.y - q0[i].y;
+      if (d.kind === 'perspective') {
+        // along the top or bottom edge pulls the corner and its neighbour on that edge apart or together; along a side,
+        // the neighbour on that side
+        const across = Math.abs(dx) >= Math.abs(dy);
+        const k = across ? i ^ 1 : 3 - i;
+        if (across) {
+          q[i].x = q0[i].x + dx;
+          q[k].x = q0[k].x - dx;
+        } else {
+          q[i].y = q0[i].y + dy;
+          q[k].y = q0[k].y - dy;
+        }
+      } else {
+        if (d.kind === 'slide') {
+          if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+          else dx = 0;
+        }
+        q[i] = { x: q0[i].x + dx, y: q0[i].y + dy };
+        if (p.alt) {
+          const o = (i + 2) % 4;
+          q[o] = { x: q0[o].x - dx, y: q0[o].y - dy };
+        }
+      }
+    }
+    if (!convexQuad(q)) return null;
+    return { ...s0, warp: q };
+  }
+
+  /** A distorted box that is a parallelogram after all: the same transform as a plain scale, skew and turn. */
+  private unwarped(s: XState): XState | null {
+    const h = this.homography(s);
+    if (!s.warp || !isAffineH(h)) return null;
+    const m = affineOf(h);
+    // the turn taken out leaves K·S = [sx, kx·sy; ky·sx, sy]
+    const c = Math.cos(s.angle);
+    const n = Math.sin(s.angle);
+    const sx = c * m[0] + n * m[1];
+    const kysx = -n * m[0] + c * m[1];
+    const kxsy = c * m[2] + n * m[3];
+    const sy = -n * m[2] + c * m[3];
+    if (Math.abs(sx) < 1e-6 || Math.abs(sy) < 1e-6) return null;
+    const centre = apply(m, { x: this.w / 2, y: this.h / 2 });
+    return { cx: centre.x, cy: centre.y, sx, sy, angle: s.angle, kx: clampSkew(kxsy / sy), ky: clampSkew(kysx / sx), warp: null };
+  }
+
   private scaled(s0: XState, d: XHit, p: ToolPointer): XState {
-    const l = this.toLocal(p, s0);
+    let l = this.toLocal(p, s0);
     const W0 = this.w * s0.sx;
     const H0 = this.h * s0.sy;
+    if (s0.warp) {
+      // a distorted box's handles aren't where a plain box's are: drag relative to where this one started
+      const at = this.toLocal(this.handlePos(d.hx, d.hy, s0), s0);
+      l = { x: l.x + (d.hx * W0) / 2 - at.x, y: l.y + (d.hy * H0) / 2 - at.y };
+    }
     let L = -W0 / 2;
     let R = W0 / 2;
     let T = -H0 / 2;
@@ -401,12 +739,16 @@ export class TransformTool extends Tool {
         else T = B - H;
       }
     }
-    const mx = (L + R) / 2;
-    const my = (T + B) / 2;
+    // the new middle, skewed and turned back into the document
+    const lx = (L + R) / 2;
+    const ly = (T + B) / 2;
+    const mx = lx + (s0.kx ?? 0) * ly;
+    const my = (s0.ky ?? 0) * lx + ly;
     const c = Math.cos(s0.angle);
     const n = Math.sin(s0.angle);
     const nz = (v: number) => (Math.abs(v) < 0.001 ? 0.001 : v);
     return {
+      ...s0,
       cx: s0.cx + mx * c - my * n,
       cy: s0.cy + mx * n + my * c,
       sx: nz((R - L) / this.w),
@@ -416,11 +758,24 @@ export class TransformTool extends Tool {
   }
 
   up() {
+    const d = this.drag;
     this.drag = null;
+    if (!d || !this.live || !this.st.warp) return;
+    // a distorted box that came out a parallelogram is plain again (its skew shows in the fields); a big one drawn
+    // coarsely while dragging is drawn properly now
+    const plain = this.unwarped(this.st);
+    if (plain) {
+      this.st = plain;
+      this.update();
+    } else if (this.warpCoarse) this.drawWarp();
   }
 
   keyDown(e: KeyboardEvent) {
     if (!this.live) return false;
+    if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt' || e.key === 'Shift') {
+      this.hoverWith(e);
+      return false;
+    }
     if (e.key === 'Enter') {
       this.end(true);
       return true;
@@ -438,6 +793,11 @@ export class TransformTool extends Tool {
       this.update();
       return true;
     }
+    return false;
+  }
+
+  keyUp(e: KeyboardEvent) {
+    if (e.key === 'Control' || e.key === 'Meta' || e.key === 'Alt' || e.key === 'Shift') this.hoverWith(e);
     return false;
   }
 
@@ -483,8 +843,16 @@ export class TransformTool extends Tool {
       const wasText = layer.kind === 'text';
       // the tool's matrix maps the lifted pixels; transformLayer wants doc coords to doc coords
       const m = multiply(this.matrix(), [1, 0, 0, 1, -this.ox, -this.oy]);
+      // Edit › Transform's commands name their step as Photoshop does
+      const label = this.mode === 'free' ? 'Free Transform' : MODE_LABELS[this.mode];
+      const icon = this.mode === 'free' ? 'transform' : this.mode;
       try {
-        transformLayer(doc, layer, m, this.interp, 'Free Transform', 'transform');
+        // distorted and in perspective, or slanted the Pixel art (clean) way, it goes through warpLayer
+        if (this.st.warp) {
+          const h = multiplyH(this.homography(), [1, 0, -this.ox, 0, 1, -this.oy, 0, 0, 1]);
+          warpLayer(doc, layer, { kind: 'projective', h, smooth: this.interp === 'bicubic' }, label, icon);
+        } else if (this.cleanSkew()) warpLayer(doc, layer, { kind: 'skew', m } satisfies Warp, label, icon);
+        else transformLayer(doc, layer, m, this.interp, label, icon);
         if (wasText) toast('The type layer was converted to pixels.');
       } catch (err) {
         toast((err as Error).message, 'error');
@@ -518,6 +886,12 @@ export class TransformTool extends Tool {
     this.artFrame = 0;
     this.art = null;
     this.artMask = null;
+    if (this.warpFrame) cancelAnimationFrame(this.warpFrame);
+    this.warpFrame = 0;
+    this.warpSrc = null;
+    this.warpCoarse = false;
+    this.mode = 'free';
+    this.hint = FREE_HINT;
   }
 }
 
