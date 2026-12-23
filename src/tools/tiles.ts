@@ -5,7 +5,7 @@ import { createCanvas } from '../core/canvas';
 import type { Doc } from '../core/doc';
 import { intersect, union, type Rect } from '../core/geom';
 import type { RasterLayer } from '../core/layer';
-import { cellAt, cellKey, cellRect, gridValue, renderTile, TILE_FLIP_X, TILE_FLIP_Y, TILE_INDEX, type Tilemap } from '../core/tilemap';
+import { cellAt, cellKey, cellRect, cellsBox, gridValue, renderTile, TILE_FLIP_X, TILE_FLIP_Y, TILE_INDEX, type Tilemap } from '../core/tilemap';
 import { loadedKey, TileStampEntry } from '../core/tilesync';
 import { toast } from '../ui/feedback';
 import { h } from '../ui/dom';
@@ -120,7 +120,8 @@ export class TileStampTool extends Tool {
       toast(tm.tiles.length ? `This tileset has no tile ${this.tile}. Pick one in the Tileset panel.` : 'This tileset has no tiles yet. Draw on the layer to make some.');
       return;
     }
-    l.ensureCovers(doc.rect);
+    // whole cells, past the canvas edge too: a tile stamped there is kept whole (as Aseprite keeps it)
+    l.ensureCovers(cellsBox(tm, doc.rect));
     this.stroke = {
       doc,
       layer: l,

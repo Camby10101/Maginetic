@@ -76,6 +76,13 @@ export function cellRect(tm: Tilemap, col: number, row: number): Rect {
   return { x: tm.ox + col * tm.tileW, y: tm.oy + row * tm.tileH, w: tm.tileW, h: tm.tileH };
 }
 
+/** The box of the whole cells a doc rect (not empty) overlaps. */
+export function cellsBox(tm: Tilemap, r: Rect): Rect {
+  const a = cellAt(tm, r.x, r.y);
+  const b = cellAt(tm, r.x + r.w - 1, r.y + r.h - 1);
+  return { x: tm.ox + a.col * tm.tileW, y: tm.oy + a.row * tm.tileH, w: (b.col - a.col + 1) * tm.tileW, h: (b.row - a.row + 1) * tm.tileH };
+}
+
 interface Range {
   c0: number;
   r0: number;
@@ -354,19 +361,24 @@ export function reconcile(tm: Tilemap, checks: readonly CelCheck[], live?: Reado
   const hinted = new Set<number>();
   for (const ch of checks) for (const v of ch.hints?.values() ?? []) hinted.add(v & TILE_INDEX);
 
-  // Manual mode: the tiles being edited, and the edited cells (which already show the result, mostly)
+  // Manual mode: the tiles being edited, and the edited cells' pixels (which already show the result, mostly)
   const work = new Map<number, Uint32Array>();
-  const edited = new Map<string, Map<number, { px: Uint32Array; x0: number; y0: number; x1: number; y1: number }>>();
+  const edited = new Map<string, Map<number, Uint32Array>>();
 
-  /** Whether the cell pixels px show value v within the part (x0..x1, y0..y1) the cel covers. */
-  const shows = (px: Uint32Array, v: number, src: (t: number) => Uint32Array | null, x0: number, y0: number, x1: number, y1: number) => {
+  /**
+   * Whether the cell pixels px show value v. The whole cell counts: px is clear where the cel does not
+   * reach, so a cell cut by the cel's edge shows a tile only if the tile is clear past that edge (else
+   * the tile would hold pixels the layer has not got: a tile stamped past the canvas, a layer moved or
+   * cropped by part of a tile).
+   */
+  const shows = (px: Uint32Array, v: number, src: (t: number) => Uint32Array | null) => {
     const t = v & TILE_INDEX;
     const tile = t > 0 && t <= tiles.length ? src(t) : null;
     const fx = (v & TILE_FLIP_X) !== 0;
     const fy = (v & TILE_FLIP_Y) !== 0;
-    for (let y = y0; y < y1; y++) {
+    for (let y = 0; y < th; y++) {
       const sy = fy ? th - 1 - y : y;
-      for (let x = x0; x < x1; x++) {
+      for (let x = 0; x < tw; x++) {
         const want = tile ? tile[sy * tw + (fx ? tw - 1 - x : x)] : 0;
         if (px[y * tw + x] !== want) return false;
       }
@@ -448,12 +460,12 @@ export function reconcile(tm: Tilemap, checks: readonly CelCheck[], live?: Reado
         const old = valueAt(ch.key, col, row);
         if (how === 'place') {
           const hint = ch.hints?.get(cellKey(col, row));
-          if (hint !== undefined && shows(px, hint, now, x0, y0, x1, y1)) {
+          if (hint !== undefined && shows(px, hint, now)) {
             set(ch.key, col, row, hint);
             continue;
           }
         }
-        if (shows(px, old, before, x0, y0, x1, y1)) continue;
+        if (shows(px, old, before)) continue;
         const t = old & TILE_INDEX;
         const cell = { key: ch.key, col, row, px, x0, y0, x1, y1, old };
         if (tm.mode === 'manual' && how === 'edit' && t > 0 && t <= orig.length) paint.push(cell);
@@ -480,7 +492,7 @@ export function reconcile(tm: Tilemap, checks: readonly CelCheck[], live?: Reado
     }
     let m = edited.get(key);
     if (!m) edited.set(key, (m = new Map()));
-    m.set(cellKey(col, row), { px, x0, y0, x1, y1 });
+    m.set(cellKey(col, row), px);
   }
   for (const { key, col, row, px, old } of fresh) set(key, col, row, derive(px, old));
 
@@ -505,7 +517,7 @@ export function reconcile(tm: Tilemap, checks: readonly CelCheck[], live?: Reado
         if (!work.has(v & TILE_INDEX)) continue;
         const e = edited.get(key)?.get(k);
         const { col, row } = cellOfKey(k);
-        if (e && shows(e.px, v, now, e.x0, e.y0, e.x1, e.y1)) continue;
+        if (e && shows(e, v, now)) continue;
         writes.push({ key, col, row });
       }
     }
