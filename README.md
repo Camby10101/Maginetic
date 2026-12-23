@@ -187,4 +187,4 @@ npm run dist       # builds the Windows installer into release/
 
 ### Releasing
 
-Push a version tag (for example `v0.5.0`) that matches `version` in `package.json`. The **Release** workflow builds the installer on Windows and attaches it to a GitHub release for that tag. Running the workflow by hand builds the installer as a downloadable artifact without publishing anything.
+Push a version tag (for example `v0.6.0`) that matches `version` in `package.json`. The **Release** workflow builds the installer on Windows and attaches it to a GitHub release for that tag. Running the workflow by hand builds the installer as a downloadable artifact without publishing anything.
