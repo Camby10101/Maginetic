@@ -4,6 +4,7 @@ import { Compositor } from './compositor';
 import { Emitter, uid } from './events';
 import { intersect, type Mat, type Rect } from './geom';
 import { mirrorSliceFrames, remapSlices, slicesAfterDelete, slicesAfterInsert, type Slice } from './slices';
+import type { Guide } from './guides';
 import {
   capturePixels,
   FnEntry,
@@ -94,6 +95,8 @@ export interface DocEvents extends Record<string, unknown> {
   frames: void;
   /** Slices were added, removed or changed. */
   slices: void;
+  /** Guides were added, moved or removed. */
+  guides: void;
 }
 
 /** One animation frame. Layers keep their pixels for it in their cels, keyed by `id`. */
@@ -164,6 +167,8 @@ export interface DocState {
   frameIndex: number;
   tags: Tag[];
   slices: Slice[];
+  /** Left out by states made before guides existed: those keep the document's guides as they are. */
+  guides?: Guide[];
 }
 
 /** A deep copy of slices, so history states never share keys with the document. */
@@ -233,6 +238,8 @@ export class Doc {
   tags: Tag[] = [];
   /** Named boxes a game reads back: hitboxes, hurtboxes, pivots, 9-slice panels. Their keys follow the frames. */
   slices: Slice[] = [];
+  /** Guides across the canvas (see guides.ts): the document's, not a frame's. Change them through setGuides. */
+  guides: Guide[] = [];
   /** The frame whose cels the layers hold right now (it differs from the current one only inside withFrame). */
   private loaded: string;
   /** True while the layers hold another frame for a moment (rendering thumbnails, onion skins, exports). */
@@ -1094,6 +1101,7 @@ export class Doc {
       frameIndex: this.frameIndex,
       tags: this.tags.map((t) => ({ ...t })),
       slices: cloneSlices(this.slices),
+      guides: this.guides.map((g) => ({ ...g })),
       layers: this.layers.map((layer) => {
         const s: LayerSnapshot = {
           layer,
@@ -1130,6 +1138,7 @@ export class Doc {
     this.frameIndex = s.frameIndex;
     this.tags = s.tags.map((t) => ({ ...t }));
     this.slices = cloneSlices(s.slices);
+    if (s.guides) this.guides = s.guides.map((g) => ({ ...g }));
     this.loaded = this.frames[this.frameIndex].id;
     this.stampAll++;
     this.layers = s.layers.map((ls) => {
@@ -1159,6 +1168,7 @@ export class Doc {
     this.events.emit('frames', undefined);
     this.events.emit('frame', undefined);
     this.events.emit('slices', undefined);
+    this.events.emit('guides', undefined);
   }
 
   /**
@@ -1176,6 +1186,7 @@ export class Doc {
     this.events.emit('frames', undefined);
     this.events.emit('frame', undefined);
     this.events.emit('slices', undefined);
+    this.events.emit('guides', undefined);
     if (bytes === undefined) {
       // canvases the operation made: the after state's, counting each once
       const seen = new Set<HTMLCanvasElement>();
