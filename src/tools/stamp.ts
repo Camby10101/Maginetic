@@ -1,7 +1,7 @@
 // The custom brush as the brush, pencil, spray and eraser stamp it: in its set's colour mode (or tinted), turned for
 // each symmetry image, with a preview under the pointer; and the stamps a stroke picks from when its set is picked at
 // random, in order or back and forth.
-import { activeBrush, brushOrient, paintPixels } from '../app/brushes';
+import { activeBrush, brushOrient, paintKey, paintPixels } from '../app/brushes';
 import type { BrushSet, LibBrush } from '../core/brushlib';
 import { brushFrame } from '../core/brushlib';
 import { orientPixels, tintPixels, type BrushPixels } from '../core/brushes';
@@ -80,7 +80,7 @@ export function currentStamp(tint: RGB | null): Stamp | null {
 
 /** Frame k of a brush as a stamp, painted in its set's colour mode (or flat, the shape alone) and turned. */
 function stampOf(b: LibBrush, k: number, set: BrushSet, flat: boolean, fg: RGB, o: number): Stamp {
-  const paint = flat ? 'flat' : set.color === 'own' ? 'own' : `${set.color}:${toHex(fg)}`;
+  const paint = flat ? 'flat' : paintKey(set, fg);
   return cached(`${b.id}|${k}|${o}|${paint}`, () => orientPixels(paintPixels(brushFrame(b, k), set, fg, flat), o));
 }
 

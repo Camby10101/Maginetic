@@ -3,7 +3,7 @@
 // run. Library changes are settings, not document edits: they are kept straight away and are not undone.
 import { brushFrame, brushPaint, cleanName, DEFAULT_STROKE, setBytes, uniqueName, validStroke, type BrushSet, type LibBrush, type StrokeSettings } from '../core/brushlib';
 import { cropPixels, decodeBrush, MAX_BRUSH_SIDE, opaqueBounds, type BrushPixels } from '../core/brushes';
-import type { RGB } from '../core/color';
+import { toHex, type RGB } from '../core/color';
 import { uid } from '../core/events';
 import { layerPixelsDocSpace } from '../core/floodfill';
 import { intersect } from '../core/geom';
@@ -14,6 +14,7 @@ import { confirmDialog } from '../ui/dialog';
 import { toast } from '../ui/feedback';
 import type { App } from './app';
 import { runCommand } from './commands';
+import { currentRampLookup } from './ramps';
 import { saveSettings, settings } from './settings';
 import { STARTER_VERSION, starterSets } from './starterbrushes';
 
@@ -82,7 +83,19 @@ export const hasCustomBrush = () => !!activeBrush();
 
 /** The pixels a brush paints with in its set's colour mode (`flat` for masks and the eraser: the shape alone, in black). */
 export function paintPixels(p: BrushPixels, set: BrushSet, fg: RGB, flat: boolean): BrushPixels {
-  return flat ? brushPaint(p, 'tint', { r: 0, g: 0, b: 0 }) : brushPaint(p, set.color, fg);
+  return flat ? brushPaint(p, 'tint', { r: 0, g: 0, b: 0 }) : brushPaint(p, set.color, fg, set.color === 'ramp' ? currentRampLookup() : null);
+}
+
+/**
+ * What a stamp painted in a set's colour mode depends on besides the brush: nothing for its own colours, the
+ * foreground colour for a tint, and for a ramp that and the ramp it is in (the stamps are cached by it).
+ */
+export function paintKey(set: BrushSet, fg: RGB): string {
+  if (set.color === 'own') return 'own';
+  if (set.color !== 'ramp') return `${set.color}:${toHex(fg)}`;
+  const ramps = currentRampLookup();
+  const hit = ramps.find(fg);
+  return `ramp:${toHex(fg)}:${hit ? ramps.ramps[hit.ramp].map(toHex).join('') : 'free'}`;
 }
 
 /** The brush, pencil and eraser options show the brush, and its outline follows the pointer: tell them. */

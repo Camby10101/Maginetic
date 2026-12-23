@@ -2,19 +2,24 @@
 // among them, how they are coloured and how they go down along a stroke. Pure: storage lives in io/brushstore.ts
 // and the active brush in app/brushes.ts.
 import { MAX_BRUSH_SIDE, tintPixels, type BrushPixels } from './brushes';
-import type { RGB } from './color';
+import { unpackRGB, type RGB } from './color';
+import { shadeColor, toOklab, type RampLookup } from './ramp';
 import type { AlignMode, PickMode, TurnMode } from './tips';
 
 /**
- * How a set's brushes are coloured: in their own colours, or tinted with the foreground colour (shape and
- * transparency kept). A ramp mode (the brush's colours mapped onto the foreground colour's ramp) is to come: it is
- * one more entry here and in COLOR_MODES, and one more case in brushPaint.
+ * How a set's brushes are coloured: in their own colours, tinted with the foreground colour (shape and transparency
+ * kept), or in the foreground colour's ramp (their shades moved onto it, see rampPixels).
  */
-export type ColorMode = 'own' | 'tint';
+export type ColorMode = 'own' | 'tint' | 'ramp';
 
 export const COLOR_MODES: { value: ColorMode; label: string; tip: string }[] = [
   { value: 'own', label: 'Own colors', tip: 'The brush paints in its own colors' },
   { value: 'tint', label: 'Tint', tip: 'The brush paints in the foreground color, keeping its shape and transparency' },
+  {
+    value: 'ramp',
+    label: 'Ramp',
+    tip: "The brush paints in the foreground color's ramp (a row of the Swatches panel): the color it uses most becomes the foreground color, and its lighter and darker colors the ones beside it",
+  },
 ];
 
 export const PICK_MODES: { value: PickMode; label: string; tip: string }[] = [
@@ -149,14 +154,66 @@ export function brushFrame(b: LibBrush, k = 0): BrushPixels {
   return { width: b.w, height: b.h, data: b.frames[((k % n) + n) % n] };
 }
 
-/** The pixels a brush paints with in a colour mode: its own, or every pixel the foreground colour. */
-export function brushPaint(p: BrushPixels, mode: ColorMode, fg: RGB): BrushPixels {
+/**
+ * The pixels a brush paints with in a colour mode: its own, every pixel the foreground colour, or its shades on the
+ * foreground colour's ramp (`ramps` are the palette's; without them, or for a colour in none, the shades are free).
+ */
+export function brushPaint(p: BrushPixels, mode: ColorMode, fg: RGB, ramps: RampLookup | null = null): BrushPixels {
   switch (mode) {
     case 'tint':
       return tintPixels(p, fg.r, fg.g, fg.b);
+    case 'ramp':
+      return rampPixels(p, fg, ramps);
     default:
       return p;
   }
+}
+
+/** Brush colours this close in OKLab lightness count as one shade when they are ranked. */
+const SAME_SHADE = 0.03;
+
+/**
+ * The brush in the foreground colour's ramp (a row of the Swatches panel): its colours ranked dark to light, the
+ * colour it uses most painted in the foreground colour and each other one as many places along the ramp as it ranks
+ * above or below that one, stopping at the ramp's ends. With the foreground colour in no ramp, each place is a free
+ * shade of it instead (lighter ones turning warm, darker ones cool). Transparency is kept.
+ */
+export function rampPixels(p: BrushPixels, fg: RGB, ramps: RampLookup | null): BrushPixels {
+  const d = p.data;
+  const out = new Uint8ClampedArray(d);
+  const count = new Map<number, number>();
+  for (let i = 0; i < d.length; i += 4) {
+    if (!d[i + 3]) continue;
+    const k = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2];
+    count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  if (!count.size) return { width: p.width, height: p.height, data: out };
+  const shades = [...count.keys()].map((k) => ({ k, L: toOklab(unpackRGB(k))[0] })).sort((a, b) => a.L - b.L);
+  const rank = new Map<number, number>();
+  let r = 0;
+  shades.forEach((s, i) => {
+    if (i && s.L - shades[i - 1].L > SAME_SHADE) r++;
+    rank.set(s.k, r);
+  });
+  let base = shades[0].k;
+  for (const [k, n] of count) if (n > count.get(base)!) base = k;
+  const memo = new Map<number, RGB>();
+  const at = (off: number): RGB => {
+    let c = memo.get(off);
+    if (c) return c;
+    c = ramps?.step(fg, off) ?? fg;
+    if (!ramps?.find(fg)) for (let i = 0; i < Math.abs(off); i++) c = shadeColor(c, off > 0 ? 1 : -1);
+    memo.set(off, c);
+    return c;
+  };
+  for (let i = 0; i < d.length; i += 4) {
+    if (!d[i + 3]) continue;
+    const c = at(rank.get((d[i] << 16) | (d[i + 1] << 8) | d[i + 2])! - rank.get(base)!);
+    out[i] = c.r;
+    out[i + 1] = c.g;
+    out[i + 2] = c.b;
+  }
+  return { width: p.width, height: p.height, data: out };
 }
 
 /** A name not yet used among `taken`: the name itself, or with a number after it ("Grass 2"). */
