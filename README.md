@@ -9,6 +9,7 @@ A photo editor for Windows with a neat pixel-styled interface. It covers the Pho
 **Editing**
 - Layers with opacity, 17 blend modes, locks and drag-to-reorder.
 - Layer masks: paint, invert, disable, apply, or make one from a selection.
+- **Alt+click** a layer's eye to see that layer alone, adjustment layers included, and Alt+click it again to bring the others back as they were, as in Photoshop.
 - Non-destructive adjustment layers: Brightness/Contrast, Levels, Curves, Exposure, Vibrance, Hue/Saturation, Color Balance, Black & White, Photo Filter, Channel Mixer, Invert, Posterize, Threshold and Gradient Map. Each can also be applied directly from the Image menu.
 - Live histogram, Auto Tone and Auto Contrast.
 - Text layers that stay editable until you rasterize them.
@@ -64,6 +65,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - Layers can have their own pixels on each frame, or show the same pixels on every frame (**Layer → Same on All Frames**), which suits backgrounds.
 - Filters and adjustments can be applied to a layer on every frame at once.
 - **Export Sprite Sheet** lays the frames out in a row, a column, a grid, one row per tag, or **packed** close together: trimmed to what is drawn, with repeated frames stored once and edges extruded, so a game that smooths the sheet doesn't pick up colours from the next frame. Any whole-number scale, with spacing and borders. A data file comes with it: JSON in the Aseprite format, or a Godot SpriteFrames resource (see **Game art**).
+- **Ignore empty frames** leaves frames with nothing visible off the sheet. The data file then numbers only the frames on the sheet (`0`, `1`, `2` …, in order), and each tag spans the frames it has left. **Power-of-two size** pads the sheet to widths and heights such as 64, 128 or 256 px for engines and older graphics cards that need them; the extra space is left empty, and the data file gives the padded size. Both work with every layout, and the dialog keeps them for next time.
 - **Export Animation** as an animated GIF or an animated PNG (full transparency and every colour), with a preview, looping forever or played once.
 - **Import Sprite Sheet** cuts a sheet into frames, and animated GIFs and PNGs open as frames with their timings.
 
@@ -74,10 +76,12 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - **New Character** can put the **base body** under a side-view character, posed for idle and walk and standing for every other move, feet on the ground line, to draw over. It sits on a locked reference layer, so it never exports.
 
 **Files**
-- Opens PNG, JPEG, WebP, GIF, BMP, ICO, AVIF, PSD and Aseprite files. Animated GIFs and PNGs open with all their frames.
+- Opens PNG, JPEG, WebP, GIF, BMP, ICO, AVIF, QOI, PSD and Aseprite files. Animated GIFs and PNGs open with all their frames.
 - Saves `.mgn` projects with every layer, mask, adjustment, frame, tag and slice.
 - PSD and Aseprite import and export.
-- Export to PNG, PNG-8, JPEG or WebP at any scale.
+- Export to PNG, PNG-8, JPEG, WebP or QOI at any scale.
+- **QOI** (the Quite OK Image format) is lossless, keeps transparency and loads quickly in games and tools that read it. Opaque images are saved with three channels, others with four, and a QOI file in linear light stays marked as linear when you export it again.
+- **Edit → New Document from Selection** makes a new document from the selected part of the current layer, or with **(Merged)** from everything that shows.
 - Autosave with crash recovery.
 - Drag and drop files onto the window.
 
@@ -85,6 +89,9 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - Four themes: Studio (dark, default), Retro, Mono and Neon.
 - Dockable panels: Color, Swatches, Navigator, Animation Preview, Histogram, Layers and History.
 - **Command Palette** (`Ctrl+Shift+P`) runs any menu command by typing part of its name.
+- The Command Palette also finds commands by their shortcut: type `ctrl+shift+s`, `shift f1` or `alt+n`, or just `ctrl+shift` to see every shortcut with those keys.
+- Number fields take sums: type `32*2`, `100/3` or `(8+8)*2`, or `+8` and `-8` to add to or take from the value. Enter or leaving the field applies it, rounded as the field shows numbers; Escape, or anything that isn't a number, puts the value back.
+- Colours as hex codes: right-click the foreground or background colour, in the toolbox or the Color panel, to copy its hex code or paste one such as `#1a2b3c` (an alpha part, as in `#1a2b3c80`, is left out). Swatches copy their code from their menu, **Paste Hex Code as New Swatch** in the Swatches menu adds every code on the clipboard to My Swatches, and the filter box finds swatches by their code (`#1a` for codes that start with 1a). The Command Palette has the same commands.
 - Familiar Photoshop-style shortcuts. Press **F1** in the app for the full list, or **Shift+F1** for the Tutorials.
 
 ## Install
@@ -148,7 +155,7 @@ npm run dev        # the editor in a browser at http://localhost:5173
 npm run dev:app    # the editor in Electron, with hot reload
 npm test           # unit tests
 npm run typecheck
-npm run build && npm run test:e2e   # launches the built app: core flow, crash recovery, animation, game art, sprite tools and tutorials
+npm run build && npm run test:e2e   # launches the built app: core flow, crash recovery, animation, game art, sprite tools, tutorials and files
 npm run dist       # builds the Windows installer into release/
 ```
 
@@ -163,7 +170,7 @@ npm run dist       # builds the Windows installer into release/
 | `src/ui` | The interface: shell, panels, dialogs, menus, widgets and pixel icons. |
 | `src/app` | App state, commands, menus, shortcuts, files, clipboard and settings. |
 | `src/learn` | The Tutorials: the lessons, their pixel art (`art/*.json`, in the Resurrect 64 palette) and the starter characters. |
-| `src/io` | File formats (`.mgn`, PSD, Aseprite, PNG-8, GIF and animated PNG, sprite sheets, Godot, Tiled and BMFont) and autosave. |
+| `src/io` | File formats (`.mgn`, PSD, Aseprite, PNG-8, QOI, GIF and animated PNG, sprite sheets, Godot, Tiled and BMFont) and autosave. |
 | `electron` | The Electron main process and preload bridge. |
 | `build` | Installer resources (icons, wizard artwork, NSIS script). |
 | `tests` | Unit tests (Vitest) and the Electron smoke test. |
