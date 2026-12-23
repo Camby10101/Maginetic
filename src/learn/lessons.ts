@@ -98,8 +98,8 @@ export const LESSONS: Lesson[] = [
       {
         title: 'Use few colours',
         text: [
-          'Work from a small palette: a few **ramps** of 3 to 5 colours, one ramp for each material (skin, hair, cloth, metal). Fewer colours make a sprite read clearly and keep a whole game looking like one world.',
-          'These are all the colours in the hero. Swatches has ready-made palettes such as Resurrect 64, which these tutorials use, and you can load any palette from Lospec.',
+          'Work from a small palette: a few **ramps** of 3 to 6 colours, one ramp for each material (skin, hair, cloth, metal). Fewer colours make a sprite read clearly and keep a whole game looking like one world.',
+          'These are all the colours in the hero, each row running from dark to light. Swatches has ready-made palettes such as Resurrect 64, which these tutorials use, and you can load any palette from Lospec.',
         ],
         figures: [
           { art: 'hero-stage-5-final', caption: 'The hero' },
@@ -137,7 +137,7 @@ export const LESSONS: Lesson[] = [
       {
         title: 'Curves that flow',
         text: [
-          'In a curve the steps should grow or shrink steadily, such as 1, 1, 2, 3, 4, 6, never jump about such as 1, 2, 1, 3, 2, 6. Draw the curve freely, then look along it and fix the steps that break the pattern.',
+          'In a curve the steps should grow or shrink steadily, such as 1, 1, 1, 2, 2, 3, 4, 6, never jump about such as 1, 2, 1, 1, 3, 2, 6, 4. Draw the curve freely, then look along it and fix the steps that break the pattern.',
           'Changing one or two pixels is usually enough. Zoom out now and then: jaggies are easier to spot at the size the player sees.',
         ],
         figures: [
@@ -272,7 +272,8 @@ export const LESSONS: Lesson[] = [
       {
         title: 'Outline a layer in one go',
         text: [
-          '**Pixel › Outline** draws a clean 1-pixel outline round everything on a layer, in the foreground colour. Put it on its own layer underneath to keep it separate, then recolour parts by hand.',
+          '**Pixel › Outline** draws a clean 1-pixel outline round everything on a layer, in the foreground colour. Leave **Include corners** off, or the diagonals come out doubled.',
+          'To keep the outline on its own layer, duplicate the layer, outline the copy and move it underneath. Then recolour parts of it by hand.',
         ],
         figures: [
           { art: 'hero-no-outline', caption: 'Before' },
@@ -294,7 +295,7 @@ export const LESSONS: Lesson[] = [
       {
         title: 'Anti-aliasing by hand',
         text: [
-          'Anti-aliasing puts in-between colours at the steps of a line or curve, so it looks smoother from a distance. In pixel art you place them by hand, one or two per step, only where a step looks harsh.',
+          'Anti-aliasing puts in-between colours at the steps of a line or curve, so it looks smoother from a distance. In pixel art you place them by hand, only where a step looks harsh: a few per step, more on longer steps, fading from the outline colour into the fill.',
         ],
         figures: [
           { art: 'aa-curve-none', caption: 'Without' },
@@ -312,7 +313,7 @@ export const LESSONS: Lesson[] = [
       {
         title: 'Dithering',
         text: [
-          '**Dithering** mixes two colours in a pattern, often a checkerboard, so they read as a colour in between. It turns hard bands into a smooth gradient without adding colours, which suits skies, big backgrounds and retro looks.',
+          '**Dithering** mixes two colours in a pattern, often a checkerboard, so they read as a colour in between. It softens the edges between bands and fakes in-between colours without adding any, which suits skies, big backgrounds and retro looks.',
           'In small sprites it usually just looks noisy. The Pencil’s **Dither** inks in the options bar paint the patterns for you.',
         ],
         figures: [
@@ -332,7 +333,7 @@ export const LESSONS: Lesson[] = [
         title: 'Block in the shape',
         text: [
           'Start with the silhouette in one flat colour: the big shapes of the head, body, arms and legs. A good silhouette reads on its own, so check it before adding any detail.',
-          'Game characters are often “chibi”: a big head about as tall as the body, which leaves room for a readable face.',
+          'Game characters are often “chibi”: a big head, here about two-thirds the height of the body, which leaves room for a readable face.',
         ],
         figures: [{ art: 'hero-stage-1-silhouette', caption: 'The silhouette' }],
         try: [{ label: 'New Character…', command: 'file.newCharacter' }],
@@ -383,7 +384,7 @@ export const LESSONS: Lesson[] = [
       {
         title: 'Highlights and polish',
         text: [
-          'Last, add the highlights (a shine on the hair and the blade), soften the outline where the light hits it, and clean up any jaggies or stray pixels. Then look at it at actual size and in the Value Check once more.',
+          'Last, add the highlights (a shine on the hair and the blade), deepen the darkest shadows, soften the outline where the light hits it, put a soft shadow on the ground and clean up any jaggies or stray pixels. Then look at it at actual size and in the Value Check once more.',
         ],
         figures: [
           { art: 'hero-stage-4-shadows', caption: 'Before' },
@@ -434,14 +435,14 @@ export const LESSONS: Lesson[] = [
       {
         title: 'Walk: the key poses',
         text: [
-          'A step has four key poses: **contact** (the front heel touches down), **down** (the weight lands, the body is lowest), **passing** (one leg passes the other) and **up** (pushing off, the body is highest). Do them for one step, then again with the legs swapped.',
+          'A step has four key poses: **contact** (the front foot touches down), **down** (the weight lands, the body is lowest), **passing** (one leg passes the other) and **up** (pushing off, the body is highest). Do them for one step, then again with the legs swapped.',
         ],
         figures: [{ art: 'hero-walk', strip: true, caption: 'Eight frames: two steps' }],
       },
       {
         title: 'Play it',
         text: [
-          'Play the walk and watch the head bob: down on contact, up on passing. Arms swing against the legs.',
+          'Play the walk and watch the head bob: lowest on the down frames, highest on the up frames. Arms swing against the legs.',
           '**Onion skin** (`F3`) shows the frames before and after, tinted, behind the one you are drawing, so you can space the poses evenly.',
         ],
         figures: [{ art: 'hero-walk', play: true, caption: 'The walk cycle' }],
@@ -514,7 +515,7 @@ export const LESSONS: Lesson[] = [
         title: 'Read at a glance',
         text: [
           'Items are tiny and seen in a hurry, so make each one unmistakable: a bold silhouette, a dark outline, a clear light source and one bright highlight.',
-          'Give each kind of item its own main colour, so players learn them by colour alone: red for health, blue for magic, gold for treasure.',
+          'Give each kind of item its own main colour, so players learn them by colour alone: red for health, blue for magic, green for gems and gold for coins.',
         ],
         figures: [
           { art: 'item-sword', caption: 'Sword' },
@@ -601,7 +602,7 @@ export const LESSONS: Lesson[] = [
         title: 'Layers of depth',
         text: [
           'A side-scrolling background is a few layers that scroll at different speeds: **parallax**. The far layers move slowest, so the scene seems deep.',
-          'Things far away are lighter, bluer and less detailed, because of the air between; near things are darker, warmer and sharper.',
+          'Air between you and far things makes them paler, bluer, lower in contrast and less detailed. Near things have stronger colour, more contrast and sharper detail.',
         ],
         figures: [
           { art: 'scene-forest', only: ['Sky', 'Far hills'], caption: 'The far layers' },
