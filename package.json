@@ -1,7 +1,7 @@
 {
   "name": "maginetic",
   "productName": "Maginetic",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "A pixel-styled photo editor with a pixel-art toolkit",
   "author": "Camby10101",
   "private": true,
