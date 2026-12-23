@@ -212,7 +212,7 @@ async function addStarterSets(all: boolean): Promise<number> {
   return n;
 }
 
-/** Brushes › Restore Starter Brushes: puts back the starter sets that were deleted. */
+/** Restore Starter Brushes (Brushes panel menu): puts back the starter sets that were deleted. */
 export async function restoreStarterBrushes() {
   await whenLoaded;
   const n = await addStarterSets(true);
@@ -389,7 +389,7 @@ export async function deleteBrushSet(id: string) {
   const n = set.brushes.length;
   const r = await confirmDialog({
     title: 'Delete Brush Set',
-    message: `Delete the set "${set.name}"${n ? ` and its ${n} brush${n === 1 ? '' : 'es'}` : ''}? This can't be undone.${set.starter ? ' Brushes › Restore Starter Brushes brings starter sets back.' : ''}`,
+    message: `Delete the set "${set.name}"${n ? ` and its ${n} brush${n === 1 ? '' : 'es'}` : ''}? This can't be undone.${set.starter ? ' Restore Starter Brushes, in the Brushes panel menu, brings starter sets back.' : ''}`,
     ok: 'Delete',
     danger: true,
     icon: 'trash',
