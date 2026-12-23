@@ -6,9 +6,11 @@ import { mirrorArea, mirrorPixel, symmetryOrients } from '../../src/core/symmetr
 
 // the painting tools load UI modules that listen on the window when they load
 let paint: typeof import('../../src/tools/paint');
+let stamps: typeof import('../../src/tools/stamp');
 beforeAll(async () => {
   vi.stubGlobal('window', { addEventListener() {}, removeEventListener() {} });
   paint = await import('../../src/tools/paint');
+  stamps = await import('../../src/tools/stamp');
 });
 afterAll(() => {
   vi.unstubAllGlobals();
@@ -65,6 +67,32 @@ describe('pencil symmetry', () => {
     const { px, ctx } = pixelCtx();
     new paint.PixelPlotter(ctx, { size: 2, shape: 'square', pixelPerfect: false, ink: 'normal' }, '#000000', { width: 16, height: 16 } as Doc, () => {}, null).point(0, 0);
     expect([...px].sort()).toEqual(['0,0', '0,1', '1,0', '1,1', '14,0', '14,1', '15,0', '15,1']);
+  });
+});
+
+describe('pencil inks with a custom brush', () => {
+  it('keeps the brush alpha on the background colour of the two-colour dither', () => {
+    settings.symmetry = 'off';
+    // a 2 × 1 brush: an opaque pixel, then a half-transparent one
+    const st = new stamps.Stamp({ width: 2, height: 1, data: new Uint8ClampedArray([255, 0, 0, 255, 255, 0, 0, 128]) });
+    const styles = new Map<string, string>();
+    const ctx = {
+      fillStyle: '',
+      fillRect(x: number, y: number) {
+        styles.set(`${x},${y}`, this.fillStyle);
+      },
+    };
+    const p = new paint.PixelPlotter(ctx as unknown as CanvasRenderingContext2D, { size: 1, shape: 'square', pixelPerfect: false, ink: 'dither2', color2: '#00ff00', stamp: st }, '#0000ff', { width: 16, height: 16 } as Doc, () => {}, null);
+    // both cells of the checker: the brush's second pixel lands on one, then on the other
+    p.point(4, 4);
+    p.point(4, 6);
+    p.point(5, 8);
+    const alphaOf = (s: string | undefined) => Number(/rgba\(.*,([\d.]+)\)$/.exec(s ?? '')?.[1] ?? 1);
+    for (const k of ['5,4', '5,6', '6,8']) expect(alphaOf(styles.get(k)), `${k}: ${styles.get(k)}`).toBeCloseTo(128 / 255, 2);
+    for (const k of ['4,4', '4,6', '5,8']) expect(alphaOf(styles.get(k)), `${k}: ${styles.get(k)}`).toBe(1);
+    // and both colours are there
+    const colours = new Set([...styles.values()].map((s) => s.replace(/,[\d.]+\)$/, ')')));
+    expect(colours).toEqual(new Set(['rgba(255,0,0)', 'rgba(0,255,0)']));
   });
 });
 

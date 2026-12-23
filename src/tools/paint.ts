@@ -3,7 +3,7 @@
 import type { App } from '../app/app';
 import { currentSwatches, settings, toolOptions, type Symmetry } from '../app/settings';
 import { cloneCanvas, createCanvas, scratchCanvas, type CanvasPair } from '../core/canvas';
-import { hsvToRgb, luma, rgbToHsv, toHex, type RGB } from '../core/color';
+import { hsvToRgb, luma, parseHex, rgbToHsv, toHex, type RGB } from '../core/color';
 import { applyStroke } from '../core/compositor';
 import type { Doc, StrokeLive } from '../core/doc';
 import { clamp, inflate, intersect, snapOut, union, type Rect } from '../core/geom';
@@ -569,6 +569,7 @@ export class PixelPlotter {
     }
     // dithered, shaded or wrapping: pixel by pixel, wherever the brush has paint
     const level = DITHER_INKS[ink];
+    const bg = ink === 'dither2' && this.o.color2 ? parseHex(this.o.color2) : null;
     for (let yy = 0; yy < p.height; yy++) {
       for (let xx = 0; xx < p.width; xx++) {
         const i = (yy * p.width + xx) * 4;
@@ -581,13 +582,15 @@ export class PixelPlotter {
           py = mod(py, wrap.h);
         }
         if (level !== undefined && !ditherOn(level, px, py)) continue;
-        const own = `rgba(${p.data[i]},${p.data[i + 1]},${p.data[i + 2]},${(a / 255).toFixed(3)})`;
+        const alpha = (a / 255).toFixed(3);
+        const own = `rgba(${p.data[i]},${p.data[i + 1]},${p.data[i + 2]},${alpha})`;
         if (ink === 'lighten' || ink === 'darken') {
           const c = this.shadeAt(px, py, ink === 'lighten' ? 1 : -1);
           if (!c) continue;
           ctx.fillStyle = c;
         } else if (ink === 'dither2') {
-          ctx.fillStyle = ditherOn(0.5, px, py) ? own : (this.o.color2 ?? own);
+          // the background colour's pixels keep the brush's alpha too, so a soft edge stays soft
+          ctx.fillStyle = ditherOn(0.5, px, py) || !bg ? own : `rgba(${bg.r},${bg.g},${bg.b},${alpha})`;
         } else {
           ctx.fillStyle = own;
         }
