@@ -4783,6 +4783,15 @@ async function palette() {
       const g = gifPalette(await waitForFile(page, gif));
       await page.waitForSelector('.dialog', { state: 'detached' });
       check(g && same(g.colors.slice(0, pal.length), pal) && g.transparent === pal.length, `the GIF's color table is the palette, in its order (${g?.colors.slice(0, pal.length + 1).join(' ')}; transparent ${g?.transparent})`);
+      const sheet = path.join(profile, 'indexed-sheet.png');
+      await answerSave(app, sheet);
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      const ticked = ((await page.locator('.dialog .check', { hasText: 'Indexed PNG with the document' }).getAttribute('class')) ?? '').includes('on');
+      await dialogButton('Export…').click();
+      const s = pngPalette(await waitForFile(page, sheet));
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      check(ticked && same(s.colors.slice(0, pal.length), pal) && s.alphas[pal.length] === 0, `Export Sprite Sheet writes an indexed PNG with the palette, in its order (${s.colors.join(' ')})`);
       const pictures0 = await pictures();
       const ase = path.join(profile, 'indexed.aseprite');
       await answerSave(app, ase);
