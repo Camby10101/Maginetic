@@ -174,7 +174,8 @@ body.busy * {
   min-width: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
+  /* centred while it fits; in a narrow window it shows its start (the document's name), cut at the end */
+  justify-content: safe center;
   color: var(--c-text-dim);
   font-family: var(--font-pixel);
   font-size: 13px;
