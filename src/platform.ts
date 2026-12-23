@@ -37,6 +37,8 @@ interface Bridge {
   lospecPalette(slug: string): Promise<LospecPalette>;
   clipboardReadImage(): Promise<Uint8Array | null>;
   clipboardWriteImage(png: Uint8Array): Promise<boolean>;
+  clipboardReadText(): Promise<string>;
+  clipboardWriteText(text: string): Promise<boolean>;
   appInfo(): Promise<AppInfo>;
   pendingFiles(): Promise<string[]>;
   uninstall(o: { removeData: boolean }): Promise<{ ok: boolean; reason?: string }>;
@@ -63,14 +65,14 @@ const bridge: Bridge | undefined = window.maginetic;
 export const isElectron = !!bridge;
 
 // .apng is an animated PNG under its own name (most are plain .png)
-const IMAGE_EXT = ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif', 'psd', 'mgn', 'aseprite', 'ase'];
+const IMAGE_EXT = ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif', 'qoi', 'psd', 'mgn', 'aseprite', 'ase'];
 
 export const OPEN_FILTERS: FileFilter[] = [
   { name: 'All supported', extensions: IMAGE_EXT },
   { name: 'Maginetic document', extensions: ['mgn'] },
   { name: 'Photoshop', extensions: ['psd'] },
   { name: 'Aseprite', extensions: ['aseprite', 'ase'] },
-  { name: 'Images', extensions: ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif'] },
+  { name: 'Images', extensions: ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif', 'qoi'] },
 ];
 
 /** The plain image types (placing images as layers, importing sheets). */
@@ -238,6 +240,26 @@ export const platform = {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
     } catch {
       /* not allowed; the internal clipboard still works */
+    }
+  },
+
+  /** The clipboard's text ('' when it holds none or can't be read). */
+  async clipboardReadText(): Promise<string> {
+    try {
+      return bridge ? await bridge.clipboardReadText() : await navigator.clipboard.readText();
+    } catch {
+      return '';
+    }
+  },
+
+  /** Puts text on the clipboard; false when that wasn't allowed. */
+  async clipboardWriteText(text: string): Promise<boolean> {
+    try {
+      if (bridge) return await bridge.clipboardWriteText(text);
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
     }
   },
 

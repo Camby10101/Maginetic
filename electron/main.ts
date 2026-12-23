@@ -23,7 +23,7 @@ import { pathToFileURL } from 'node:url';
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const DIST = path.join(__dirname, '..', 'dist');
 const SUPPORTED_EXT = new Set([
-  '.png', '.apng', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.avif', '.psd', '.mgn', '.aseprite', '.ase',
+  '.png', '.apng', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.avif', '.qoi', '.psd', '.mgn', '.aseprite', '.ase',
 ]);
 // Formats the app saves in place, so opening one approves writing back to it.
 const SAVES_IN_PLACE = new Set(['.mgn', '.psd', '.aseprite', '.ase']);
@@ -285,6 +285,14 @@ function registerIpc() {
 
   ipcMain.handle('clipboard:writeImage', async (_e, png: Uint8Array) => {
     await clipboard.write([new ClipboardItem({ 'image/png': new Blob([Buffer.from(png)], { type: 'image/png' }) })]);
+    return true;
+  });
+
+  // text, for colour codes (#1a2b3c)
+  ipcMain.handle('clipboard:readText', async () => (await clipboard.readText()).slice(0, 100_000));
+
+  ipcMain.handle('clipboard:writeText', async (_e, text: string) => {
+    await clipboard.writeText(String(text).slice(0, 10_000));
     return true;
   });
 

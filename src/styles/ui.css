@@ -2165,14 +2165,6 @@ textarea.input {
   max-width: 320px;
 }
 
-.cv-readout {
-  flex: none;
-  min-width: 88px;
-  color: var(--c-text-dim);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
 .gm-bar {
   height: 22px;
   margin: 0 6px;

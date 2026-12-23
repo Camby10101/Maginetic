@@ -158,6 +158,18 @@
   color: inherit;
 }
 
+/* the shortcut that was typed */
+.cmdp-row kbd.hit {
+  color: var(--c-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cmdp-row.on kbd.hit,
+.cmdp-row.off kbd.hit {
+  color: inherit;
+}
+
 .cmdp-empty {
   padding: 14px 12px;
   color: var(--c-text-faint);

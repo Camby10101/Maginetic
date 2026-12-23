@@ -16,11 +16,13 @@ import { decodeImage, encodePNG } from '../../io/formats';
 import { godotSpriteFrames } from '../../io/gamedata';
 import {
   drawSheet,
+  framesWithPixels,
   godotAnimations,
   godotRegions,
   guessFrameSize,
   layoutSheet,
   packSheet,
+  powerOfTwoPlan,
   safeName,
   sequenceNames,
   sheetData,
@@ -116,6 +118,14 @@ function emptyCells(plan: SheetPlan, border: number, gap: number): { x: number; 
   for (let ry = 0; ry < rows; ry++) {
     for (let cx = 0; cx < cols; cx++) if (!taken.has(`${cx},${ry}`)) out.push({ x: border + cx * (w + gap), y: border + ry * (fh + gap), w, h: fh });
   }
+  return out;
+}
+
+/** The space a power-of-two size adds on the right and at the bottom of a sheet. */
+function paddingOf(base: SheetPlan, plan: SheetPlan): { x: number; y: number; w: number; h: number }[] {
+  const out = [];
+  if (plan.width > base.width) out.push({ x: base.width, y: 0, w: plan.width - base.width, h: plan.height });
+  if (plan.height > base.height) out.push({ x: 0, y: base.height, w: base.width, h: plan.height - base.height });
   return out;
 }
 
@@ -235,15 +245,18 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   let exportBtn: HTMLButtonElement | null = null;
 
   const build = () => {
-    const { indices } = framesFor(d, choice);
+    const chosen = framesFor(d, choice).indices;
+    const indices = o.ignoreEmpty ? framesWithPixels(chosen, pixels) : chosen;
     const packed = o.layout === 'packed';
     const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale };
-    plan = packed ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude }) : layoutSheet(indices, d.width, d.height, lay, sheetTags(d));
+    const base = packed ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude, pow2: o.pow2 }) : layoutSheet(indices, d.width, d.height, lay, sheetTags(d));
+    plan = o.pow2 ? powerOfTwoPlan(base) : base;
     ok = plan.width > 0 && plan.width <= MAX_SIDE && plan.height <= MAX_SIDE && plan.width * plan.height <= MAX_AREA;
     if (ok && packed) {
       // drawn from the pixels, so edges can be extruded
       sheet = imgCanvas(drawSheet(plan, pixels, o.scale));
       preview.show(sheet, (ctx, k) => {
+        for (const r of paddingOf(base, plan)) hatch(ctx, k, r);
         ctx.strokeStyle = 'rgba(255, 178, 63, 0.9)';
         ctx.lineWidth = 1 / k;
         for (const f of plan.frames) if (f.sameAs === undefined) ctx.strokeRect(f.x + 0.5 / k, f.y + 0.5 / k, f.w - 1 / k, f.h - 1 / k);
@@ -254,7 +267,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       for (const f of plan.frames) c.ctx.drawImage(frames.get(f.index)!, f.x, f.y, f.w, f.h);
       sheet = c.canvas;
       preview.show(sheet, (ctx, k) => {
-        for (const r of emptyCells(plan, o.border, o.spacing)) hatch(ctx, k, r);
+        for (const r of [...emptyCells(base, o.border, o.spacing), ...paddingOf(base, plan)]) hatch(ctx, k, r);
         // frame outlines, so the cuts are easy to see
         ctx.strokeStyle = 'rgba(255, 178, 63, 0.9)';
         ctx.lineWidth = 1 / k;
@@ -268,15 +281,21 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     const fw = d.width * o.scale;
     const fh = d.height * o.scale;
     let size = `${plan.width} × ${plan.height} px`;
+    if (plan.width !== base.width || plan.height !== base.height) size += ` (padded from ${base.width} × ${base.height})`;
     if (packed) {
       // against the near-square grid of whole frames that the sheet would otherwise be
-      const grid = layoutSheet(indices, d.width, d.height, { ...lay, layout: 'grid', columns: 0 });
+      const whole = layoutSheet(indices, d.width, d.height, { ...lay, layout: 'grid', columns: 0 });
+      const grid = o.pow2 ? powerOfTwoPlan(whole) : whole;
       const saved = pct(grid.width * grid.height - plan.width * plan.height, grid.width * grid.height);
       size += saved > 0 ? `, ${saved}% smaller than a grid` : saved < 0 ? `, ${-saved}% larger than a grid` : '';
     }
+    const left = chosen.length - indices.length;
+    const skipped = left ? ` (${left} empty left out)` : '';
     info.textContent = ok
-      ? `${size} · ${plan.frames.length} frame${plan.frames.length === 1 ? '' : 's'} of ${fw} × ${fh} · ${files}`
-      : `The sheet would be ${plan.width} × ${plan.height} px, too large for one image (up to ${MAX_SIDE} px a side). Try ${packed ? 'a smaller scale' : 'a grid layout or a smaller scale'}.`;
+      ? `${size} · ${plan.frames.length} frame${plan.frames.length === 1 ? '' : 's'} of ${fw} × ${fh}${skipped} · ${files}`
+      : !indices.length && left
+        ? 'Every frame here is empty, so Ignore empty frames leaves nothing to export.'
+        : `The sheet would be ${plan.width} × ${plan.height} px, too large for one image (up to ${MAX_SIDE} px a side). Try ${packed ? 'a smaller scale' : 'a grid layout or a smaller scale'}.`;
     info.classList.toggle('error', !ok);
     if (exportBtn) exportBtn.disabled = !ok;
     // shown either way (dimmed when they don't apply), so the dialog keeps its size
@@ -306,6 +325,8 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     choice = choices.find((c) => c.value === v)!.pick;
     build();
   }, 260);
+  const ignoreEmpty = checkbox('Ignore empty frames', o.ignoreEmpty, (v) => ((o.ignoreEmpty = v), build()), 'Leaves out frames with nothing visible on them. The data file numbers only the frames on the sheet, and tags keep the frames that are left.');
+  const pow2 = checkbox('Power-of-two size', o.pow2, (v) => ((o.pow2 = v), build()), 'Makes the sheet’s width and height powers of two (64, 128, 256…), as some engines and older graphics cards need. The extra space is left empty.');
   const layout = segmented<SheetLayout>(LAYOUTS.map((l) => ({ value: l.value, label: l.label, tip: l.tip })), o.layout, (v) => {
     o.layout = v;
     build();
@@ -339,11 +360,11 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     214,
   );
   dlg.add(
-    row('Frames', which.el),
+    row('Frames', which.el, ignoreEmpty.el),
     row('Layout', layout.el),
     columnsRow,
     packRow,
-    row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels')),
+    row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels'), h('span', { class: 'gap' }), pow2.el),
     row('Spacing', spacing.el, h('span', { class: 'unit' }, 'px'), h('span', { class: 'gap' }), h('span', { class: 'opt-label' }, 'Border'), border.el, h('span', { class: 'unit' }, 'px')),
     row(
       'Data file',
@@ -649,7 +670,7 @@ export async function gifDialog(d: Doc) {
 
 /** Animation › Import Sprite Sheet: cuts a sheet into frames of a new document. */
 export async function importSheetDialog() {
-  const files = await platform.openFiles({ multi: false, title: 'Import Sprite Sheet', filters: [{ name: 'Images', extensions: ['png', 'gif', 'bmp', 'webp', 'jpg', 'jpeg'] }] });
+  const files = await platform.openFiles({ multi: false, title: 'Import Sprite Sheet', filters: [{ name: 'Images', extensions: ['png', 'gif', 'bmp', 'webp', 'jpg', 'jpeg', 'qoi'] }] });
   const f = files[0];
   if (!f) return;
   let img: HTMLCanvasElement;

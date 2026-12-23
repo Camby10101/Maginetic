@@ -65,7 +65,8 @@ import { goFrame, player, selectedFrames, selectFrames, stepFrame, timelineShown
 import { app } from './app';
 import { applyAppearance, THEMES } from './appearance';
 import { defineBrush, hasCustomBrush, orientBrush } from './brushes';
-import { copy, cut, paste, pasteNewDocument, placeImage } from './clipboard';
+import { copy, cut, newDocumentFromSelection, paste, pasteNewDocument, placeImage } from './clipboard';
+import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
 import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
@@ -334,6 +335,12 @@ export function registerCommands() {
     { id: 'edit.paste', label: 'Paste', key: 'Mod+V', icon: 'paste', run: () => paste(false) },
     { id: 'edit.pasteInPlace', label: 'Paste in Place', key: 'Mod+Shift+V', run: () => paste(true) },
     { id: 'edit.pasteNewDoc', label: 'Paste as New Document', key: 'Mod+Alt+V', run: () => pasteNewDocument() },
+    { id: 'edit.newFromSelection', label: 'New Document from Selection', enabled: hasSel, run: () => newDocumentFromSelection(false) },
+    { id: 'edit.newFromSelectionMerged', label: 'New Document from Selection (Merged)', enabled: hasSel, run: () => newDocumentFromSelection(true) },
+    // colours as hex codes (#1a2b3c) on the clipboard; also in the colour chips' and swatches' context menus
+    { id: 'color.copyFg', label: 'Copy Foreground Color as Hex', icon: 'copy', run: () => copyHexCode(app.fg) },
+    { id: 'color.pasteFg', label: 'Paste Hex Code as Foreground Color', icon: 'paste', run: () => pasteHexCode('fg') },
+    { id: 'color.pasteSwatch', label: 'Paste Hex Code as New Swatch', icon: 'paste', run: () => pasteHexSwatches() },
     { id: 'edit.clear', label: 'Clear', key: 'Delete', keys: ['Backspace'], enabled: hasDoc, run: op((d) => clearSelection(d)) },
     { id: 'edit.fill', label: 'Fill…', key: 'Shift+F5', icon: 'bucket', enabled: hasDoc, run: () => fillDialog() },
     { id: 'edit.fillFg', label: 'Fill with Foreground', key: 'Alt+Backspace', keys: ['Alt+Delete'], enabled: hasDoc, run: fillWith('fg', false) },
@@ -902,6 +909,8 @@ export const MENUS: MenuDef[] = [
       item('edit.paste'),
       item('edit.pasteInPlace'),
       item('edit.pasteNewDoc'),
+      item('edit.newFromSelection'),
+      item('edit.newFromSelectionMerged'),
       item('edit.clear'),
       sep,
       item('edit.fill'),

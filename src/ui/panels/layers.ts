@@ -23,6 +23,9 @@ interface ThumbCache {
   canvas: HTMLCanvasElement;
 }
 
+/** A layer shown alone with Alt+click, per document, and the layers that were visible before (shown again after). */
+const soloed = new WeakMap<Doc, { id: string; visible: Set<string> }>();
+
 export class LayersPanel implements PanelContent {
   el: HTMLDivElement;
   tools: HTMLElement[];
@@ -251,7 +254,7 @@ export class LayersPanel implements PanelContent {
 
   private row(doc: Doc, l: Layer, index: number): HTMLElement {
     const active = doc.activeId === l.id;
-    const eye = h('button', { class: `lr-eye${l.visible ? '' : ' off'}`, type: 'button', tabIndex: -1, dataset: { tip: l.visible ? 'Hide layer' : 'Show layer', tipSub: 'Alt+click: show only this layer' } }, icon(l.visible ? 'eye' : 'eye-off'));
+    const eye = h('button', { class: `lr-eye${l.visible ? '' : ' off'}`, type: 'button', tabIndex: -1, dataset: { tip: l.visible ? 'Hide layer' : 'Show layer', tipSub: 'Alt+click: show only this layer (again: show the others)' } }, icon(l.visible ? 'eye' : 'eye-off'));
     eye.addEventListener('click', (e) => {
       e.stopPropagation();
       if (e.altKey) this.solo(doc, l);
@@ -316,11 +319,36 @@ export class LayersPanel implements PanelContent {
     this.app.events.emit('options', this.app.tool.id);
   }
 
+  /**
+   * Alt+click on an eye, as in Photoshop: shows only this layer, and Alt+click on it again shows the layers that were
+   * visible before. From one layer shown alone to another, the first state is kept. With no other layer visible to begin
+   * with, it shows them all.
+   */
   private solo(doc: Doc, l: Layer) {
     const others = doc.layers.filter((x) => x !== l);
     const anyOther = others.some((x) => x.visible);
-    doc.structural(anyOther ? 'Show Only This Layer' : 'Show All Layers', () => {
-      for (const x of others) x.visible = !anyOther;
+    // what Alt+click recorded holds while the layer it showed alone is still the only one shown
+    const rec = soloed.get(doc);
+    const alone = rec && !doc.layers.some((x) => x.visible !== (x.id === rec.id)) ? rec : null;
+    if (alone?.id === l.id) {
+      soloed.delete(doc);
+      doc.structural('Show Other Layers', () => {
+        for (const x of others) x.visible = alone.visible.has(x.id);
+      }, 'eye');
+      return;
+    }
+    if (!alone && !anyOther) {
+      soloed.delete(doc);
+      // (a layer on its own in the document: nothing to show or hide)
+      if (doc.layers.every((x) => x.visible)) return;
+      doc.structural('Show All Layers', () => {
+        for (const x of doc.layers) x.visible = true;
+      }, 'eye');
+      return;
+    }
+    soloed.set(doc, { id: l.id, visible: alone?.visible ?? new Set(doc.layers.filter((x) => x.visible).map((x) => x.id)) });
+    doc.structural('Show Only This Layer', () => {
+      for (const x of others) x.visible = false;
       l.visible = true;
     }, 'eye');
   }

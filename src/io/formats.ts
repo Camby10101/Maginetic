@@ -1,5 +1,5 @@
 // File formats: the .mgn project format (a zip of PNGs plus JSON), PSD import/export,
-// image decoding and the export encoders (PNG, indexed PNG, JPEG, WebP).
+// image decoding and the export encoders (PNG, indexed PNG, JPEG, WebP, QOI).
 import { readPsd, writePsd, type Layer as PsdLayer, type Psd } from 'ag-psd';
 import { strFromU8, strToU8, unzipSync, zipSync, zlibSync } from 'fflate';
 import { ADJ_DEFS } from '../core/adjust';
@@ -24,6 +24,7 @@ import {
 import { countColors, medianCut, quantize, type Dither } from '../core/palette';
 import { validSlices, type Slice } from '../core/slices';
 import { isAseprite } from './aseprite';
+import { decodeQOI, encodeQOI, isQOI } from './qoi';
 
 // ---------- basics ----------
 
@@ -33,9 +34,10 @@ export async function encodePNG(canvas: HTMLCanvasElement): Promise<Uint8Array> 
 
 /** The message for a file no reader understands (the browser's own, "The source image could not be decoded", says little). */
 export const UNREADABLE =
-  "it isn't an image Maginetic can read, or the file is damaged. Maginetic opens PNG, JPEG, WebP, GIF, BMP, ICO, AVIF, PSD, Aseprite and .mgn files.";
+  "it isn't an image Maginetic can read, or the file is damaged. Maginetic opens PNG, JPEG, WebP, GIF, BMP, ICO, AVIF, QOI, PSD, Aseprite and .mgn files.";
 
 export async function decodeImage(bytes: Uint8Array, type = ''): Promise<HTMLCanvasElement> {
+  if (isQOI(bytes)) return decodeQOIToCanvas(bytes).canvas;
   const blob = new Blob([bytes as BlobPart], type ? { type } : {});
   let bmp: ImageBitmap;
   try {
@@ -49,6 +51,17 @@ export async function decodeImage(bytes: Uint8Array, type = ''): Promise<HTMLCan
   return c.canvas;
 }
 
+/** The colour space byte of each QOI file that was opened, written back when it is exported as QOI (a note for readers: pixels are never converted). */
+export const qoiColorspace = new WeakMap<Doc, 0 | 1>();
+
+/** Decodes a QOI file (browsers can't). */
+export function decodeQOIToCanvas(bytes: Uint8Array): { canvas: HTMLCanvasElement; colorspace: 0 | 1 } {
+  const q = decodeQOI(bytes);
+  const c = createCanvas(q.width, q.height);
+  c.ctx.putImageData(new ImageData(q.data, q.width, q.height), 0, 0);
+  return { canvas: c.canvas, colorspace: q.colorspace };
+}
+
 const sig = (b: Uint8Array, ...bytes: number[]) => bytes.every((v, i) => b[i] === v);
 
 /** An Aseprite header: the file size it gives matches, and its colour depth is 8, 16 or 32. */
@@ -60,8 +73,9 @@ function asepriteHeaderFits(b: Uint8Array): boolean {
 }
 
 /** Guesses the kind of file from its first bytes (falls back to the extension). */
-export function sniff(bytes: Uint8Array, ext: string): 'mgn' | 'psd' | 'aseprite' | 'image' {
+export function sniff(bytes: Uint8Array, ext: string): 'mgn' | 'psd' | 'aseprite' | 'qoi' | 'image' {
   if (sig(bytes, 0x38, 0x42, 0x50, 0x53)) return 'psd'; // 8BPS
+  if (isQOI(bytes)) return 'qoi';
   if (sig(bytes, 0x50, 0x4b, 0x03, 0x04)) return 'mgn'; // zip
   // two magic bytes alone would take about one image in 65536 for a sprite: the header must also give the
   // file's own length and a colour depth, unless the name already says Aseprite
@@ -639,7 +653,7 @@ export function encodeIndexedPNG(img: ImageData): Uint8Array | null {
 }
 
 export interface ExportOptions {
-  format: 'png' | 'png8' | 'jpeg' | 'webp';
+  format: 'png' | 'png8' | 'jpeg' | 'webp' | 'qoi';
   quality: number;
   /** Output size multiplier. */
   scale: number;
@@ -681,6 +695,10 @@ export async function encodeExport(doc: Doc, o: ExportOptions): Promise<{ bytes:
     if (!out) throw new Error('the image could not be reduced to 256 colors');
     return { bytes: out, note };
   }
+  if (o.format === 'qoi') {
+    const img = c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height);
+    return { bytes: encodeQOI(img, { colorspace: qoiColorspace.get(doc) ?? 0 }) };
+  }
   const m = createCanvas(c.width, c.height);
   if (o.format === 'jpeg') {
     m.ctx.fillStyle = o.matte;
@@ -691,7 +709,7 @@ export async function encodeExport(doc: Doc, o: ExportOptions): Promise<{ bytes:
   return { bytes: new Uint8Array(await blob.arrayBuffer()) };
 }
 
-export const EXPORT_EXT: Record<ExportOptions['format'], string> = { png: 'png', png8: 'png', jpeg: 'jpg', webp: 'webp' };
+export const EXPORT_EXT: Record<ExportOptions['format'], string> = { png: 'png', png8: 'png', jpeg: 'jpg', webp: 'webp', qoi: 'qoi' };
 
 /** Creates a new document from a decoded image. */
 export function docFromImage(name: string, canvas: HTMLCanvasElement): Doc {

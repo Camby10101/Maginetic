@@ -1,5 +1,6 @@
 // Form controls drawn in the pixel style: sliders, number fields, dropdowns, checkboxes.
 import { clamp } from '../core/geom';
+import { readNumber } from '../core/numexpr';
 import { drag, h } from './dom';
 import { icon } from './icons';
 import { openMenu, type MenuItem } from './menu';
@@ -141,20 +142,33 @@ export class NumberField {
     }, { passive: false });
   }
 
+  /** How many decimals the field shows. */
+  private decimals() {
+    return this.o.decimals ?? (this.o.step && this.o.step < 1 ? String(this.o.step).split('.')[1]?.length ?? 0 : 0);
+  }
+
   private text() {
-    const d = this.o.decimals ?? (this.o.step && this.o.step < 1 ? String(this.o.step).split('.')[1]?.length ?? 0 : 0);
-    return Number(this.value.toFixed(d)).toString();
+    return Number(this.value.toFixed(this.decimals())).toString();
   }
 
   private show() {
     this.el.value = this.text();
   }
 
+  /** Applies what was typed: a number or a sum such as 32*2, or +8 / -8 to change the value (see readNumber). */
   private commit() {
-    const raw = this.el.value.replace(',', '.').replace(/[^\d.\-]/g, '');
-    const v = parseFloat(raw);
-    if (Number.isFinite(v)) this.apply(v, true);
-    else this.show();
+    if (this.el.value === this.text()) return;
+    const v = readNumber(this.el.value, { current: this.value, negatives: this.o.min < 0 });
+    if (v === null) return this.show();
+    // rounded as the field shows it, so 100/3 in a whole-number field is 33
+    const k = 10 ** this.decimals();
+    this.apply(Math.round(v * k) / k, true);
+  }
+
+  /** Changes the range the value is kept in (the value itself changes on the next set or edit). */
+  setRange(min: number, max: number) {
+    this.o.min = min;
+    this.o.max = max;
   }
 
   apply(v: number, final: boolean) {

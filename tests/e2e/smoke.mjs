@@ -19,9 +19,12 @@
 //      Transform, cel opacity from the Animation menu and the timeline, slices duplicated, boxes copied between
 //      frames and slices following whole-image changes, a sprite sheet, an animated PNG, and .mgn, Aseprite and PSD
 //      round trips.
+//   9. Files: QOI export of a layered document (mask, adjustment layer, type) and of a photo, QOI opened by Ctrl+O,
+//      drag and drop and the command line, sums in number fields, the Command Palette by shortcut, hex codes on
+//      the clipboard, Solo, New Document from Selection and a sprite sheet without empty frames.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing` or `... cels` runs one scenario.
+// `... drawing`, `... cels` or `... files` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -54,8 +57,8 @@ const skip = (what, why) => console.log(`skip ${what} (${why})`);
  */
 const KEEP_DRAWING = ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'];
 
-async function launch(profile) {
-  const app = await electron.launch({ executablePath: electronPath, args: [root, ...KEEP_DRAWING], cwd: root, env: { ...process.env, MAGINETIC_USER_DATA: profile } });
+async function launch(profile, files = []) {
+  const app = await electron.launch({ executablePath: electronPath, args: [root, ...KEEP_DRAWING, ...files], cwd: root, env: { ...process.env, MAGINETIC_USER_DATA: profile } });
   const page = await app.firstWindow();
   page.on('pageerror', (e) => errors.push(`page error: ${e.message}`));
   page.on('console', (m) => {
@@ -2225,6 +2228,601 @@ async function celsText() {
   }
 }
 
+// ---------- 9. files ----------
+
+/** The flattened image of the active document, as Export As sees it. */
+const flatPixels = (page) =>
+  page.evaluate(() => {
+    const d = window.__maginetic.doc;
+    const c = d.renderFrame(d.frameIndex, undefined, true);
+    return { w: c.width, h: c.height, px: Array.from(c.getContext('2d').getImageData(0, 0, c.width, c.height).data) };
+  });
+
+/**
+ * How many pixels differ between two images: alpha must match, and colour too where it is opaque. Where it is
+ * see-through the colour may be a step or so out, as canvases keep it multiplied by alpha.
+ */
+function pixelDiff(a, b) {
+  if (!a || !b || a.w !== b.w || a.h !== b.h) return Infinity;
+  let n = 0;
+  for (let i = 0; i < a.px.length; i += 4) {
+    const al = a.px[i + 3];
+    if (al !== b.px[i + 3]) n++;
+    else if (al) {
+      const tol = al === 255 ? 0 : Math.ceil(255 / al);
+      if ([0, 1, 2].some((k) => Math.abs(a.px[i + k] - b.px[i + k]) > tol)) n++;
+    }
+  }
+  return n;
+}
+
+/** What a QOI file's header says, and whether it ends with the marker the format asks for. */
+function qoiHeader(bytes) {
+  if (!bytes || bytes.length < 22) return null;
+  return {
+    magic: bytes.subarray(0, 4).toString(),
+    w: bytes.readUInt32BE(4),
+    h: bytes.readUInt32BE(8),
+    channels: bytes[12],
+    colorspace: bytes[13],
+    ends: same([...bytes.subarray(bytes.length - 8)], [0, 0, 0, 0, 0, 0, 0, 1]),
+    size: bytes.length,
+  };
+}
+
+async function filesWorkflow() {
+  console.log('\nfiles');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  /** Opens a menu and clicks down through its submenus. */
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const nums = (scope = '.dialog') => page.locator(`${scope} input.num`);
+  /** Types into a number field, leaves it with a key (Tab by default) and reads back what it shows. */
+  const typeIn = async (field, text, key = 'Tab') => {
+    await field.fill(text);
+    await field.press(key);
+    return field.inputValue();
+  };
+  const palette = async (text) => {
+    await page.keyboard.press('Control+Shift+p');
+    await page.locator('.cmdp-input').fill(text);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.cmdp-layer', { state: 'detached' });
+  };
+  const setFg = (r, g, b) => page.evaluate((c) => window.__maginetic.setFg(c), { r, g, b });
+  const setTool = (id) => page.evaluate((id) => window.__maginetic.setTool(id), id);
+  const colors = () => page.evaluate(() => ({ fg: { ...window.__maginetic.fg }, bg: { ...window.__maginetic.bg } }));
+  const pixelAt = (x, y) =>
+    page.evaluate(([x, y]) => {
+      const d = window.__maginetic.doc;
+      return Array.from(d.renderFrame(d.frameIndex, undefined, true).getContext('2d').getImageData(x, y, 1, 1).data);
+    }, [x, y]);
+  const visible = () => page.evaluate(() => window.__maginetic.doc.layers.map((l) => (l.visible ? 1 : 0)).join(''));
+  const clickDoc = async (x, y) => {
+    const box = await page.locator('.viewport').boundingBox();
+    const p = await page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x, y]);
+    await page.mouse.click(box.x + p.x, box.y + p.y);
+  };
+  const named = (name) => until(page, async () => (await docInfo(page))?.name === name);
+  /** File › New with the size typed into its fields (sums welcome); returns what the fields showed. */
+  const newDoc = async (name, w, h, background) => {
+    await page.keyboard.press('Control+n');
+    await page.waitForSelector('.new-dialog');
+    await page.locator('.new-dialog .input.wide').fill(name);
+    const shown = [await typeIn(nums('.new-dialog').nth(0), w), await typeIn(nums('.new-dialog').nth(1), h)];
+    if (background) {
+      await page.locator('.new-form .dropdown').click();
+      await page.getByRole('menuitem', { name: background, exact: true }).click();
+    }
+    await dialogButton('Create').click();
+    await page.waitForSelector('.dialog', { state: 'detached' });
+    await named(name);
+    return shown;
+  };
+  const exportQOI = async (file) => {
+    await answerSave(app, file);
+    await page.keyboard.press('Control+Alt+Shift+w');
+    await page.waitForSelector('.dialog');
+    await page.locator('.dialog').getByRole('radio', { name: 'QOI', exact: true }).click();
+    await dialogButton('Export…').click();
+    return qoiHeader(await waitForFile(page, file));
+  };
+  const openFile = async (file) => {
+    await answerOpen(app, file);
+    await page.keyboard.press('Control+o');
+    return named(path.basename(file));
+  };
+
+  // The color checks copy text, so the user's clipboard is saved first and put back at the end.
+  let savedClipboard = null;
+  try {
+    savedClipboard = await app.evaluate(async ({ clipboard }) => {
+      const out = [];
+      for (const it of await clipboard.read()) {
+        const entry = {};
+        for (const t of it.types) entry[t] = Buffer.from(await (await it.getType(t)).arrayBuffer()).toString('base64');
+        out.push(entry);
+      }
+      return out;
+    });
+  } catch {
+    // unreadable now (as when the screen is locked): then the clipboard is left alone
+  }
+  // Windows refuses every program the clipboard while the screen is locked
+  const clipboardOpen =
+    !!savedClipboard &&
+    (await app.evaluate(async ({ clipboard }) => {
+      try {
+        await clipboard.writeText('maginetic e2e');
+        return (await clipboard.readText()) === 'maginetic e2e';
+      } catch {
+        return false;
+      }
+    }));
+  const restoreClipboard = async () => {
+    if (!savedClipboard) return;
+    const items = savedClipboard;
+    savedClipboard = null;
+    await app.evaluate(async ({ clipboard, ClipboardItem }, items) => {
+      // what was there may hold nothing readable (a format Electron has no type for): that part can't come back
+      const readable = items.filter((entry) => Object.keys(entry).length);
+      if (!readable.length) return clipboard.clear();
+      const toBlob = ([t, b64]) => [t, new Blob([Buffer.from(b64, 'base64')], { type: t })];
+      await clipboard.write(readable.map((entry) => new ClipboardItem(Object.fromEntries(Object.entries(entry).map(toBlob)))));
+    }, items);
+  };
+
+  const art = path.join(profile, 'art.qoi');
+  const photo = path.join(profile, 'photo.qoi');
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+
+    await part('a layered pixel-art document as QOI', async () => {
+      await page.locator('.welcome .btn.preset').first().click();
+      await until(page, async () => (await docInfo(page))?.w === 32);
+      // a red line, and a blue block filled into a selection
+      await setFg(220, 40, 40);
+      await strokeDoc(page, 2.5, 2.5, 29.5, 2.5);
+      await page.keyboard.press('m');
+      await strokeDoc(page, 4, 6, 28, 22);
+      await setFg(40, 80, 220);
+      await page.keyboard.press('Alt+Backspace');
+      // a layer mask that hides the right edge
+      await strokeDoc(page, 0, 0, 26, 32);
+      await menu('Layer', 'Layer Mask', 'Add Layer Mask');
+      await page.keyboard.press('Control+d');
+      // a half see-through layer with a green line
+      await page.keyboard.press('Control+Shift+n');
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        d.updateProps(d.active, { opacity: 0.5 }, 'Layer Opacity');
+      });
+      await setTool('pencil');
+      await setFg(30, 200, 90);
+      await strokeDoc(page, 2.5, 26.5, 29.5, 26.5);
+      // an Invert adjustment layer over the middle, and type on top
+      await page.keyboard.press('m');
+      await strokeDoc(page, 10, 0, 20, 32);
+      await menu('Layer', 'New Adjustment Layer', 'Invert');
+      await page.keyboard.press('Control+d');
+      await setFg(250, 220, 60);
+      await page.keyboard.press('t');
+      await clickDoc(3, 14);
+      const editor = page.locator('textarea.text-editor');
+      await editor.pressSequentially('Hi');
+      await editor.press('Escape');
+      const d = await until(page, async () => {
+        const x = await page.evaluate(() =>
+          window.__maginetic.doc.layers.map((l) => (l.adj ? 'adjustment' : l.kind === 'text' ? 'text' : l.mask ? 'masked' : 'pixels')),
+        );
+        return x.includes('text') && x;
+      });
+      check(same(d, ['masked', 'pixels', 'adjustment', 'text']), `the document has a masked layer, a see-through one, an adjustment layer and type (${d})`);
+
+      const before = await flatPixels(page);
+      const kinds = new Set();
+      for (let i = 3; i < before.px.length; i += 4) kinds.add(before.px[i] === 0 ? 'clear' : before.px[i] === 255 ? 'opaque' : 'see-through');
+      const q = await exportQOI(art);
+      check(
+        q && q.magic === 'qoif' && q.w === 32 && q.h === 32 && q.channels === 4 && q.colorspace === 0 && q.ends && kinds.size === 3,
+        `Export As › QOI writes the flattened image with its alpha (${q ? `${q.w} x ${q.h}, ${q.channels} channels, color space ${q.colorspace}, ${q.size} bytes; ${[...kinds].join(', ')} pixels` : 'no file'})`,
+      );
+      await openFile(art);
+      const diff = pixelDiff(before, await flatPixels(page));
+      check(diff === 0, `Ctrl+O opens it again with the same pixels (${diff} of 1024 differ)`);
+
+      // dropped on the canvas, it comes in as a layer
+      const layers = (await docInfo(page)).layers.length;
+      await page.evaluate((b64) => {
+        const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+        const dt = new DataTransfer();
+        dt.items.add(new File([bytes], 'dropped.qoi'));
+        document.querySelector('.viewport').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+      }, fs.readFileSync(art).toString('base64'));
+      const dropped = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.layers.length === layers + 1 && x;
+      });
+      check(dropped && dropped.layers.at(-1) === 'dropped', `a QOI file dropped on the canvas comes in as a layer (${dropped?.layers.join(', ')})`);
+
+      // a file in linear light keeps saying so when it is exported again
+      const linear = path.join(profile, 'linear.qoi');
+      const bytes = fs.readFileSync(art);
+      bytes[13] = 1;
+      fs.writeFileSync(linear, bytes);
+      await openFile(linear);
+      const again = await exportQOI(path.join(profile, 'linear-again.qoi'));
+      check(again?.colorspace === 1, `a QOI file in linear light keeps its color space when exported again (${again?.colorspace})`);
+    });
+
+    await part('a photo as QOI', async () => {
+      const shown = await newDoc('Photo', '128*2', '(64+32)*2');
+      const d = await docInfo(page);
+      check(same(shown, ['256', '192']) && d.w === 256 && d.h === 192, `File › New takes sums for the size: 128*2 and (64+32)*2 make ${d.w} x ${d.h}`);
+      // smooth light with grain, like a photo
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const l = d.activeRaster;
+        const tx = d.beginPixels(l, 'layer', { x: 0, y: 0, w: d.width, h: d.height }, 'Test photo');
+        const img = l.ctx.createImageData(d.width, d.height);
+        let seed = 7;
+        const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
+        for (let y = 0; y < d.height; y++) {
+          for (let x = 0; x < d.width; x++) {
+            const i = (y * d.width + x) * 4;
+            const grain = rnd() * 24;
+            img.data[i] = 60 + x * 0.6 + grain + rnd() * 6;
+            img.data[i + 1] = 90 + y * 0.5 + grain + rnd() * 6;
+            img.data[i + 2] = 160 - x * 0.2 + grain + rnd() * 6;
+            img.data[i + 3] = 255;
+          }
+        }
+        l.ctx.putImageData(img, -l.x, -l.y);
+        tx.commit();
+      });
+      const before = await flatPixels(page);
+      const q = await exportQOI(photo);
+      const raw = 256 * 192 * 3;
+      check(q && q.channels === 3 && q.w === 256 && q.h === 192 && q.ends && q.size < raw, `an opaque photo exports as QOI with three channels, smaller than its raw pixels (${q ? `${q.channels} channels, ${Math.round(q.size / 1024)} of ${Math.round(raw / 1024)} KB` : 'no file'})`);
+      await openFile(photo);
+      const diff = pixelDiff(before, await flatPixels(page));
+      check(diff === 0, `and opens again exactly (${diff} px differ)`);
+    });
+
+    await part('sums in Image Size and Canvas Size', async () => {
+      await page.keyboard.press('Control+Alt+i');
+      await page.waitForSelector('.dialog');
+      const a = [await typeIn(nums().nth(0), '32*2'), await nums().nth(1).inputValue()];
+      const b = [await typeIn(nums().nth(0), '100/3'), await nums().nth(1).inputValue()];
+      await nums().nth(0).fill('(8+8)*2');
+      await nums().nth(0).press('Enter');
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const d = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.w !== 256 && x;
+      });
+      check(same(a, ['64', '48']) && same(b, ['33', '25']), `Image Size works out 32*2 (${a[0]}, height ${a[1]} to keep proportions) and rounds 100/3 (${b[0]})`);
+      check(d.w === 32 && d.h === 24, `and Enter applies (8+8)*2 (${d.w} x ${d.h})`);
+      await page.keyboard.press('Control+z');
+
+      await page.keyboard.press('Control+Alt+c');
+      await page.waitForSelector('.dialog');
+      const c = [await typeIn(nums().nth(0), '-8'), await typeIn(nums().nth(1), '+8'), await typeIn(nums().nth(0), 'abc')];
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const e = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.w !== 256 && x;
+      });
+      check(same(c, ['248', '200', '248']) && e.w === 248 && e.h === 200, `Canvas Size takes -8 and +8 as changes to the size, and puts the number back for words (${c.join(', ')}; ${e.w} x ${e.h})`);
+      await page.keyboard.press('Control+z');
+
+      await page.keyboard.press('Control+Alt+c');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog .check', { hasText: 'Relative' }).click();
+      const r = await typeIn(nums().nth(0), '-4*2');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const f = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.w !== 256 && x;
+      });
+      check(r === '-8' && f.w === 248 && f.h === 192, `with Relative on, -4*2 is minus eight (${r}; ${f.w} x ${f.h})`);
+      await page.keyboard.press('Control+z');
+    });
+
+    await part('sums in Levels and Curves', async () => {
+      const shown = await newDoc('Gray', '8*8', '8*8');
+      await setFg(50, 50, 50);
+      await page.keyboard.press('Alt+Backspace');
+      const start = await until(page, async () => {
+        const p = await pixelAt(10, 10);
+        return p[0] === 50 && p;
+      });
+      check(same(shown, ['64', '64']) && start, `a 64 x 64 document filled with gray 50 to adjust (${shown.join(' x ')})`);
+
+      await page.keyboard.press('Control+l');
+      await page.waitForSelector('.levels-editor');
+      const lv = page.locator('.levels-editor input.num');
+      await until(page, async () => (await lv.nth(2).inputValue()) === '255');
+      const l = [await typeIn(lv.nth(0), '(8+8)*2'), await typeIn(lv.nth(1), '1/3'), await typeIn(lv.nth(1), 'oops'), await typeIn(lv.nth(1), '0.5*2')];
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const lp = await until(page, async () => {
+        const p = await pixelAt(10, 10);
+        return p[0] !== 50 && p;
+      });
+      check(same(l, ['32', '0.33', '0.33', '1']), `Levels takes (8+8)*2 for its black point and 1/3 to two decimals, and puts the number back for words (${l.join(', ')})`);
+      check(lp && Math.abs(lp[0] - 21) <= 1, `so gray 50 becomes ${lp?.[0]} (about 21)`);
+      await page.keyboard.press('Control+z');
+
+      await page.keyboard.press('Control+m');
+      await page.waitForSelector('.curves-editor');
+      const box = await page.locator('.curves-editor canvas.cv-canvas').boundingBox();
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      const io = page.locator('.curves-editor .cv-foot input.num');
+      const c = [await typeIn(io.nth(0), '100/2'), await typeIn(io.nth(1), '64*2')];
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const cp = await until(page, async () => {
+        const p = await pixelAt(10, 10);
+        return p[0] !== 50 && p;
+      });
+      check(same(c, ['50', '128']) && cp && Math.abs(cp[0] - 128) <= 1, `Curves moves a new point to input 100/2 and output 64*2 (${c.join(', ')}), so gray 50 becomes ${cp?.[0]}`);
+      await page.keyboard.press('Control+z');
+    });
+
+    await part('sums in the options bar and the zoom box', async () => {
+      await setTool('pencil');
+      const size = page.locator('.optionsbar .opt', { has: page.locator('.opt-label', { hasText: /^Size$/ }) }).locator('input.num');
+      const opt = () => page.evaluate(() => window.__maginetic.tool.opts.size);
+      const a = [await typeIn(size, '2*3', 'Enter'), await opt()];
+      const b = [await typeIn(size, '+2', 'Enter'), await opt()];
+      const c = await typeIn(size, 'zz', 'Enter');
+      await size.fill('99');
+      await size.press('Escape');
+      const e = [await size.inputValue(), await opt()];
+      check(same(a, ['6', 6]) && same(b, ['8', 8]), `the pencil's Size takes 2*3, and +2 adds two (${a[0]}, then ${b[0]})`);
+      check(c === '8' && same(e, ['8', 8]), `a word, or Escape, puts the size back (${c}, ${e[0]})`);
+      await typeIn(size, '1', 'Enter');
+      await size.press('Escape');
+      // the zoom box in the status bar
+      await page.locator('.zoom-input').fill('100*3');
+      await page.locator('.zoom-input').press('Enter');
+      const zoom = await until(page, () => page.evaluate(() => window.__maginetic.view.zoom === 3));
+      check(zoom, `the zoom box takes 100*3 (${await page.locator('.zoom-input').inputValue()})`);
+    });
+
+    await part('sums and codes in the Color Picker', async () => {
+      await page.locator('.toolbox .chip.fg').click();
+      await page.waitForSelector('.color-dialog');
+      const red = await typeIn(page.locator('.color-dialog .cp-fields input.num').nth(3), '128+64');
+      const hex = page.locator('.color-dialog .cp-hex');
+      const first = await hex.inputValue();
+      await hex.fill('#ff000080');
+      await hex.press('Enter');
+      const second = await hex.inputValue();
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const { fg } = await colors();
+      check(red === '192' && first.startsWith('c0'), `the Color Picker's R field takes 128+64 (${red}, #${first})`);
+      check(second === 'ff0000' && same(fg, { r: 255, g: 0, b: 0 }), `and its hex box takes #ff000080, leaving out the alpha (#${second})`);
+    });
+
+    await part('the Command Palette by shortcut', async () => {
+      const look = async (text) => {
+        await page.keyboard.press('Control+Shift+p');
+        await page.locator('.cmdp-input').fill(text);
+        return page.evaluate(() => {
+          const row = document.querySelector('.cmdp-row');
+          return [document.querySelector('.cmdp-group')?.textContent, row?.querySelector('.cmdp-label')?.textContent, row?.querySelector('kbd.hit')?.textContent].join(' | ');
+        });
+      };
+      const save = await look('ctrl+shift+s');
+      await page.keyboard.press('Escape');
+      const help = await look('shift f1');
+      await page.keyboard.press('Escape');
+      check(save === 'Shortcut Ctrl+Shift+S | Save As | Ctrl+Shift+S', `"ctrl+shift+s" finds Save As (${save})`);
+      check(help === 'Shortcut Shift+F1 | Open Tutorials | Shift+F1', `"shift f1" finds the Tutorials (${help})`);
+      const frames = (await docInfo(page)).frames;
+      const frame = await look('alt+n');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.cmdp-layer', { state: 'detached' });
+      const now = await until(page, async () => (await docInfo(page)).frames === frames + 1 && frames + 1);
+      check(frame === 'Shortcut Alt+N | New Frame | Alt+N' && now, `"alt+n" finds New Frame, and Enter runs it (${frame}; ${frames} → ${now || frames} frames)`);
+      await page.keyboard.press('Control+z');
+    });
+
+    await part('colors as hex codes', async () => {
+      if (!clipboardOpen) return skip('copying and pasting hex codes', 'the system clipboard cannot be opened now, as when the screen is locked');
+      const setClip = (text) => app.evaluate(({ clipboard }, text) => clipboard.writeText(text), text);
+      const clip = () => app.evaluate(({ clipboard }) => clipboard.readText());
+      const rightClick = async (target, item) => {
+        await page.locator(target).click({ button: 'right' });
+        await page.getByRole('menuitem', { name: item, exact: true }).click();
+      };
+      await setFg(0x12, 0x34, 0x56);
+      await rightClick('.toolbox .chip.fg', 'Copy Hex Code');
+      const copied = await until(page, async () => (await clip()) === '#123456');
+      check(copied, `right-click on the foreground color › Copy Hex Code copies it (${await clip()})`);
+      await setClip('#1a2b3c');
+      await rightClick('.toolbox .chip.fg', 'Paste Hex Code');
+      const pasted = await until(page, async () => same((await colors()).fg, { r: 0x1a, g: 0x2b, b: 0x3c }));
+      await page.locator('.toolbox .chip.fg').click();
+      const shown = await page.locator('.color-dialog .cp-hex').inputValue();
+      await dialogButton('Cancel').click();
+      check(pasted && shown === '1a2b3c', `Paste Hex Code makes #1a2b3c the foreground color, as the Color Picker shows (#${shown})`);
+      await setClip('');
+      await palette('copy foreground color as hex');
+      check(await until(page, async () => (await clip()) === '#1a2b3c'), 'the Command Palette copies it too (Copy Foreground Color as Hex)');
+
+      await page.locator('.panel-tab', { hasText: 'Swatches' }).click();
+      const tips = () => page.locator('.swatches-panel .swatch').evaluateAll((els) => els.map((e) => e.dataset.tip.toLowerCase()));
+      await setClip('#112233, #445566');
+      await page.locator('.swatches-panel').getByRole('button', { name: 'Palette options' }).click();
+      await page.getByRole('menuitem', { name: 'Paste Hex Code as New Swatch', exact: true }).click();
+      const all = await until(page, async () => {
+        const t = await tips();
+        return t.includes('#112233') && t.includes('#445566') && t;
+      });
+      check(all, `Paste Hex Code as New Swatch adds both codes to My Swatches (${all ? all.length : 0} swatches)`);
+      const filter = page.locator('.swatches-panel .sw-filter');
+      await filter.fill('#4455');
+      const few = await tips();
+      check(few.includes('#445566') && few.every((t) => t.startsWith('#4455')), `typing #4455 in the filter box shows only the codes that start so (${few.join(', ')})`);
+      await rightClick('.swatches-panel .swatch[data-tip="#445566"]', 'Copy Hex Code');
+      check(await until(page, async () => (await clip()) === '#445566'), 'a swatch copies its hex code from its menu');
+      await filter.press('Escape');
+      check((await tips()).length === all.length, 'Escape empties the filter box');
+
+      await setClip('#abcdef80');
+      await page.locator('.panel-tab', { hasText: /^Color$/ }).click();
+      await rightClick('.cpanel-chip.bg', 'Paste Hex Code');
+      const bg = await until(page, async () => same((await colors()).bg, { r: 0xab, g: 0xcd, b: 0xef }));
+      const note = await page.locator('.toast', { hasText: 'alpha was left out' }).count();
+      check(bg && note > 0, 'the Color panel takes #abcdef80 as the background color, and says the alpha was left out');
+    });
+
+    let ids = [];
+    await part('Solo with an adjustment layer', async () => {
+      await newDoc('Layers', '32', '32');
+      await page.keyboard.press('Control+Shift+n');
+      await setTool('pencil');
+      await setFg(200, 30, 30);
+      await strokeDoc(page, 4.5, 6.5, 27.5, 6.5);
+      await strokeDoc(page, 4.5, 9.5, 27.5, 9.5);
+      await menu('Layer', 'New Adjustment Layer', 'Invert');
+      await page.keyboard.press('Control+Shift+n');
+      ids = await page.evaluate(() => window.__maginetic.doc.layers.map((l) => l.id));
+      const eye = (i) => page.locator(`.layer-row[data-id="${ids[i]}"] .lr-eye`);
+      await eye(3).click();
+      const start = await visible();
+      await eye(1).click({ modifiers: ['Alt'] });
+      const alone = await visible();
+      await eye(1).click({ modifiers: ['Alt'] });
+      const back = await visible();
+      check(ids.length === 4 && start === '1110' && alone === '0100' && back === start, `Alt+click on an eye shows only that layer, and again brings back the others, a hidden one staying hidden (${start} → ${alone} → ${back})`);
+      await eye(2).click({ modifiers: ['Alt'] });
+      const adj = await visible();
+      await eye(1).click({ modifiers: ['Alt'] });
+      const moved = await visible();
+      await eye(1).click({ modifiers: ['Alt'] });
+      const restored = await visible();
+      check(adj === '0010' && moved === '0100' && restored === start, `from the adjustment layer alone to another layer and back, the first set comes back (${adj} → ${moved} → ${restored})`);
+      await page.keyboard.press('Control+z');
+      const undone = await visible();
+      await page.keyboard.press('Control+Shift+z');
+      check(undone === '0100' && (await visible()) === start, 'Ctrl+Z and Ctrl+Shift+Z step through them');
+    });
+
+    await part('New Document from Selection', async () => {
+      await page.evaluate((id) => window.__maginetic.doc.setActive(id), ids[1]);
+      await page.keyboard.press('m');
+      await strokeDoc(page, 2, 4, 18, 12);
+      const want = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const s = d.selection.bounds;
+        const l = d.activeRaster;
+        const lb = l.bounds();
+        const x0 = Math.max(s.x, lb.x, 0);
+        const y0 = Math.max(s.y, lb.y, 0);
+        const x1 = Math.min(s.x + s.w, lb.x + lb.w, d.width);
+        const y1 = Math.min(s.y + s.h, lb.y + lb.h, d.height);
+        const flat = d.renderFrame(d.frameIndex, undefined, true).getContext('2d');
+        return {
+          layer: { w: x1 - x0, h: y1 - y0, px: Array.from(l.ctx.getImageData(x0 - l.x, y0 - l.y, x1 - x0, y1 - y0).data) },
+          merged: { w: s.w, h: s.h, px: Array.from(flat.getImageData(s.x, s.y, s.w, s.h).data) },
+        };
+      });
+      await menu('Edit', 'New Document from Selection');
+      const a = await named('Layers selection');
+      const one = await flatPixels(page);
+      check(a && pixelDiff(want.layer, one) === 0, `Edit › New Document from Selection makes a ${one.w} x ${one.h} document of the selected part of the layer`);
+      await page.locator('.tab-name', { hasText: /^Layers$/ }).click();
+      await named('Layers');
+      const docs = await page.evaluate(() => window.__maginetic.docs.length);
+      await menu('Edit', 'New Document from Selection (Merged)');
+      await until(page, () => page.evaluate((n) => window.__maginetic.docs.length === n + 1, docs));
+      const two = await flatPixels(page);
+      const diff = pixelDiff(want.merged, two);
+      check(diff === 0 && want.merged.px[3] === 255, `and the Merged one copies what shows, the Invert adjustment included (${two.w} x ${two.h}, ${diff} px differ)`);
+    });
+
+    await part('a sprite sheet without empty frames, in a power-of-two size', async () => {
+      await newDoc('Walk', '32', '32', 'Transparent');
+      await setTool('pencil');
+      await setFg(40, 40, 40);
+      await strokeDoc(page, 6.5, 10.5, 24.5, 20.5);
+      await page.keyboard.press('Alt+Shift+n');
+      await page.keyboard.press('Alt+Shift+n');
+      await until(page, async () => (await frameState(page)).index === 2);
+      await strokeDoc(page, 6.5, 20.5, 24.5, 10.5);
+      await page.evaluate(() => window.__maginetic.doc.addTag(0, 2, 'walk'));
+      const before = await frameState(page);
+      const sheet = path.join(profile, 'walk.png');
+      await answerSave(app, sheet);
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog .check', { hasText: 'Ignore empty frames' }).click();
+      await page.locator('.dialog .check', { hasText: 'Power-of-two size' }).click();
+      const spacing = page.locator('.dialog .form-row', { has: page.locator('label', { hasText: /^Spacing$/ }) });
+      const border = await typeIn(spacing.locator('input.num').nth(1), '0+1');
+      const info = await page.locator('.dialog .anim-info').textContent();
+      check(
+        before.pixels[0] > 0 && before.pixels[1] === 0 && before.pixels[2] > 0 && border === '1' && info.includes('128 × 64 px (padded from 66 × 34)') && info.includes('2 frames of 32 × 32 (1 empty left out)'),
+        `Export Sprite Sheet leaves out the empty frame and pads the sheet to a power of two (${info})`,
+      );
+      await dialogButton('Export…').click();
+      const png = await waitForFile(page, sheet);
+      const json = JSON.parse((await waitForFile(page, path.join(profile, 'walk.json')))?.toString() ?? 'null');
+      const size = png ? `${png.readUInt32BE(16)} x ${png.readUInt32BE(20)}` : 'no file';
+      check(size === '128 x 64' && json?.meta.size.w === 128 && json.meta.size.h === 64, `the PNG is ${size}, as its JSON says`);
+      const keys = json ? Object.keys(json.frames) : [];
+      const tag = json?.meta.frameTags.find((t) => t.name === 'walk');
+      const f1 = json?.frames['1']?.frame;
+      check(same(keys, ['0', '1']) && tag?.from === 0 && tag.to === 1 && f1?.x === 33 && f1.y === 1, `the JSON numbers the frames on the sheet, and the walk tag spans both (${keys.join(', ')}; walk ${tag?.from}-${tag?.to}; frame 1 at ${f1?.x},${f1?.y})`);
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      const on = await page.locator('.dialog .check.on').allTextContents();
+      check(on.includes('Ignore empty frames') && on.includes('Power-of-two size'), `the dialog keeps both options for next time (${on.join(', ')})`);
+      await page.keyboard.press('Escape');
+    });
+  } catch (err) {
+    check(false, `files stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await restoreClipboard().catch((e) => console.error('could not restore the clipboard:', e.message));
+    await shutdown(app);
+  }
+
+  // A file named on the command line opens at launch, as Windows does with Open with.
+  const fresh = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  let second = null;
+  try {
+    if (!fs.existsSync(photo)) throw new Error('photo.qoi was not written');
+    second = await launch(fresh, [photo]);
+    const name = await until(second.page, () => second.page.evaluate(() => window.__maginetic?.doc?.name), 20000);
+    check(name === 'photo.qoi', `a QOI file named on the command line opens at launch (${name})`);
+  } catch (err) {
+    check(false, `the command line stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(second?.app);
+    fs.rmSync(fresh, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -2233,6 +2831,7 @@ if (!only || only === 'sprites') await spriteTools();
 if (!only || only === 'tutorials') await tutorials();
 if (!only || only === 'drawing') await drawing();
 if (!only || only === 'cels') await celsText();
+if (!only || only === 'files') await filesWorkflow();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

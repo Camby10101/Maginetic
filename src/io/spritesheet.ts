@@ -5,7 +5,7 @@ import type { Img } from '../core/pixelscale';
 import { playOrder, repeatOrder } from '../core/playback';
 import { remapSlices, scaleSlices, slicesJSON, type Slice } from '../core/slices';
 import type { GodotAnim, GodotRegion } from './gamedata';
-import { extrudeEdges, packFrames, packItems, type Box, type Pixels } from './sheetpack';
+import { extrudeEdges, nextPowerOfTwo, packFrames, packItems, type Box, type Pixels } from './sheetpack';
 
 export type SheetLayout = 'horizontal' | 'vertical' | 'grid' | 'tags' | 'packed';
 
@@ -67,6 +67,29 @@ export interface PackSheetOptions {
   merge: boolean;
   /** Repeat each piece's edge pixels this far outward (sheet pixels). */
   extrude: number;
+  /** Pack for a power-of-two sheet (then pad the plan with powerOfTwoPlan). */
+  pow2?: boolean;
+}
+
+/**
+ * The frames with something visible on them (a pixel that isn't fully transparent). "Ignore empty frames"
+ * lays out only these: the data file then names frames by their place among them, and tags keep the frames
+ * that are left (a tag with none left is dropped).
+ */
+export function framesWithPixels(indices: number[], pixels: (i: number) => Pixels): number[] {
+  return indices.filter((i) => {
+    const d = pixels(i).data;
+    for (let k = 3; k < d.length; k += 4) if (d[k]) return true;
+    return false;
+  });
+}
+
+/**
+ * The sheet grown to power-of-two sides, as some engines and older graphics cards want textures: frames
+ * stay where they are and the new space on the right and at the bottom is left empty.
+ */
+export function powerOfTwoPlan(plan: SheetPlan): SheetPlan {
+  return { ...plan, width: nextPowerOfTwo(plan.width), height: nextPowerOfTwo(plan.height) };
 }
 
 /**
@@ -142,7 +165,7 @@ export function layoutSheet(indices: number[], fw: number, fh: number, o: SheetO
 export function packSheet(indices: number[], pixels: (i: number) => Pixels, o: SheetOptions & PackSheetOptions): SheetPlan {
   const items = packItems(indices, pixels, o);
   const extrude = Math.max(0, Math.round(o.extrude));
-  const r = packFrames(items, { merge: o.merge, skipEmpty: false, padding: o.spacing, border: o.border, extrude, scale: o.scale });
+  const r = packFrames(items, { merge: o.merge, skipEmpty: false, padding: o.spacing, border: o.border, extrude, scale: o.scale, pow2: o.pow2 });
   const frames = r.frames.map((f): PlacedFrame => {
     const p: PlacedFrame = { index: f.index, x: f.x, y: f.y, w: f.w, h: f.h, src: { ...f.src } };
     if (f.sameAs !== undefined) p.sameAs = f.sameAs;

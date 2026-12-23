@@ -461,12 +461,15 @@ export async function canvasSizeDialog() {
   let anchor = 4;
   let fill: FillChoice = 'transparent';
   const dlg = new Dialog<boolean>('Canvas Size', { icon: 'crop', width: 420 });
-  const wf = new NumberField({ min: -MAX_SIDE, max: MAX_SIDE, value: w, width: 76, onChange: (v) => (w = v) });
-  const hf = new NumberField({ min: -MAX_SIDE, max: MAX_SIDE, value: hh, width: 76, onChange: (v) => (hh = v) });
+  // sizes start at 1, so "-8" takes 8 away; Relative takes negative numbers, where "-8" is minus eight
+  const wf = new NumberField({ min: 1, max: MAX_SIDE, value: w, width: 76, onChange: (v) => (w = v) });
+  const hf = new NumberField({ min: 1, max: MAX_SIDE, value: hh, width: 76, onChange: (v) => (hh = v) });
   const rel = checkbox('Relative', relative, (v) => {
     relative = v;
     w = v ? 0 : doc.width;
     hh = v ? 0 : doc.height;
+    wf.setRange(v ? -MAX_SIDE : 1, MAX_SIDE);
+    hf.setRange(v ? -MAX_SIDE : 1, MAX_SIDE);
     wf.set(w);
     hf.set(hh);
   });
