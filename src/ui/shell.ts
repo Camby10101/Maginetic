@@ -7,6 +7,7 @@ import { placeImage } from '../app/clipboard';
 import { saveSettings, settings } from '../app/settings';
 import { runCommand } from '../app/commands';
 import { decodeImage } from '../io/formats';
+import { readNumber } from '../core/numexpr';
 import { baseName, extOf, isElectron, platform } from '../platform';
 import { CanvasView } from '../view/view';
 import { DOC_PRESETS, createFromPreset, createFromTemplate } from './dialogs/document';
@@ -307,8 +308,9 @@ class StatusBar {
     this.zoom = h('input', { class: 'input zoom-input', type: 'text', spellcheck: false, dataset: { tip: 'Zoom level', tipSub: 'Type a value and press Enter' } });
     this.zoom.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
-        const v = parseFloat(this.zoom.value);
-        if (v > 0 && app.doc) app.view.zoomAt(v / 100);
+        // a percentage, or a sum as in number fields ("200*2", "+100")
+        const v = readNumber(this.zoom.value, { current: app.view.zoom * 100 });
+        if (v !== null && v > 0 && app.doc) app.view.zoomAt(v / 100);
         this.zoom.blur();
       } else if (e.key === 'Escape') this.zoom.blur();
       e.stopPropagation();

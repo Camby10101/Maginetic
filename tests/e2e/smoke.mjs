@@ -1617,7 +1617,7 @@ async function filesWorkflow() {
       await page.keyboard.press('Control+z');
     });
 
-    await part('sums in the options bar', async () => {
+    await part('sums in the options bar and the zoom box', async () => {
       await setTool('pencil');
       const size = page.locator('.optionsbar .opt', { has: page.locator('.opt-label', { hasText: /^Size$/ }) }).locator('input.num');
       const opt = () => page.evaluate(() => window.__maginetic.tool.opts.size);
@@ -1631,6 +1631,11 @@ async function filesWorkflow() {
       check(c === '8' && same(e, ['8', 8]), `a word, or Escape, puts the size back (${c}, ${e[0]})`);
       await typeIn(size, '1', 'Enter');
       await size.press('Escape');
+      // the zoom box in the status bar
+      await page.locator('.zoom-input').fill('100*3');
+      await page.locator('.zoom-input').press('Enter');
+      const zoom = await until(page, () => page.evaluate(() => window.__maginetic.view.zoom === 3));
+      check(zoom, `the zoom box takes 100*3 (${await page.locator('.zoom-input').inputValue()})`);
     });
 
     await part('sums and codes in the Color Picker', async () => {

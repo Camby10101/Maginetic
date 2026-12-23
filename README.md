@@ -90,7 +90,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - Dockable panels: Color, Swatches, Navigator, Animation Preview, Histogram, Layers and History.
 - **Command Palette** (`Ctrl+Shift+P`) runs any menu command by typing part of its name.
 - The Command Palette also finds commands by their shortcut: type `ctrl+shift+s`, `shift f1` or `alt+n`, or just `ctrl+shift` to see every shortcut with those keys.
-- Number fields take sums: type `32*2`, `100/3` or `(8+8)*2`, or `+8` and `-8` to add to or take from the value. Enter or leaving the field applies it, rounded as the field shows numbers; Escape, or anything that isn't a number, puts the value back.
+- Number fields, the zoom box included, take sums: type `32*2`, `100/3` or `(8+8)*2`, or `+8` and `-8` to add to or take from the value. Enter or leaving the field applies it, rounded as the field shows numbers; Escape, or anything that isn't a number, puts the value back. Curves has Input and Output fields for the selected point.
 - Colours as hex codes: right-click the foreground or background colour, in the toolbox or the Color panel, to copy its hex code or paste one such as `#1a2b3c` (an alpha part, as in `#1a2b3c80`, is left out). Swatches copy their code from their menu, **Paste Hex Code as New Swatch** in the Swatches menu adds every code on the clipboard to My Swatches, and the filter box finds swatches by their code (`#1a` for codes that start with 1a). The Command Palette has the same commands.
 - Familiar Photoshop-style shortcuts. Press **F1** in the app for the full list, or **Shift+F1** for the Tutorials.
 
