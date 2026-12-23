@@ -1,6 +1,9 @@
 // Paint bucket, gradient and shape tools.
 import type { App } from '../app/app';
-import { toolOptions } from '../app/settings';
+import { activeBrush, brushOrient } from '../app/brushes';
+import { currentRampLookup } from '../app/ramps';
+import { currentSwatches, toolOptions } from '../app/settings';
+import { orientPixels } from '../core/brushes';
 import { cloneCanvas, createCanvas, type Ctx } from '../core/canvas';
 import { luma, toHex, type RGB } from '../core/color';
 import { floodMask, layerPixelsDocSpace, maskToCanvas } from '../core/floodfill';
@@ -11,7 +14,9 @@ import { roundRectRing, roundRectSpans } from '../core/shapes';
 import { svgFilter } from '../core/svgfilters';
 import { pixelCursor } from '../view/cursors';
 import type { CanvasView } from '../view/view';
-import { ditherOn } from '../core/palette';
+import { ditherOn, toRGBs } from '../core/palette';
+import { gradientColors, rampIndex, tilePixels, type Pixels, type RampGradient } from '../core/fills';
+import { toast } from '../ui/feedback';
 import { BufferTool, wrapPainting } from './paint';
 import { mirrorTarget } from './shapes';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
@@ -42,13 +47,14 @@ export class BucketTool extends Tool {
     return [
       { type: 'number', key: 'opacity', label: 'Opacity', min: 1, max: 100, unit: '%' },
       { type: 'number', key: 'tolerance', label: 'Tolerance', min: 0, max: 255 },
-      { type: 'select', key: 'pattern', label: 'Fill', tip: 'Solid color, or an ordered dither pattern lined up with the canvas', options: [
+      { type: 'select', key: 'pattern', label: 'Fill', tip: 'Solid color, an ordered dither pattern, or the custom brush repeated across the canvas; patterns line up with the canvas', options: [
         { value: 'solid', label: 'Solid' },
         { value: 'd12', label: 'Dither 12.5%', sep: true },
         { value: 'd25', label: 'Dither 25%' },
         { value: 'd50', label: 'Dither 50%' },
         { value: 'd75', label: 'Dither 75%' },
         { value: 'fgbg', label: 'Dither FG + BG' },
+        { value: 'brush', label: 'Custom brush', sep: true },
       ], width: 120 },
       { type: 'sep' },
       { type: 'check', key: 'antialias', label: 'Anti-alias' },
@@ -72,6 +78,16 @@ export class BucketTool extends Tool {
     if (x < 0 || y < 0 || x >= doc.width || y >= doc.height) return;
     const t = this.app.paintTarget();
     if (!t) return;
+    // the brush pattern: the custom brush as it is turned and flipped for painting (masks fill plain, as with dithers)
+    let tile: Pixels | null = null;
+    if (this.opts.pattern === 'brush' && t.which !== 'mask') {
+      const b = activeBrush();
+      if (!b) {
+        toast('There is no custom brush to fill with. Pick one in the Pencil’s options, or make one with Edit › Define Brush from Selection.');
+        return;
+      }
+      tile = orientPixels(b.pixels, brushOrient());
+    }
     const W = doc.width;
     const H = doc.height;
     let img: ImageData;
@@ -114,7 +130,7 @@ export class BucketTool extends Tool {
     } else {
       const l = t.layer as RasterLayer;
       const fill = createCanvas(r.w, r.h);
-      fillPattern(fill.ctx, r, this.opts.pattern, this.app.fg, this.app.bg);
+      fillPattern(fill.ctx, r, this.opts.pattern, this.app.fg, this.app.bg, tile);
       fill.ctx.globalCompositeOperation = 'destination-in';
       fill.ctx.drawImage(mask, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
       const ctx = l.ctx;
@@ -131,8 +147,14 @@ export class BucketTool extends Tool {
 
 const PATTERN_LEVEL: Record<string, number> = { d50: 0.5, d25: 0.25, d75: 0.75, d12: 0.125 };
 
-/** Fills ctx (covering doc rect r) with a solid colour or a dither pattern lined up with the canvas. */
-function fillPattern(ctx: Ctx, r: Rect, pattern: string, fg: RGB, bg: RGB) {
+/** Fills ctx (covering doc rect r) with a solid colour, a dither pattern or a tiled brush, lined up with the canvas. */
+function fillPattern(ctx: Ctx, r: Rect, pattern: string, fg: RGB, bg: RGB, tile: Pixels | null = null) {
+  if (pattern === 'brush' && tile) {
+    const img = ctx.createImageData(r.w, r.h);
+    img.data.set(tilePixels(tile, r));
+    ctx.putImageData(img, 0, 0);
+    return;
+  }
   if (pattern === 'solid' || !(pattern in PATTERN_LEVEL || pattern === 'fgbg')) {
     ctx.fillStyle = toHex(fg);
     ctx.fillRect(0, 0, r.w, r.h);
@@ -200,12 +222,16 @@ export class GradientTool extends BufferTool {
   paints = false;
   altPicks = true;
   cursor = 'crosshair';
-  opts = toolOptions('gradient', { type: 'linear' as GradType, colors: 'fg-bg', reverse: false, opacity: 100, dither: 'none' });
+  opts = toolOptions('gradient', { type: 'linear' as GradType, colors: 'fg-bg', reverse: false, opacity: 100, dither: 'none', rampDither: '4', ditherWidth: 50 });
   private a: Point | null = null;
   private b: Point | null = null;
   private area: Rect | null = null;
   private maskPreview: HTMLCanvasElement | null = null;
   private raf = 0;
+  /** A ramp gradient's colours, in order, while dragging one. */
+  private ramp: RGB[] | null = null;
+
+  private rampMode = () => this.opts.colors === 'ramp' || this.opts.colors === 'ramp-bg';
 
   options(): OptSpec[] {
     return [
@@ -220,15 +246,28 @@ export class GradientTool extends BufferTool {
         { value: 'fg-bg', label: 'Foreground → Background' },
         { value: 'fg-clear', label: 'Foreground → Transparent' },
         { value: 'bw', label: 'Black → White' },
-      ], width: 190 },
+        { value: 'ramp', label: 'Foreground’s ramp', sep: true },
+        { value: 'ramp-bg', label: 'Foreground → Background on the ramp' },
+      ], width: 190, tip: 'Ramps are the rows of the Swatches panel. A ramp gradient uses only its colors, dithered where they meet; with no ramp in common, the colors between are the nearest swatches.' },
       { type: 'check', key: 'reverse', label: 'Reverse' },
       { type: 'sep' },
       { type: 'number', key: 'opacity', label: 'Opacity', min: 1, max: 100, unit: '%' },
-      { type: 'select', key: 'dither', label: 'Dither', options: [
-        { value: 'none', label: 'Smooth' },
-        { value: 'bayer', label: 'Pixel dither (2 colors)' },
-        { value: 'steps', label: 'Banded (8 steps)' },
-      ], width: 170, tip: 'Pixel-art gradients made of pure colors' },
+      ...(this.rampMode()
+        ? ([
+            { type: 'select', key: 'rampDither', label: 'Dither', options: [
+              { value: '2', label: '2×2' },
+              { value: '4', label: '4×4' },
+              { value: '8', label: '8×8' },
+            ], width: 64, tip: 'The ordered dither pattern where two ramp colors meet: 2×2 is coarse, 8×8 the smoothest' },
+            { type: 'number', key: 'ditherWidth', label: 'Width', min: 0, max: 100, unit: '%', tip: 'How much of the way from one ramp color to the next is dithered: 0% gives hard bands' },
+          ] as OptSpec[])
+        : ([
+            { type: 'select', key: 'dither', label: 'Dither', options: [
+              { value: 'none', label: 'Smooth' },
+              { value: 'bayer', label: 'Pixel dither (2 colors)' },
+              { value: 'steps', label: 'Banded (8 steps)' },
+            ], width: 170, tip: 'Pixel-art gradients made of pure colors' },
+          ] as OptSpec[])),
     ];
   }
 
@@ -253,6 +292,16 @@ export class GradientTool extends BufferTool {
   down(p: ToolPointer) {
     const doc = this.doc;
     if (!doc) return;
+    this.ramp = null;
+    if (this.rampMode()) {
+      if (doc.editMask && doc.active?.mask) {
+        toast('A ramp gradient paints colors, and a mask has none. Pick other Colors, or paint on the layer.');
+        this.pressed = false;
+        return;
+      }
+      this.ramp = gradientColors(this.opts.colors as RampGradient, this.app.fg, this.app.bg, currentRampLookup(), toRGBs(currentSwatches()));
+      if (this.opts.reverse) this.ramp.reverse();
+    }
     if (!this.begin('paint', this.opts.opacity / 100, 1)) return;
     this.area = doc.selection.bounds ? intersect(snapOut(doc.selection.bounds), doc.rect) : doc.rect;
     this.a = { x: p.x, y: p.y };
@@ -296,7 +345,8 @@ export class GradientTool extends BufferTool {
     const type = this.opts.type as GradType;
     const a = this.a;
     const b = this.b;
-    if (this.opts.dither === 'none' && type !== 'diamond') {
+    const ramp = this.ramp;
+    if (!ramp && this.opts.dither === 'none' && type !== 'diamond') {
       const css = (c: RGB & { a: number }) => `rgba(${c.r},${c.g},${c.b},${c.a})`;
       let g: CanvasGradient;
       if (type === 'linear') g = ctx.createLinearGradient(a.x - ox, a.y - oy, b.x - ox, b.y - oy);
@@ -318,11 +368,23 @@ export class GradientTool extends BufferTool {
       const img = new ImageData(area.w, area.h);
       const d = img.data;
       const mode = this.opts.dither;
+      const size = Number(this.opts.rampDither) || 4;
+      const width = Math.min(100, Math.max(0, Number(this.opts.ditherWidth))) / 100;
       for (let y = 0; y < area.h; y++) {
         const py = area.y + y;
         for (let x = 0; x < area.w; x++) {
           const px = area.x + x;
           let t = Math.min(1, Math.max(0, f(px + 0.5, py + 0.5)));
+          if (ramp) {
+            // only the ramp's own colours, dithered between neighbours
+            const c = ramp[rampIndex(t, ramp.length, width, size, px, py)];
+            const i = (y * area.w + x) * 4;
+            d[i] = c.r;
+            d[i + 1] = c.g;
+            d[i + 2] = c.b;
+            d[i + 3] = 255;
+            continue;
+          }
           if (mode === 'bayer') t = t * 64 > BAYER8[(py & 7) * 8 + (px & 7)] + 0.5 ? 1 : 0;
           else if (mode === 'steps') t = Math.min(7, Math.floor(t * 8)) / 7;
           const i = (y * area.w + x) * 4;
