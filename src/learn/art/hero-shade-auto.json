@@ -1,0 +1,47 @@
+{
+  "title": "Hero: a first pass by Shade from Light",
+  "w": 32,
+  "h": 32,
+  "palette": { "o": "#2e222f", "X": "#625565", "e": "#966c6c", "l": "#694f62", "V": "#c7dcd0", "W": "#ffffff", "G": "#f79617", "h": "#cd683d", "c": "#0eaf9b", "b": "#4d65b4", "s": "#fca790", "A": "#e6904e", "B": "#9e4539", "C": "#fbb954", "D": "#f68181", "E": "#30e1b9", "F": "#0b8a8f", "H": "#4d9be6", "I": "#484a77", "J": "#7f708a", "K": "#3e3546", "L": "#ab947a" },
+  "layers": [
+    {
+      "name": "Hero",
+      "cels": [
+        [
+          "................................",
+          "................................",
+          "................................",
+          "................................",
+          "...........oooooo...............",
+          ".........ooAAAAAhoo.............",
+          "......oooAAAAAAAhhho............",
+          ".....oAAAAAAAAAhhhhBo...........",
+          "......ooCAAAAhhhhhhBBo..........",
+          "......oAAAAAhhhhDDDBBo..........",
+          "......oAAAAhhhssDsWoso..........",
+          ".....oAAhhhhhhsssDooso..........",
+          "......ohhhhhhhDssDooso..........",
+          ".......ohhhhhhDsDDDDo...........",
+          "........oooooooooooo............",
+          "......ooEEoFccFFFFFFo...........",
+          "....ooEEEEoFcccccFFFo...........",
+          "...oEEEEoooooooooooo............",
+          "..ocFEoo..oHbbIoIIIo............",
+          ".occoo....oHHHboIIIo............",
+          "..oo......oJllllGDDGoo..........",
+          "..........oHbbIIoDDGVVoo........",
+          ".........obbbbIIIooGooVVoo......",
+          "..........oooooooooo..ooVVo.....",
+          "...........oXKoKKo......ooVo....",
+          "..........oeeo.oXXoo......o.....",
+          ".........oLLXo..oLLeo...........",
+          ".........oLXXXo.oLeeXo..........",
+          ".........oXXXXo.oXXXXo..........",
+          "..........oooo...oooo...........",
+          "................................",
+          "................................"
+        ]
+      ]
+    }
+  ]
+}

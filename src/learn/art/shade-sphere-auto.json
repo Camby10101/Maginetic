@@ -1,0 +1,47 @@
+{
+  "title": "Sphere: a first pass by Shade from Light",
+  "w": 32,
+  "h": 32,
+  "palette": { "o": "#45293f", "b": "#e83b3b", "A": "#fb6b1d", "B": "#ae2334", "C": "#f79617" },
+  "layers": [
+    {
+      "name": "Sphere",
+      "cels": [
+        [
+          "................................",
+          "................................",
+          "............oooooo..............",
+          "..........ooAAAbbboo............",
+          "........ooAAAAAAbbbboo..........",
+          ".......oAAAAAAAAbbbbbbo.........",
+          "......oAAAAAAAAAAbbbbBBo........",
+          ".....oAACCCAAAAAAbbbbBBBo.......",
+          ".....oAACCAAAAAAAbbbbBBBo.......",
+          "....oAAAAAAAAAAAAbbbbBBBBo......",
+          "....oAAAAAAAAAAAbbbbbbBBBo......",
+          "...oAAAAAAAAAAAbbbbbbbBBBBo.....",
+          "...oAAAAAAAAAAbbbbbbbbBBBBo.....",
+          "...oAAAAAAAAAbbbbbbbbbBBBBo.....",
+          "...obAAAAAAAbbbbbbbbbBBBBBo.....",
+          "...obbbAAAAbbbbbbbbbbBBBBBo.....",
+          "...obbbbbbbbbbbbbbbbBBBBBBo.....",
+          "....obbbbbbbbbbbbbbBBBBBBo......",
+          "....obbbbbbbbbbbbbBBBBBBBo......",
+          ".....obbbbbbbbbbbBBBBBBBo.......",
+          ".....obBBBBbbbbBBBBBBBBBo.......",
+          "......oBBBBBBBBBBBBBBBBo........",
+          ".......oBBBBBBBBBBBBBBo.........",
+          "........ooBBBBBBBBBBoo..........",
+          "..........ooBBBBBBoo............",
+          "............oooooo..............",
+          "................................",
+          "................................",
+          "................................",
+          "................................",
+          "................................",
+          "................................"
+        ]
+      ]
+    }
+  ]
+}

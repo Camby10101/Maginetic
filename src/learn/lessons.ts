@@ -284,6 +284,22 @@ export const LESSONS: Lesson[] = [
           { label: 'Outline…', command: 'filter.outline' },
         ],
       },
+      {
+        title: 'Recolor an outline',
+        text: [
+          'Pixel › Outline can colour an outline for you from the ramps in Swatches. **Colored** uses the darkest colour of the ramp next to each outline pixel. **Selective** goes a step lighter where the light falls, from the side set in **Light from**. Tick **Recolor existing outline** to recolour the outline a sprite already has instead of drawing a new one.',
+          'Look the result over: a ramp’s darkest colour is not always the best outline. Here the skin’s ramp ends in a purple, where the hand-made outline uses a warm brown round the face.',
+        ],
+        figures: [
+          { art: 'hero-outline-black', caption: 'Drawn in black' },
+          { art: 'hero-outline-auto-color', caption: 'Recolored: Colored' },
+          { art: 'hero-outline-auto-selout', caption: 'Recolored: Selective' },
+        ],
+        try: [
+          { label: 'Open it with a black outline', open: 'hero-outline-black' },
+          { label: 'Outline…', command: 'filter.outline' },
+        ],
+      },
     ],
   },
   {
@@ -319,6 +335,80 @@ export const LESSONS: Lesson[] = [
         figures: [
           { art: 'sky-banded', caption: 'Bands' },
           { art: 'sky-dithered', caption: 'Dithered' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'autoshade',
+    group: 'Light and form',
+    title: 'Shading helpers',
+    blurb: 'Let the app shade and smooth a first pass, then finish it by hand.',
+    steps: [
+      {
+        title: 'Ramps first',
+        text: [
+          'The helpers in this lesson work along **ramps**: the rows of the Swatches panel, each running from dark to light. Swatches finds the ramps in a palette for you. If a colour lands in the wrong row, drag it to the right one.',
+          'With ramps in place, the Pencil’s **Shade lighter** and **Shade darker** inks, set to **Shade: Ramps**, move each colour you draw over exactly one step along its ramp. You can shade by hand without picking a single colour.',
+        ],
+        figures: [{ art: 'ramps', caption: 'Each row is one ramp' }],
+      },
+      {
+        title: 'A first pass from the light',
+        text: [
+          'Start from flat colours, as in the Shading lesson. **Pixel › Shade from Light** then shades each colour along its ramp as if a light shone from the side you choose: lighter where the form faces the light, darker where it turns away, with a small highlight where the light hits hardest.',
+          'It can only guess the form from the outline, so choose **Round**, **Chisel** or **Flat** to match what you drew. A ball comes out round, but it is still plainer than one shaded by hand.',
+        ],
+        figures: [
+          { art: 'shade-sphere-flat', caption: 'Flat colours' },
+          { art: 'shade-sphere-auto', caption: 'Shade from Light' },
+          { art: 'shade-sphere-good', caption: 'Shaded by hand' },
+        ],
+        try: [
+          { label: 'Open the flat sphere', open: 'shade-sphere-flat' },
+          { label: 'Shade from Light…', command: 'filter.shade-light' },
+        ],
+      },
+      {
+        title: 'On a character',
+        text: [
+          'On a character, each part is shaded as a form of its own, joined to the form of the whole body: the hair, the face, the scarf, the tunic and the boots, all lit from the top left. **Contact shadows** darken a part where another part stands beside it towards the light, as the hair shades the face.',
+          'It does not know that the hair is in strands or which leg is nearer, and it leaves odd pixels. Here there is a lone highlight on the edge of the hair, a streak across the face and blotchy boots.',
+        ],
+        figures: [
+          { art: 'hero-stage-3-flats', caption: 'Flat colours' },
+          { art: 'hero-shade-auto', caption: 'Shade from Light' },
+        ],
+        try: [
+          { label: 'Open the flat hero', open: 'hero-stage-3-flats' },
+          { label: 'Shade from Light…', command: 'filter.shade-light' },
+        ],
+      },
+      {
+        title: 'Finish it by hand',
+        text: [
+          'Treat the result as a first pass and go over it with the Pencil and the Shade inks. Remove stray single pixels, straighten shadow edges that wobble, and keep each part to a few clear shapes of light and shadow.',
+          'Here the lone highlight became a short shine across the crown, the face lost its streak and got a shadow under the hair, and the far leg and boot went darker than the near ones, which pushes them back.',
+        ],
+        figures: [
+          { art: 'hero-shade-auto', caption: 'First pass' },
+          { art: 'hero-shade-fixed', mark: 'good', caption: 'Fixed by hand' },
+        ],
+      },
+      {
+        title: 'Smooth the jaggies',
+        text: [
+          '**Pixel › Smooth Jaggies** anti-aliases stepped edges the way the Anti-aliasing lesson does by hand. The pixel in the elbow of each step takes a colour between the two, and long steps get a lighter one beside it. Clean diagonals and one-pixel bumps stay as they are.',
+          'It leaves the outer edge alone unless you ask, so the sprite stays crisp on any background. It only uses colours already in the art and its ramps, unless you tick **Allow new colors**. Compare it with the curve done by hand, and move any pixel you would have placed differently.',
+        ],
+        figures: [
+          { art: 'aa-curve-none', caption: 'Without' },
+          { art: 'aa-curve-auto', caption: 'Smooth Jaggies' },
+          { art: 'aa-curve-manual', caption: 'By hand' },
+        ],
+        try: [
+          { label: 'Open the curve', open: 'aa-curve-none' },
+          { label: 'Smooth Jaggies…', command: 'filter.smooth-jaggies' },
         ],
       },
     ],
