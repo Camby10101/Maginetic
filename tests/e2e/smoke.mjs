@@ -36,8 +36,9 @@
 //      and an animated brush defined from frames and stamped across frames, all kept after a restart.
 //   14. Light Preview: a sprite lit by coloured lights through normals made from it (options shown live, one undo step),
 //      lights added, dragged, undone and redone while the document's pixels stay as they were, the picture following
-//      painting, frames and playback, Bake Light to New Layer (a frame and all frames, one undo step each), a .mgn round
-//      trip, a normal map on a layer, switching documents, the panel closed and opened again, and a big photo.
+//      painting, frames and playback, Bake Light to New Layer (a frame and all frames, one undo step each), light bands
+//      and snapping to the Swatches panel's colours, a .mgn round trip, a normal map on a layer, switching documents,
+//      the panel closed and opened again, and a big photo.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes` or `... light` runs one
