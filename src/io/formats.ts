@@ -24,6 +24,7 @@ import {
 import { countColors, medianCut, quantize, type Dither } from '../core/palette';
 import { validSlices, type Slice } from '../core/slices';
 import { isAseprite } from './aseprite';
+import { openMgnTiles, saveMgnTiles, type MgnTilemap } from './tilemaps';
 
 // ---------- basics ----------
 
@@ -106,6 +107,8 @@ interface MgnLayer {
   cels?: (MgnCel | null)[];
   /** Shown while drawing, never exported (0.4). */
   reference?: boolean;
+  /** A tilemap layer's tiles (0.6). */
+  tilemap?: MgnTilemap;
 }
 
 interface MgnDoc {
@@ -190,6 +193,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
           e.cels.push(mc);
         }
       }
+      if (l.tilemap) e.tilemap = await saveMgnTiles(doc, l, i, files, encodePNG);
     } else {
       e.adj = l.adj;
     }
@@ -307,6 +311,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
         // a shared layer, or a file without frames: frame 0's pixels everywhere
         applyCel(r, c0);
       }
+      if (e.tilemap) await openMgnTiles(doc, r, e.tilemap, files, (b) => canvasFromPNG(b));
       layer = r;
     }
     layer.visible = e.visible !== false;

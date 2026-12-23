@@ -6,8 +6,10 @@ import { saveSettings, settings } from '../../app/settings';
 import type { Doc } from '../../core/doc';
 import { isRaster } from '../../core/layer';
 import { imgCanvas } from '../../core/ops';
+import { loadedKey } from '../../core/tilesync';
 import { encodePNG } from '../../io/formats';
 import { cutTiles, tiledMap, tiledTileset, type TileCut } from '../../io/gamedata';
+import { tilemapCut } from '../../io/tilemaps';
 import { isElectron, platform, stripExt } from '../../platform';
 import { Dialog, row } from '../dialog';
 import { h } from '../dom';
@@ -40,9 +42,12 @@ export async function tiledExportDialog(d: Doc) {
   let cut: TileCut | null = null;
   let exportBtn: HTMLButtonElement | null = null;
   let srcs = sources(d, o.layers === 'each');
+  // the active tilemap layer can go as it is: its own tile size, tiles and tile numbers
+  const tl = d.activeRaster?.tilemap ? d.activeRaster : null;
+  let useTiles = !!tl;
 
   const build = () => {
-    const r = cutTiles(srcs, tw, th, o.flips);
+    const r = tl?.tilemap && useTiles ? tilemapCut(tl.tilemap, loadedKey(d, tl), d.width, d.height, tl.name) : cutTiles(srcs, tw, th, o.flips);
     if (typeof r === 'string') {
       cut = null;
       preview.show(null);
@@ -70,19 +75,36 @@ export async function tiledExportDialog(d: Doc) {
 
   const twf = new NumberField({ min: 1, max: 512, value: tw, width: 56, onChange: (v) => ((tw = v), build()) });
   const thf = new NumberField({ min: 1, max: 512, value: th, width: 56, onChange: (v) => ((th = v), build()) });
-  const layers = segmented<'merged' | 'each'>(
+  const layers = segmented<'merged' | 'each' | 'tilemap'>(
     [
       { value: 'merged', label: 'Merged', tip: 'The visible picture, as one map layer.' },
       { value: 'each', label: 'Each layer', tip: 'Each visible layer becomes a map layer, all sharing one tileset.' },
+      ...(tl ? [{ value: 'tilemap' as const, label: 'Tilemap layer', tip: `The tilemap layer "${tl.name}" as it is: its tile size, its tiles and their numbers.` }] : []),
     ],
-    o.layers,
+    useTiles ? 'tilemap' : o.layers,
     (v) => {
-      o.layers = v;
-      srcs = sources(d, v === 'each');
+      useTiles = v === 'tilemap';
+      if (v !== 'tilemap') {
+        o.layers = v;
+        srcs = sources(d, v === 'each');
+      }
+      syncTiles();
       build();
     },
   );
   const flips = checkbox('Reuse mirrored tiles', o.flips, (v) => ((o.flips = v), build()), 'A tile that is a flipped copy of another is stored once and drawn with Tiled’s flip flags.');
+  // a tilemap layer brings its own tile size and flips; the sizes typed come back after
+  let typed = { tw, th };
+  const syncTiles = () => {
+    const tm = useTiles ? tl?.tilemap : null;
+    if (tm && !twf.el.disabled) typed = { tw, th };
+    if (tm) [tw, th] = [tm.tileW, tm.tileH];
+    else if (twf.el.disabled) [tw, th] = [typed.tw, typed.th];
+    twf.set(tw);
+    thf.set(th);
+    twf.el.disabled = thf.el.disabled = !!tm;
+    flips.disable(!!tm);
+  };
   dlg.add(
     row('Tile size', twf.el, h('span', { class: 'unit' }, '×'), thf.el, h('span', { class: 'unit' }, 'px')),
     row('Map layers', layers.el),
@@ -93,6 +115,7 @@ export async function tiledExportDialog(d: Doc) {
   );
   dlg.button('Cancel', false);
   exportBtn = dlg.button('Export…', true, { primary: true });
+  syncTiles();
   build();
   const ok = await dlg.open();
   // (set inside build, which TypeScript can't follow)
