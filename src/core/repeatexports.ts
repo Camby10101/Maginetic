@@ -116,7 +116,8 @@ export function settingsFrom<T extends object>(
 
 /** An export in a few words, for messages: the file it writes, or the folder it writes into. */
 export function exportLabel(e: RememberedExport): string {
-  return e.folder ? `${EXPORT_NAMES[e.kind].toLowerCase()} in ${lastPart(e.path)}` : lastPart(e.path);
+  const name = EXPORT_NAMES[e.kind];
+  return e.folder ? `${name[0].toLowerCase()}${name.slice(1)} in ${lastPart(e.path)}` : lastPart(e.path);
 }
 
 /** Whether an export's folder is there ('ok'), has gone ('missing'), or may not be written to by the app ('denied'). */
