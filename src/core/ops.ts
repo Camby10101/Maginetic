@@ -1198,6 +1198,67 @@ export class RegionEdit {
     );
   }
 
+  /**
+   * Puts what fn changes on a new layer above instead, as one undo step, and leaves this layer as it is: only the
+   * pixels that change, on this frame or (with `all`) on every frame. The new layer becomes the active one.
+   */
+  commitAsLayer(label: string, icon: string, fn: RegionFn, pad = 0, all = false, name = 'Layer') {
+    if (this.which === 'mask') {
+      this.commit(label, icon, fn, pad);
+      return;
+    }
+    const doc = this.doc;
+    if (doc.live?.kind === 'replace' && doc.live.layer === this.layer) doc.live = null;
+    const src = this.layer as RasterLayer;
+    doc.structural(
+      label,
+      () => {
+        const nl = new RasterLayer(doc.nextLayerName(name), 1, 1);
+        // from a shared layer the new one is shared too; from an animated one it has its own pixels on each frame
+        nl.animated = src.animated;
+        const put = (e: RegionEdit) => {
+          const c = e.changes(e.compute(fn, pad));
+          if (c) nl.setCanvas(c, e.rect.x, e.rect.y, null);
+        };
+        doc.layers.splice(doc.indexOf(src) + 1, 0, nl);
+        if (all && this.spansFrames)
+          doc.eachFrame(() => {
+            let e: RegionEdit;
+            try {
+              e = new RegionEdit(doc, { ...this.o, which: 'layer' });
+            } catch {
+              return;
+            }
+            put(e);
+          });
+        else put(this);
+        doc.activeId = nl.id;
+        doc.editMask = false;
+      },
+      icon,
+    );
+  }
+
+  /** The pixels of the rect that writing `pixels` (through the selection) would change, the rest transparent; null if none. */
+  private changes(pixels: HTMLCanvasElement): HTMLCanvasElement | null {
+    const t = this.target();
+    const r = this.rect;
+    const c = createCanvas(r.w, r.h);
+    c.ctx.drawImage(t.canvas, t.x - r.x, t.y - r.y);
+    const before = c.ctx.getImageData(0, 0, r.w, r.h).data;
+    this.write(c.ctx, 0, 0, pixels);
+    const after = c.ctx.getImageData(0, 0, r.w, r.h);
+    const a = after.data;
+    let any = false;
+    for (let i = 0; i < a.length; i += 4) {
+      if (a[i] === before[i] && a[i + 1] === before[i + 1] && a[i + 2] === before[i + 2] && a[i + 3] === before[i + 3]) a[i] = a[i + 1] = a[i + 2] = a[i + 3] = 0;
+      else any = true;
+    }
+    if (!any) return null;
+    c.ctx.putImageData(after, 0, 0);
+    return c.canvas;
+  }
+
   /** Writes the new pixels into a copy of the target and puts the copy in its place (undo keeps the old one). */
   private replaceTarget(pixels: HTMLCanvasElement) {
     const t = this.target();

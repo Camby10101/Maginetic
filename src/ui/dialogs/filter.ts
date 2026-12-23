@@ -1,8 +1,11 @@
 // Filter dialogs with live preview on the canvas, plus Filter › Repeat.
 import { app } from '../../app/app';
+import { createCanvas } from '../../core/canvas';
 import { parseHex, toHex } from '../../core/color';
+import type { Doc } from '../../core/doc';
 import { debounce, rafThrottle } from '../../core/events';
 import type { FilterDef, FilterEnv } from '../../core/filters';
+import { isRaster } from '../../core/layer';
 import { RegionEdit, type RegionFn, type RegionInfo } from '../../core/ops';
 import { pickColor } from '../colorpicker';
 import { Dialog, row } from '../dialog';
@@ -55,8 +58,29 @@ export function commitNow(edit: RegionEdit, label: string, icon: string, fn: Reg
   return all;
 }
 
-function env(info: RegionInfo): FilterEnv {
-  return { ...info, fg: app.fg, bg: app.bg, swatches: currentSwatches(), ramps: currentRamps() };
+function env(doc: Doc, src: HTMLCanvasElement, info: RegionInfo, report?: (note: string) => void): FilterEnv {
+  return { ...info, fg: app.fg, bg: app.bg, swatches: currentSwatches(), ramps: currentRamps(), visible: () => visibleRegion(doc, info, src.width, src.height), report };
+}
+
+/**
+ * Every visible layer of the frame being worked on, flattened, for the area of a filter's source: past the document's
+ * edges its edge pixels carry on, as the source's do past the layer's.
+ */
+function visibleRegion(doc: Doc, info: RegionInfo, w: number, h: number): HTMLCanvasElement {
+  const i = doc.frames.findIndex((f) => f.id === doc.loadedFrameId);
+  const flat = doc.renderFrame(i < 0 ? doc.frameIndex : i);
+  const c = createCanvas(w, h);
+  const ax = Math.max(0, -info.x);
+  const ay = Math.max(0, -info.y);
+  const aw = Math.min(w, doc.width - info.x) - ax;
+  const ah = Math.min(h, doc.height - info.y) - ay;
+  if (aw <= 0 || ah <= 0) return c.canvas;
+  c.ctx.drawImage(flat, info.x + ax, info.y + ay, aw, ah, ax, ay, aw, ah);
+  if (ax > 0) c.ctx.drawImage(c.canvas, ax, ay, 1, ah, 0, ay, ax, ah);
+  if (ax + aw < w) c.ctx.drawImage(c.canvas, ax + aw - 1, ay, 1, ah, ax + aw, ay, w - ax - aw, ah);
+  if (ay > 0) c.ctx.drawImage(c.canvas, 0, ay, w, 1, 0, 0, w, ay);
+  if (ay + ah < h) c.ctx.drawImage(c.canvas, 0, ay + ah - 1, w, 1, 0, ay + ah, w, h - ay - ah);
+  return c.canvas;
 }
 
 function makeEdit(def: FilterDef): RegionEdit | null {
@@ -64,7 +88,12 @@ function makeEdit(def: FilterDef): RegionEdit | null {
   if (!doc) return null;
   app.finishTool();
   try {
-    return new RegionEdit(doc, { grow: true, ...(def.crisp ? { selection: doc.selection.crisp() } : {}) });
+    const edit = new RegionEdit(doc, { grow: true, ...(def.crisp ? { selection: doc.selection.crisp() } : {}) });
+    if (def.noMask && edit.which === 'mask') {
+      toast(def.noMask);
+      return null;
+    }
+    return edit;
   } catch (err) {
     toast((err as Error).message);
     return null;
@@ -74,8 +103,13 @@ function makeEdit(def: FilterDef): RegionEdit | null {
 function apply(edit: RegionEdit, def: FilterDef, p: Record<string, any>, all: boolean, say = false) {
   const label = def.label.replace(/…$/, '');
   const pad = def.pad?.(p) ?? 0;
-  const fn: RegionFn = (src, info) => def.run(src, p, env(info));
-  const went = say && all ? commitNow(edit, label, 'filter', fn, pad) : commitScoped(edit, label, 'filter', fn, pad, all);
+  const fn: RegionFn = (src, info) => def.run(src, p, env(edit.doc, src, info));
+  let went: boolean;
+  if (def.output && p.output === 'layer' && edit.which === 'layer') {
+    went = all && edit.spansFrames;
+    edit.commitAsLayer(label, 'filter', fn, pad, went, def.output.layerName);
+    if (say && went) toast(`${label}: put the changes to "${edit.layer.name}" on a new layer, on all ${edit.doc.frames.length} frames.`, 'info', 3000);
+  } else went = say && all ? commitNow(edit, label, 'filter', fn, pad) : commitScoped(edit, label, 'filter', fn, pad, all);
   lastFilter = { def, params: JSON.parse(JSON.stringify(p)), all: went };
 }
 
@@ -125,9 +159,10 @@ export async function runFilter(def: FilterDef) {
     }
     const t0 = performance.now();
     try {
-      edit.preview((src, info) => def.run(src, p, env(info)), def.pad?.(p) ?? 0);
+      let note = '';
+      edit.preview((src, info) => def.run(src, p, env(edit.doc, src, info, (s) => (note = s))), def.pad?.(p) ?? 0);
       const ms = performance.now() - t0;
-      status.textContent = ms > 300 ? `Preview took ${(ms / 1000).toFixed(1)} s` : '';
+      status.textContent = [note, ms > 300 ? `Preview took ${(ms / 1000).toFixed(1)} s` : ''].filter(Boolean).join(' ');
     } catch (err) {
       console.error(err);
       status.textContent = `Preview failed: ${(err as Error).message}`;
@@ -206,7 +241,12 @@ export async function runFilter(def: FilterDef) {
     body.replaceChildren(...rows);
   };
   build();
-  dlg.add(body, status);
+  const hints: HTMLElement[] = [];
+  if (def.hint) hints.push(h('div', { class: 'form-hint' }, def.hint));
+  const layer = edit.layer;
+  if (edit.which === 'layer' && isRaster(layer) && layer.tilemap?.mode === 'manual')
+    hints.push(h('div', { class: 'form-hint caution' }, 'This tilemap layer is in Manual mode: changes reach every use of a tile.'));
+  dlg.add(...hints, body, status);
   dlg.footLeft.append(checkbox('Preview', true, (v) => {
     previewOn = v;
     doPreview();

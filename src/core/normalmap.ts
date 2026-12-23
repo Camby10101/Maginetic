@@ -17,23 +17,29 @@ export interface NormalOptions {
 
 export const NORMAL_DEFAULTS: NormalOptions = { source: 'bevel', bevel: 3, strength: 4, smooth: 0, flipY: false };
 
-/** Distance in pixels from each opaque pixel to the nearest transparent one (chamfer 1 / √2); the image edge doesn't count. */
-function insideDistance(alpha: Uint8Array, w: number, h: number): Float32Array {
+/**
+ * Distance in pixels (chamfer 1 / √2) from each pixel of `inside` (nonzero) to the nearest pixel outside it, which
+ * is the boundary; boundary pixels get 0 and the image edge doesn't count. With `regions` (a label per pixel), each
+ * region is measured on its own: a neighbour with another label is boundary too, so touching regions each get their
+ * own distances in one pass.
+ */
+export function insideDistance(inside: Uint8Array, w: number, h: number, regions?: Int32Array): Float32Array {
   const INF = 1e9;
   const d = new Float32Array(w * h);
-  for (let i = 0; i < d.length; i++) d[i] = alpha[i] ? INF : 0;
+  for (let i = 0; i < d.length; i++) d[i] = inside[i] ? INF : 0;
   const D = Math.SQRT2;
-  const at = (x: number, y: number) => d[y * w + x];
+  // the distance a step from neighbour j to pixel i adds to: j's own, or 0 when j lies in another region
+  const at = regions ? (i: number, j: number) => (regions[j] === regions[i] ? d[j] : 0) : (_i: number, j: number) => d[j];
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
       if (!d[i]) continue;
       let v = d[i];
-      if (x > 0) v = Math.min(v, at(x - 1, y) + 1);
+      if (x > 0) v = Math.min(v, at(i, i - 1) + 1);
       if (y > 0) {
-        v = Math.min(v, at(x, y - 1) + 1);
-        if (x > 0) v = Math.min(v, at(x - 1, y - 1) + D);
-        if (x < w - 1) v = Math.min(v, at(x + 1, y - 1) + D);
+        v = Math.min(v, at(i, i - w) + 1);
+        if (x > 0) v = Math.min(v, at(i, i - w - 1) + D);
+        if (x < w - 1) v = Math.min(v, at(i, i - w + 1) + D);
       }
       d[i] = v;
     }
@@ -42,11 +48,11 @@ function insideDistance(alpha: Uint8Array, w: number, h: number): Float32Array {
       const i = y * w + x;
       if (!d[i]) continue;
       let v = d[i];
-      if (x < w - 1) v = Math.min(v, at(x + 1, y) + 1);
+      if (x < w - 1) v = Math.min(v, at(i, i + 1) + 1);
       if (y < h - 1) {
-        v = Math.min(v, at(x, y + 1) + 1);
-        if (x < w - 1) v = Math.min(v, at(x + 1, y + 1) + D);
-        if (x > 0) v = Math.min(v, at(x - 1, y + 1) + D);
+        v = Math.min(v, at(i, i + w) + 1);
+        if (x < w - 1) v = Math.min(v, at(i, i + w + 1) + D);
+        if (x > 0) v = Math.min(v, at(i, i + w - 1) + D);
       }
       d[i] = v;
     }
