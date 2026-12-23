@@ -981,6 +981,7 @@ export const FILTERS: FilterDef[] = [
         shape: p.shape && env.visible ? getData(env.visible()) : null,
         x: env.x,
         y: env.y,
+        inside: env.inside,
       });
       if (!p.allowNew && !env.ramps.length) env.report?.('The palette has no ramps (rows of the Swatches panel) to shade along. Tick Allow new colors to shade anyway.');
       else if (!p.allowNew && res.unramped)

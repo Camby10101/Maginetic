@@ -48,6 +48,12 @@ export interface ShadeOptions {
   /** Document position of the image's top-left pixel, so dither patterns line up with the canvas. */
   x?: number;
   y?: number;
+  /**
+   * The part of the image that is the layer's own pixels, when past it the edge pixels are only carried on (the
+   * surroundings a filter gets past the layer's edges): the art's size is measured inside it, and where the art meets
+   * one of its sides with its outline, as a sprite standing on the canvas's edge does, the art ends there.
+   */
+  inside?: { x: number; y: number; w: number; h: number } | null;
 }
 
 export const SHADE_DEFAULTS: Omit<ShadeOptions, 'ramps'> = {
@@ -162,10 +168,13 @@ export function shadeFromLight(img: Img, o: ShadeOptions): ShadeResult {
   for (let i = 0; i < n; i++) own[i] = data[i * 4 + 3] >= OPAQUE ? 1 : 0;
 
   // the shape: these pixels, or everything visible when the shape comes from all layers
-  const shapeImg: Img = o.shape && o.shape.width === w && o.shape.height === h ? o.shape : img;
+  const given: Img = o.shape && o.shape.width === w && o.shape.height === h ? o.shape : img;
+  const own0 = o.inside ? clampRect(o.inside, w, h) : { x: 0, y: 0, w, h };
+  const shapeImg = o.inside ? endAtOutline(given, own0) : given;
   const sd = shapeImg.data;
   const solid = new Uint8Array(n);
   const color = new Int32Array(n).fill(-1);
+  // the art's size, measured on its own pixels: carried-on edges would make art at the canvas's edge seem bigger
   let x0 = w, y0 = h, x1 = -1, y1 = -1;
   for (let i = 0; i < n; i++) {
     if (sd[i * 4 + 3] < OPAQUE) continue;
@@ -173,6 +182,7 @@ export function shadeFromLight(img: Img, o: ShadeOptions): ShadeResult {
     color[i] = (sd[i * 4] << 16) | (sd[i * 4 + 1] << 8) | sd[i * 4 + 2];
     const x = i % w;
     const y = (i / w) | 0;
+    if (x < own0.x || y < own0.y || x >= own0.x + own0.w || y >= own0.y + own0.h) continue;
     if (x < x0) x0 = x;
     if (x > x1) x1 = x;
     if (y < y0) y0 = y;
@@ -560,6 +570,59 @@ function freeShades(c: number): Shades {
   });
   index.set(c, 2);
   return { cols, index };
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+
+/** A rectangle cut to a w × h image. */
+function clampRect(r: Box, w: number, h: number): Box {
+  const x = Math.max(0, Math.min(w, Math.round(r.x)));
+  const y = Math.max(0, Math.min(h, Math.round(r.y)));
+  return { x, y, w: Math.max(0, Math.min(w, Math.round(r.x + r.w)) - x), h: Math.max(0, Math.min(h, Math.round(r.y + r.h)) - y) };
+}
+
+/**
+ * The picture with its carried-on surroundings (everything past `r`) see-through on each side where the art meets r's
+ * edge with its outline: there the art ends, as a sprite standing on the canvas's edge does, rather than going on as
+ * a thick bar of outline that would make it look like the middle of something taller. Where the art meets the edge
+ * with anything else (a tile, a background, a body the canvas cuts off), it does go on, as it is carried on.
+ */
+function endAtOutline(img: Img, r: Box): Img {
+  const { width: w, height: h, data } = img;
+  const rx1 = r.x + r.w;
+  const ry1 = r.y + r.h;
+  if ((r.x <= 0 && r.y <= 0 && rx1 >= w && ry1 >= h) || !r.w || !r.h) return img;
+  // the outline the art has with nothing past r
+  const cut = new Uint8ClampedArray(data.length);
+  const solid = new Uint8Array(w * h);
+  for (let y = r.y; y < ry1; y++) {
+    cut.set(data.subarray((y * w + r.x) * 4, (y * w + rx1) * 4), (y * w + r.x) * 4);
+    for (let x = r.x; x < rx1; x++) solid[y * w + x] = data[(y * w + x) * 4 + 3] >= OPAQUE ? 1 : 0;
+  }
+  const outline = existingOutline({ width: w, height: h, data: cut }, solid);
+  // a side ends the art when there is something past it and most of the art along it is outline
+  const ends = (past: boolean, x: number, y: number, dx: number, dy: number, len: number) => {
+    if (!past) return false;
+    let art = 0;
+    let line = 0;
+    for (let k = 0; k < len; k++) {
+      const i = (y + dy * k) * w + x + dx * k;
+      if (!solid[i]) continue;
+      art++;
+      if (outline[i]) line++;
+    }
+    return art > 0 && line * 2 >= art;
+  };
+  const left = ends(r.x > 0, r.x, r.y, 0, 1, r.h);
+  const right = ends(rx1 < w, rx1 - 1, r.y, 0, 1, r.h);
+  const top = ends(r.y > 0, r.x, r.y, 1, 0, r.w);
+  const bottom = ends(ry1 < h, r.x, ry1 - 1, 1, 0, r.w);
+  if (!left && !right && !top && !bottom) return img;
+  const out = new Uint8ClampedArray(data);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      if ((left && x < r.x) || (right && x >= rx1) || (top && y < r.y) || (bottom && y >= ry1)) out.fill(0, (y * w + x) * 4, (y * w + x) * 4 + 4);
+  return { width: w, height: h, data: out };
 }
 
 /**
