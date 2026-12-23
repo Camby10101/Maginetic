@@ -31,14 +31,18 @@
 //   12. Shading: Shade from Light on a ball in Resurrect 64 (ramp colors only, outline kept, one undo step), on a
 //      selection, onto a new layer, refused on a mask, on all frames and on a tilemap layer; Smooth Jaggies on the
 //      anti-aliasing lesson's moon.
+//   13. Brushes: 0.6.0 brushes moving into the brush library, the Brushes panel and a starter set, importing pictures
+//      (shapes, a "~" random set) and a folder, a set exported as a zip and imported back, Set Options and Delete Set,
+//      and an animated brush defined from frames and stamped across frames, all kept after a restart.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps` or `... shading` runs one scenario.
+// `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading` or `... brushes` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import electronPath from 'electron';
 import { _electron as electron } from 'playwright-core';
 
@@ -595,9 +599,11 @@ async function strokeDoc(page, x0, y0, x1, y1) {
       const v = window.__maginetic.view;
       return JSON.stringify([r.x, r.y, r.width, r.height, v.toScreen(0, 0), v.toScreen(1, 1)]);
     });
-  for (let i = 0, last = ''; i < 30; i++) {
+  // (still for three looks in a row: a tool change redraws the options bar a frame or two later)
+  for (let i = 0, last = '', still = 0; i < 40; i++) {
     const now = await where();
-    if (now === last) break;
+    still = now === last ? still + 1 : 0;
+    if (still >= 2) break;
     last = now;
     await page.waitForTimeout(60);
   }
@@ -1379,7 +1385,27 @@ async function drawing() {
     const px = new Map((await layerPixels(page)).map(([x, y, r, g, b]) => [`${x},${y}`, r > 200 && g < 60 && b < 60 ? 'R' : b > 200 && r < 60 && g < 60 ? 'B' : r + g + b < 30 ? 'K' : '?']));
     return keys.map((k) => px.get(k) ?? '.').join('');
   };
-  const savedBrushes = () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').brushes?.length ?? 0);
+  /** Brushes kept in "My Brushes" of the brush library (IndexedDB). */
+  const savedBrushes = () =>
+    page.evaluate(
+      () =>
+        new Promise((done) => {
+          const req = indexedDB.open('maginetic-brushes');
+          req.onerror = () => done(-1);
+          req.onsuccess = () => {
+            const db = req.result;
+            try {
+              const get = db.transaction('sets').objectStore('sets').get('my-brushes');
+              get.onsuccess = () => done(get.result?.brushes.length ?? 0);
+              get.onerror = () => done(-1);
+            } catch {
+              done(-1);
+            } finally {
+              db.close();
+            }
+          };
+        }),
+    );
   /** Pixels with a neighbour beside them and another above or below: doubled corners in a thin line. */
   const doubled = (p) => {
     const s = set(p);
@@ -1525,7 +1551,7 @@ async function drawing() {
       const tip = await pick.getAttribute('data-tip');
       const sel = await page.evaluate(() => window.__maginetic.doc.selection.active);
       check(tip === 'Brush: Brush 1 (3 × 2)' && !sel && (await toolId()) === 'pencil', `Define Brush from Selection makes Brush 1 and goes to the pencil without the selection (${tip})`);
-      check((await until(page, async () => (await savedBrushes()) === 1)) === true, 'the brush is kept in the settings');
+      check((await until(page, async () => (await savedBrushes()) === 1)) === true, 'the brush is kept in the brush library');
 
       await clickDoc(20.5, 20.5);
       let got = await colours(['19,20', '20,20', '21,20', '19,21', '20,21', '21,21']);
@@ -1540,13 +1566,13 @@ async function drawing() {
       check(got === '.B.RRR', `Shift+Q turns it a quarter turn clockwise (${got})`);
       check((await pick.getAttribute('data-tip')) === 'Brush: Brush 1 (2 × 3)', 'the brush picker shows it turned');
 
-      await option('Tint', true);
+      await choose('Own colors', 'Tint');
       await clickDoc(26.5, 12.5);
       got = await colours(['26,11', '27,11', '26,12', '27,12', '26,13', '27,13']);
       check(got === '.K.KKK', `Tint paints it in the foreground colour (${got})`);
-      await option('Tint', false);
+      await choose('Tint', 'Own colors');
 
-      await page.keyboard.press('Shift+B');
+      for (let i = 0; i < 3 && (await toolId()) !== 'brush'; i++) await page.keyboard.press('Shift+B');
       check((await toolId()) === 'brush', 'Shift+B moves to the brush, which paints with the same custom brush');
       await clickDoc(16.25, 16.25);
       got = await colours(['15,15', '16,15', '15,16', '16,16', '15,17', '16,17']);
@@ -1561,6 +1587,7 @@ async function drawing() {
       check((await page.locator('.optionsbar .brush-pick').getAttribute('data-tip')) === 'Brush: Basic tip', 'Basic tip goes back to the round eraser');
       await page.locator('.optionsbar .brush-pick').click();
       await page.getByRole('menuitem', { name: 'Delete Brush' }).click();
+      await page.locator('.menu').last().getByRole('menuitem', { name: 'My Brushes' }).click();
       await page.getByRole('menuitem', { name: 'Brush 1', exact: true }).click();
       await page.waitForSelector('.dialog');
       await page.locator('.dialog').getByRole('button', { name: 'Delete', exact: true }).click();
@@ -3443,6 +3470,7 @@ async function rampTools() {
       await clearLayer();
       await useSwatch('#4D65B4');
       await page.keyboard.press('m');
+      await until(page, async () => (await toolId()) === 'marquee-rect');
       await strokeDoc(page, 8.2, 8.2, 15.8, 15.8);
       await page.keyboard.press('Alt+Backspace');
       await page.keyboard.press('Control+d');
@@ -3926,6 +3954,326 @@ async function shading() {
   }
 }
 
+// ---------- 13. brushes ----------
+
+/**
+ * The brush library as kept (IndexedDB), in the panel's order: each set's name, pick mode, spacing, frames mode and
+ * brushes ("name wxh", "×n" for an animated one). Null until the app has made it.
+ */
+const brushLibrary = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((done) => {
+        const req = indexedDB.open('maginetic-brushes');
+        // not made yet: leave that to the app
+        req.onupgradeneeded = () => req.transaction.abort();
+        req.onerror = () => done(null);
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            const all = db.transaction('sets').objectStore('sets').getAll();
+            all.onsuccess = () =>
+              done(
+                all.result
+                  .sort((a, b) => a.order - b.order)
+                  .map((s) => ({
+                    name: s.name,
+                    pick: s.pick,
+                    spacing: s.stroke.spacing,
+                    frames: s.stroke.frames,
+                    brushes: s.brushes.map((b) => `${b.name} ${b.w}x${b.h}${b.frames.length > 1 ? ` ×${b.frames.length}` : ''}`),
+                  })),
+              );
+            all.onerror = () => done(null);
+          } catch {
+            done(null);
+          } finally {
+            db.close();
+          }
+        };
+      }),
+  );
+
+async function brushes() {
+  console.log('\nbrushes');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  // the pictures to import and the set exported
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-brushes-'));
+  let { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu').count()); i++) await page.keyboard.press('Escape');
+  };
+  /** A menu item by the start of its name (items with a shortcut show it after the name). */
+  const menuItem = (name) => page.getByRole('menuitem', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`) }).first();
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
+  const library = () => brushLibrary(page);
+  /** A set of the library by name, once it is kept the way `ok` wants (null if it isn't within 5 s). */
+  const keptSet = (name, ok = () => true) => until(page, async () => (await library())?.find((s) => s.name === name && ok(s)) ?? null);
+  const lastToast = () => page.locator('.toast').last().textContent();
+  /** Answers the next native open dialog with several paths: files, or a folder. */
+  const answerOpenAll = (paths) => app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: f }); }, paths);
+  /** Writes a PNG drawn from rows of characters: "." is clear, the others colors of `ink`. */
+  const ink = { R: '#c83c3c', B: '#3c5ac8', G: '#3ca03c', Y: '#e8c040' };
+  const writePng = async (file, rows) => {
+    const b64 = await page.evaluate(
+      ([rows, ink]) => {
+        const c = document.createElement('canvas');
+        c.width = rows[0].length;
+        c.height = rows.length;
+        const x = c.getContext('2d');
+        rows.forEach((row, y) =>
+          [...row].forEach((ch, i) => {
+            if (ch === '.') return;
+            x.fillStyle = ink[ch];
+            x.fillRect(i, y, 1, 1);
+          }),
+        );
+        return c.toDataURL('image/png').split(',')[1];
+      },
+      [rows, ink],
+    );
+    fs.writeFileSync(file, Buffer.from(b64, 'base64'));
+  };
+  /** The Brushes panel: the set it shows, its menu, its brushes and the one painting. */
+  const showSet = async (name) => {
+    await page.locator('.brushes-panel .bp-head .dropdown').first().click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const panelMenu = async (name) => {
+    await page.locator('.brushes-panel').getByRole('button', { name: 'Brush library options' }).click();
+    await menuItem(name).click();
+  };
+  const panelBrushes = () => page.locator('.brushes-panel .bp-brush:not(.bp-basic)').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+  const painting = () => until(page, async () => ((await page.locator('.brushes-panel .bp-brush.on').count()) ? page.locator('.brushes-panel .bp-brush.on').getAttribute('aria-label') : null));
+  /** Opaque pixels of a layer on each frame. */
+  const perFrame = (name) =>
+    page.evaluate((name) => {
+      const d = window.__maginetic.doc;
+      const l = d.layers.find((x) => x.name === name);
+      return d.frames.map((_, i) =>
+        d.withFrame(i, () => {
+          const px = l.ctx.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+          let n = 0;
+          for (let k = 3; k < px.length; k += 4) if (px[k]) n++;
+          return n;
+        }),
+      );
+    }, name);
+  const clickDoc = async (x, y) => {
+    const box = await page.locator('.viewport').boundingBox();
+    const p = await page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x, y]);
+    await page.mouse.click(box.x + p.x, box.y + p.y);
+  };
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+
+    await part('0.6.0 brushes', async () => {
+      // a brush kept in the settings the way 0.6.0 kept it (RGBA pixels, deflated, in base64), the one painting
+      const rgba = Buffer.from([200, 60, 60, 255, 60, 90, 200, 255, 200, 60, 60, 255]);
+      const old = { id: 'e2e-old-brush', name: 'Old Brush', w: 3, h: 1, data: zlib.deflateSync(rgba).toString('base64') };
+      // written before the page's own scripts run on the next load (the page saves its settings as it goes)
+      await page.addInitScript((b) => {
+        if (sessionStorage.getItem('e2e-old-brush')) return;
+        sessionStorage.setItem('e2e-old-brush', '1');
+        const s = JSON.parse(localStorage.getItem('maginetic.settings') || '{}');
+        localStorage.setItem('maginetic.settings', JSON.stringify({ ...s, brushes: [b], brush: { id: b.id, orient: 0 } }));
+      }, old);
+      await page.reload();
+      await page.waitForSelector('.welcome', { timeout: 20000 });
+      const mine = await keptSet('My Brushes', (s) => s.brushes.length > 0);
+      check(mine && same(mine.brushes, ['Old Brush 3x1']), `a brush 0.6.0 kept in the settings moves into My Brushes in the brush library (${mine?.brushes.join(', ')})`);
+      const left = await until(page, () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').brushes?.length === 0));
+      check(left, 'and out of the settings');
+      const names = (await library())?.map((s) => s.name) ?? [];
+      check(same(names, ['My Brushes', 'Grass', 'Leaves', 'Flowers', 'Pebbles', 'Sparkles', 'Bricks and Stone', 'Dither Textures']), `the starter sets are there too (${names.join(', ')})`);
+    });
+
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page));
+
+    await part('the Brushes panel', async () => {
+      await menu('Window', 'Brushes');
+      const on = await painting();
+      check(on === 'Old Brush', `Window › Brushes shows My Brushes, with the old brush still the one painting (${on})`);
+      await showSet('Flowers');
+      // the panel redraws on the next animation frame
+      await until(page, async () => (await panelBrushes()).includes('Daisy'));
+      const flowers = await panelBrushes();
+      check(same(flowers, ['Daisy', 'Poppy', 'Forget-me-not', 'Buttercup', 'Pink', 'Tiny Blooms']), `the Flowers starter set shows its brushes (${flowers.join(', ')})`);
+      const daisy = page.locator('.brushes-panel .bp-brush[aria-label="Daisy"]');
+      const box = await daisy.locator('canvas').boundingBox();
+      check(box && Math.round(box.width) === 24 && Math.round(box.height) === 24, `each as a 24 px picture (${box?.width} x ${box?.height})`);
+      await daisy.click();
+      const tool = await toolId();
+      check(['pencil', 'brush'].includes(tool) && (await painting()) === 'Daisy', `clicking Daisy paints with it (${tool})`);
+      const s0 = await steps();
+      await strokeDoc(page, 2, 16, 30, 16);
+      const px = await layerPixels(page);
+      const colors = new Set(px.map(([, , r, g, b]) => `${r},${g},${b}`));
+      check(px.length >= 20 && colors.size >= 3 && (await steps()) === s0 + 1, `a stroke strews the set's flowers in their own colors, as one step (${px.length} px in ${colors.size} colors)`);
+      await page.keyboard.press('Control+z');
+      check((await layerPixels(page)).length === 0, 'undo takes them back');
+    });
+
+    await part('importing pictures', async () => {
+      const sheet = path.join(work, 'sheet.png');
+      await writePng(sheet, ['RR..B', 'RR..B', '.....', 'GGG..']);
+      const leaves = [path.join(work, '~leaf1.png'), path.join(work, '~leaf2.png')];
+      await writePng(leaves[0], ['.G.', 'GGG', '.G.']);
+      await writePng(leaves[1], ['GG', 'GG']);
+      await answerOpenAll([sheet, ...leaves]);
+      await menu('Edit', 'Import Brushes…');
+      await page.waitForSelector('.dialog.brush-import');
+      const info = () => page.locator('.dialog .bi-info').textContent();
+      let said = await info();
+      check(said.startsWith('3 brushes from 3 pictures, 1 random set among them.'), `Edit › Import Brushes… shows what comes in (${said})`);
+      await page.locator('.dialog').getByRole('radio', { name: 'Each shape' }).click();
+      said = await info();
+      const shown = await page.locator('.dialog .bi-preview .bi-thumb').count();
+      const group = await page.locator('.dialog .bi-group').textContent();
+      check(said.startsWith('5 brushes from 3 pictures') && shown === 5 && group === 'Random set "leaf"', `cut into shapes, the sheet gives three, and the "~" pictures make a random set (${said} ${shown} shown; ${group})`);
+      await page.locator('.dialog .bi-name').fill('Shapes');
+      await dialogButton('Import').click();
+      const shapes = await keptSet('Shapes');
+      check(shapes && same(shapes.brushes, ['sheet 1 2x2', 'sheet 2 1x2', 'sheet 3 3x1']), `the shapes make the set "Shapes" (${shapes?.brushes.join(', ')})`);
+      const leaf = await keptSet('leaf');
+      check(leaf?.pick === 'random' && same(leaf.brushes, ['leaf1 3x3', 'leaf2 2x2']), `the "~" pictures a set "leaf" that picks at random (${leaf ? `${leaf.pick}: ${leaf.brushes.join(', ')}` : 'none'})`);
+      const note = await lastToast();
+      check(/^Imported 5 brushes into 2 sets/.test(note) && (await painting()) === 'sheet 1', `a note says what came in, and the first new brush is the one painting (${note})`);
+    });
+
+    await part('importing a folder', async () => {
+      const folder = path.join(work, 'Rocks');
+      fs.mkdirSync(path.join(folder, 'Stones'), { recursive: true });
+      await writePng(path.join(folder, 'boulder.png'), ['.YY.', 'YYYY', 'YYYY']);
+      await writePng(path.join(folder, 'Stones', 'a.png'), ['Y']);
+      await writePng(path.join(folder, 'Stones', 'b.png'), ['YY']);
+      await answerOpenAll([folder]);
+      await panelMenu('Import Brush Folder…');
+      await page.waitForSelector('.dialog.brush-import');
+      const said = await page.locator('.dialog .bi-info').textContent();
+      check(said.startsWith('3 brushes from 3 pictures, 1 random set among them.'), `Import Brush Folder… reads the folder and the one inside it (${said})`);
+      await dialogButton('Import').click();
+      const rocks = await keptSet('Rocks');
+      const stones = await keptSet('Stones');
+      check(rocks && same(rocks.brushes, ['boulder 4x3']) && stones?.pick === 'random' && same(stones.brushes, ['a 1x1', 'b 2x1']), `the folder makes "Rocks", and the folder inside it a random set "Stones" (${rocks?.brushes.join(', ')}; ${stones?.brushes.join(', ')})`);
+    });
+
+    await part('exporting a set', async () => {
+      await showSet('Shapes');
+      const zip = path.join(work, 'Shapes.zip');
+      await answerSave(app, zip);
+      await panelMenu('Export This Set…');
+      const bytes = await waitForFile(page, zip);
+      const text = bytes?.toString('latin1') ?? '';
+      check(text.startsWith('PK') && text.includes('set.json') && text.includes('001 sheet 1.png') && text.includes('003 sheet 3.png'), `Export This Set… writes a zip of set.json and a PNG per brush (${bytes?.length ?? 0} bytes)`);
+      await answerOpen(app, zip);
+      await menu('Edit', 'Import Brushes…');
+      const back = await keptSet('Shapes 2');
+      check(back && same(back.brushes, (await keptSet('Shapes'))?.brushes), `importing the zip brings the set back whole, as "Shapes 2" (${back?.brushes.join(', ')})`);
+    });
+
+    await part('set options', async () => {
+      await showSet('Shapes 2');
+      await panelMenu('Set Options…');
+      await page.waitForSelector('.dialog');
+      const row = (label) => page.locator('.dialog .form-row', { has: page.locator('label', { hasText: new RegExp(`^${label}$`) }) });
+      await row('Pick').locator('.dropdown').click();
+      await page.getByRole('menuitem', { name: 'In order', exact: true }).click();
+      await row('Spacing').locator('input').fill('3');
+      await row('Spacing').locator('input').press('Tab');
+      await dialogButton('OK').click();
+      const set = await keptSet('Shapes 2', (s) => s.pick === 'order' && s.spacing === 3);
+      check(!!set, 'Set Options… sets how the set picks and spaces its stamps, kept in the library');
+      const pick = await until(page, async () => ((await page.locator('.brushes-panel .bp-pick').textContent())?.includes('In order') ? true : null));
+      check(pick === true, 'the panel shows the new pick mode');
+      const s0 = await steps();
+      await panelMenu('Delete Set…');
+      await page.waitForSelector('.dialog');
+      const asked = await page.locator('.dialog').textContent();
+      check(asked.includes('Delete the set "Shapes 2" and its 3 brushes?'), 'Delete Set… asks first');
+      await dialogButton('Delete').click();
+      const gone = await until(page, async () => ((await library())?.some((s) => s.name === 'Shapes 2') === false ? true : null));
+      check(gone === true && (await steps()) === s0, 'and takes the set out of the library, which undo leaves alone');
+    });
+
+    await part('an animated brush stamped across frames', async () => {
+      // a dot that grows into a line over three frames, drawn with the pencil's own tip
+      await page.locator('.brushes-panel .bp-basic').click();
+      await page.keyboard.press('b');
+      for (let i = 0; i < 3 && (await toolId()) !== 'pencil'; i++) await page.keyboard.press('Shift+B');
+      const layer = await page.evaluate(() => window.__maginetic.doc.active.name);
+      await clickDoc(2.5, 2.5);
+      await page.keyboard.press('Alt+Shift+N');
+      await strokeDoc(page, 2.5, 2.5, 4.5, 2.5);
+      await page.keyboard.press('Alt+Shift+N');
+      await strokeDoc(page, 2.5, 2.5, 6.5, 2.5);
+      const drawn = await perFrame(layer);
+      check(same(drawn, [1, 3, 5]), `three frames drawn with the pencil (${drawn.join(', ')} px)`);
+      await menu('Edit', 'Define Brush from Frames');
+      const mine = await keptSet('My Brushes', (s) => s.brushes.length === 2);
+      check(mine?.brushes[1] === 'Brush 2 5x1 ×3', `Edit › Define Brush from Frames makes one animated brush of them (${mine?.brushes.join(', ')})`);
+      const made = await lastToast();
+      check(made.startsWith('Made "Brush 2" (5 × 1) from all 3 frames.'), `and says so (${made})`);
+      // its set stamps the frames across animation frames: a click on a new layer, from the second frame
+      await page.locator('.optionsbar .opt', { hasText: 'Frames' }).locator('.dropdown').click();
+      await page.getByRole('menuitem', { name: 'Across frames', exact: true }).click();
+      check(!!(await keptSet('My Brushes', (s) => s.frames === 'frames')), 'the options bar sets My Brushes to stamp across frames');
+      await page.keyboard.press('Control+Shift+n');
+      const fresh = await page.evaluate(() => window.__maginetic.doc.active.name);
+      await page.keyboard.press('Home');
+      await page.keyboard.press('Period');
+      const s0 = await steps();
+      await clickDoc(10.5, 10.5);
+      await page.waitForSelector('.dialog');
+      const asked = (await page.locator('.dialog').textContent()) ?? '';
+      check(asked.includes('"Brush 2" has 3 frames, and there are 2 frames from this one to the end. Add 1 frame at the end'), `a click asks before adding the frame the brush needs (${asked})`);
+      await dialogButton('Add Frames').click();
+      const got = await until(page, async () => {
+        const p = await perFrame(fresh);
+        return p.length === 4 ? p : null;
+      });
+      check(same(got, [0, 1, 3, 5]) && (await steps()) === s0 + 1, `brush frame k goes on animation frame k from this one, as one step (${got?.join(', ')} px)`);
+      await page.keyboard.press('Control+z');
+      const undone = await perFrame(fresh);
+      check(same(undone, [0, 0, 0]), `undo takes the stamps and the added frame back (${undone.join(', ')})`);
+      await page.keyboard.press('Control+Shift+z');
+      const redone = await perFrame(fresh);
+      check(same(redone, [0, 1, 3, 5]), `redo puts them back (${redone.join(', ')})`);
+    });
+
+    await part('after a restart', async () => {
+      await shutdown(app);
+      ({ app, page } = await launch(profile));
+      await page.waitForSelector('.welcome', { timeout: 20000 });
+      const names = (await until(page, async () => ((await library())?.length ? library() : null)))?.map((s) => s.name) ?? [];
+      check(['My Brushes', 'Shapes', 'leaf', 'Rocks', 'Stones'].every((n) => names.includes(n)) && !names.includes('Shapes 2'), `the brush library is kept (${names.join(', ')})`);
+      await page.locator('.welcome .btn.preset').first().click();
+      await until(page, () => docInfo(page));
+      await menu('Window', 'Brushes');
+      const on = await painting();
+      check(on === 'Brush 2', `and so is the brush painting (${on})`);
+    });
+  } catch (err) {
+    check(false, `brushes stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -3938,6 +4286,7 @@ if (!only || only === 'files') await filesWorkflow();
 if (!only || only === 'tilemaps') await tilemaps();
 if (!only || only === 'ramps') await rampTools();
 if (!only || only === 'shading') await shading();
+if (!only || only === 'brushes') await brushes();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

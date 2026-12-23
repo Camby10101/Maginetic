@@ -65,7 +65,8 @@ import { toggleTileIso } from '../ui/dialogs/prefs';
 import { goFrame, player, selectedFrames, selectFrames, stepFrame, timelineShown } from './animation';
 import { app } from './app';
 import { applyAppearance, THEMES } from './appearance';
-import { defineBrush, hasCustomBrush, orientBrush } from './brushes';
+import { defineBrush, hasCustomBrush, orientBrush, restoreStarterBrushes } from './brushes';
+import { defineBrushesFromGrid, defineBrushesFromTiles, defineBrushFromFrames, exportBrushSet, importBrushFiles, importBrushFolder } from './brushimport';
 import { copy, cut, newDocumentFromSelection, paste, pasteNewDocument, placeImage } from './clipboard';
 import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
 import { defineCommands, item, type Command } from './commands';
@@ -84,6 +85,7 @@ export const shellHooks = {
 export const PANELS: { id: string; label: string }[] = [
   { id: 'color', label: 'Color' },
   { id: 'swatches', label: 'Swatches' },
+  { id: 'brushes', label: 'Brushes' },
   { id: 'tileset', label: 'Tileset' },
   { id: 'navigator', label: 'Navigator' },
   { id: 'preview', label: 'Animation Preview' },
@@ -354,6 +356,14 @@ export function registerCommands() {
     { id: 'edit.fillBgKeep', label: 'Fill with Background (Keep Transparency)', key: 'Mod+Shift+Backspace', enabled: hasDoc, run: fillWith('bg', true) },
     { id: 'edit.stroke', label: 'Stroke…', icon: 'stroke-rect', enabled: hasSel, run: () => strokeDialog() },
     { id: 'edit.defineBrush', label: 'Define Brush from Selection', key: 'Mod+Alt+B', icon: 'brush', enabled: hasSel, run: () => defineBrush(app) },
+    // the brush library: brushes from the document, from files, and a set out to a file (library changes are not undone)
+    { id: 'edit.defineBrushFrames', label: 'Define Brush from Frames', icon: 'film', enabled: () => rasterActive() && (app.doc?.frames.length ?? 0) > 1, run: () => defineBrushFromFrames(app) },
+    { id: 'edit.defineBrushGrid', label: 'Define Brushes from Grid…', icon: 'grid', enabled: rasterActive, run: () => defineBrushesFromGrid(app) },
+    { id: 'edit.defineBrushTiles', label: 'Define Brushes from Tiles', icon: 'tile', enabled: () => !!app.doc?.activeRaster?.tilemap, run: () => defineBrushesFromTiles(app) },
+    { id: 'edit.importBrushes', label: 'Import Brushes…', icon: 'open', run: () => importBrushFiles(app) },
+    { id: 'edit.importBrushFolder', label: 'Import Brush Folder…', icon: 'folder', run: () => importBrushFolder(app) },
+    { id: 'edit.exportBrushSet', label: 'Export Brush Set…', icon: 'export', run: () => exportBrushSet(app) },
+    { id: 'brushes.restore', label: 'Restore Starter Brushes', icon: 'reset', run: () => restoreStarterBrushes() },
     { id: 'brush.flipH', label: 'Flip Brush Horizontally', key: 'Shift+X', icon: 'flip-h', enabled: hasCustomBrush, run: () => orientBrush(app, 'h') },
     { id: 'brush.flipV', label: 'Flip Brush Vertically', key: 'Shift+Y', icon: 'flip-v', enabled: hasCustomBrush, run: () => orientBrush(app, 'v') },
     { id: 'brush.turn', label: 'Rotate Brush 90° Clockwise', key: 'Shift+Q', icon: 'rotate-cw', enabled: hasCustomBrush, run: () => orientBrush(app, 'turn') },
@@ -924,7 +934,14 @@ export const MENUS: MenuDef[] = [
       item('edit.fillFg'),
       item('edit.fillBg'),
       item('edit.stroke'),
+      sep,
       item('edit.defineBrush'),
+      item('edit.defineBrushFrames'),
+      item('edit.defineBrushGrid'),
+      item('edit.defineBrushTiles', { hidden: !app.doc?.activeRaster?.tilemap }),
+      item('edit.importBrushes'),
+      item('edit.importBrushFolder'),
+      item('edit.exportBrushSet'),
       sep,
       item('edit.freeTransform'),
       {

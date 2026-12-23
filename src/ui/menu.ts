@@ -7,6 +7,11 @@ export interface MenuItem {
   key?: string;
   icon?: string;
   swatch?: string;
+  /**
+   * A picture shown in a bigger box in place of the check (brushes): a checked item keeps its picture, ringed, and
+   * shows its check at the end of the row.
+   */
+  thumb?: () => HTMLElement;
   checked?: boolean | (() => boolean);
   disabled?: boolean | (() => boolean);
   hidden?: boolean | (() => boolean);
@@ -61,12 +66,16 @@ class Popup {
       const checked = val(it.checked, false);
       const row = h(
         'div',
-        { class: `menu-item${disabled ? ' disabled' : ''}`, role: 'menuitem' },
-        h('span', { class: 'mi-check' }, checked ? icon('check') : it.icon ? icon(it.icon) : it.swatch ? h('span', { class: 'mi-swatch', style: { background: it.swatch } }) : null),
+        { class: `menu-item${disabled ? ' disabled' : ''}${it.thumb ? ' has-thumb' : ''}`, role: 'menuitem' },
+        it.thumb
+          ? h('span', { class: `mi-thumb${checked ? ' on' : ''}` }, it.thumb())
+          : h('span', { class: 'mi-check' }, checked ? icon('check') : it.icon ? icon(it.icon) : it.swatch ? h('span', { class: 'mi-swatch', style: { background: it.swatch } }) : null),
         h('span', { class: 'mi-label' }, it.label ?? ''),
+        it.thumb && checked ? h('span', { class: 'mi-current' }, icon('check')) : null,
         it.key ? h('span', { class: 'mi-key' }, fmtKey(it.key)) : null,
         it.submenu ? h('span', { class: 'mi-arrow' }, icon('chevron-right')) : null,
       );
+      if (it.thumb && checked) row.setAttribute('aria-current', 'true');
       row.addEventListener('pointerenter', () => {
         this.setActive(i);
         window.clearTimeout(this.hoverTimer);

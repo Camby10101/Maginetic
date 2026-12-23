@@ -20,6 +20,8 @@ export interface AppEvents extends Record<string, unknown> {
   /** Zoom or pan changed. */
   view: void;
   settings: void;
+  /** The brush library or the custom brush being painted with changed. */
+  brushes: void;
   cursor: { x: number; y: number } | null;
   status: string;
 }

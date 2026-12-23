@@ -1,0 +1,87 @@
+{
+  "name": "Leaves",
+  "key": "leaves",
+  "pick": "random",
+  "stroke": {
+    "spacing": 4,
+    "scatter": 3,
+    "turn": "any"
+  },
+  "palette": {
+    "a": "#173a30",
+    "b": "#22573b",
+    "c": "#367e42",
+    "d": "#5ea748",
+    "e": "#9fd05c",
+    "f": "#d6ec8c"
+  },
+  "brushes": [
+    {
+      "name": "Leaf",
+      "rows": [
+        "...dde..",
+        "..deeed.",
+        "abccccce",
+        "..bcccb.",
+        "...bbb.."
+      ]
+    },
+    {
+      "name": "Round Leaf",
+      "rows": [
+        ".dee.",
+        "ddeed",
+        "cdddc",
+        "bccb.",
+        ".ab.."
+      ]
+    },
+    {
+      "name": "Slanted Leaf",
+      "rows": [
+        "....dde",
+        "...deed",
+        "..dedc.",
+        ".cddcb.",
+        ".cccb..",
+        ".bbb...",
+        "a......"
+      ]
+    },
+    {
+      "name": "Leaf Pair",
+      "rows": [
+        ".de...ed.",
+        "dedc.cded",
+        "cdcb.bcdc",
+        ".bcbabcb.",
+        "...bab...",
+        "....a...."
+      ]
+    },
+    {
+      "name": "Cluster",
+      "rows": [
+        "...ef....",
+        "..dee.ef.",
+        ".cdddcdee",
+        "dcdccbddd",
+        "cdccbbccc",
+        ".cbbabbb.",
+        "..ba..a.."
+      ]
+    },
+    {
+      "name": "Sprig",
+      "rows": [
+        "..e.....",
+        ".ded.ed.",
+        ".cdc.dc.",
+        "..bc.cb.",
+        "...bcb..",
+        "....b...",
+        "....a..."
+      ]
+    }
+  ]
+}

@@ -11,6 +11,7 @@ const api = {
     ipcRenderer.invoke('dialog:save', opts),
   writeFile: (path: string, data: Uint8Array) => ipcRenderer.invoke('fs:writeFile', path, data),
   pickFolder: (opts: { title?: string; defaultPath?: string }) => ipcRenderer.invoke('dialog:pickFolder', opts),
+  openFolderImages: (opts: { title?: string }) => ipcRenderer.invoke('dialog:openFolderImages', opts),
   lospecPalette: (slug: string) => ipcRenderer.invoke('net:lospec', slug),
   clipboardReadImage: () => ipcRenderer.invoke('clipboard:readImage'),
   clipboardWriteImage: (png: Uint8Array) => ipcRenderer.invoke('clipboard:writeImage', png),

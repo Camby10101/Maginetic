@@ -116,6 +116,13 @@ export abstract class Tool {
   brushRect(_x: number, _y: number): Rect | null {
     return null;
   }
+  /**
+   * A pixel tip that doesn't fill its square (round, plus, line…): its outline as edges [x0, y0, x1, y1] in pixels
+   * of the square, which the cursor draws in place of the square. Null draws the square.
+   */
+  brushEdges(): [number, number, number, number][] | null {
+    return null;
+  }
 
   /** Called when an option changed from the options bar. */
   optionChanged(_key: string) {}

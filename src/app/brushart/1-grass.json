@@ -1,0 +1,90 @@
+{
+  "name": "Grass",
+  "key": "grass",
+  "pick": "random",
+  "stroke": {
+    "spacing": 5,
+    "scatter": 2,
+    "turn": "flip"
+  },
+  "palette": {
+    "a": "#1a3f3a",
+    "b": "#24603f",
+    "c": "#3c8a44",
+    "d": "#6bb24a",
+    "e": "#b4de65"
+  },
+  "brushes": [
+    {
+      "name": "Tuft",
+      "rows": [
+        "....e....",
+        ".e..d....",
+        ".d..d..e.",
+        "..c.c.d..",
+        "d.c.c.c.d",
+        ".c.bbb.c.",
+        "..baaab.."
+      ]
+    },
+    {
+      "name": "Small Tuft",
+      "rows": [
+        "...e...",
+        ".e.d...",
+        ".d.c.e.",
+        "d.cbcd.",
+        ".cbabc."
+      ]
+    },
+    {
+      "name": "Tall Grass",
+      "rows": [
+        ".....e...",
+        ".e...d...",
+        ".d...d...",
+        "..d.d..e.",
+        "..c.c..d.",
+        "e.c.c.d..",
+        "d..cc.c..",
+        ".c.cb.c.e",
+        ".c.bbc.d.",
+        "..bbabc..",
+        "...aaa..."
+      ]
+    },
+    {
+      "name": "Sprout",
+      "rows": [
+        "...e.",
+        ".e.d.",
+        ".dc..",
+        "..b.."
+      ]
+    },
+    {
+      "name": "Windswept",
+      "rows": [
+        ".......e....",
+        "...e..d.....",
+        "...d..d..e..",
+        "...c.c.d....",
+        ".d.c.c.c.d..",
+        ".c.bbb.c....",
+        "..baaab....."
+      ]
+    },
+    {
+      "name": "Clump",
+      "rows": [
+        "....e.....e..",
+        ".e..d..e..d..",
+        ".d.d..dd.d..e",
+        "..cc.d.c.c.d.",
+        "e.cb.cbc.bc..",
+        ".cbabbabbab..",
+        "..aa.aa.aa..."
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 // Paint bucket, gradient and shape tools.
 import type { App } from '../app/app';
-import { activeBrush, brushOrient } from '../app/brushes';
+import { activeBrush, brushOrient, paintPixels } from '../app/brushes';
 import { currentRampLookup } from '../app/ramps';
 import { currentSwatches, toolOptions } from '../app/settings';
 import { orientPixels } from '../core/brushes';
@@ -83,10 +83,11 @@ export class BucketTool extends Tool {
     if (this.opts.pattern === 'brush' && t.which !== 'mask') {
       const b = activeBrush();
       if (!b) {
-        toast('There is no custom brush to fill with. Pick one in the Pencil’s options, or make one with Edit › Define Brush from Selection.');
+        toast('There is no custom brush to fill with. Pick one in the Brushes panel, or make one with Edit › Define Brush from Selection.');
         return;
       }
-      tile = orientPixels(b.pixels, brushOrient());
+      // in the brush's set's colour mode: its own colours, tinted or on the foreground colour's ramp
+      tile = orientPixels(paintPixels(b.pixels, b.set, this.app.fg, false), brushOrient());
     }
     const W = doc.width;
     const H = doc.height;

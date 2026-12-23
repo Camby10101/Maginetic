@@ -12,6 +12,18 @@ export interface OpenedFile {
   data: Uint8Array;
 }
 
+/** A picture read from a folder for Import Brushes, with the folder inside it that it was in (null: the folder itself). */
+export interface FolderFile extends OpenedFile {
+  folder: string | null;
+}
+
+/** A folder's pictures for Import Brushes; `more` when there were more than could be read at once. */
+export interface FolderImages {
+  name: string;
+  files: FolderFile[];
+  more: boolean;
+}
+
 export interface AppInfo {
   version: string;
   isPackaged: boolean;
@@ -34,6 +46,7 @@ interface Bridge {
   saveDialog(o: { defaultPath?: string; filters?: FileFilter[]; title?: string; companions?: string[] }): Promise<string | null>;
   writeFile(path: string, data: Uint8Array): Promise<boolean>;
   pickFolder(o: { title?: string; defaultPath?: string }): Promise<string | null>;
+  openFolderImages(o: { title?: string }): Promise<FolderImages | null>;
   lospecPalette(slug: string): Promise<LospecPalette>;
   clipboardReadImage(): Promise<Uint8Array | null>;
   clipboardWriteImage(png: Uint8Array): Promise<boolean>;
@@ -96,6 +109,37 @@ function pickInBrowser(multi: boolean, accept: string): Promise<OpenedFile[]> {
     // A cancelled picker fires 'cancel' in recent Chromium.
     input.addEventListener('cancel', () => {
       if (!settled) resolve([]);
+      input.remove();
+    });
+    input.click();
+  });
+}
+
+/** The browser's folder picker: the pictures in a folder and in the folders inside it, one level down. */
+function pickFolderInBrowser(exts: string[]): Promise<FolderImages | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.webkitdirectory = true;
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    let settled = false;
+    input.addEventListener('change', async () => {
+      settled = true;
+      const all = [...(input.files ?? [])];
+      input.remove();
+      const files: FolderFile[] = [];
+      let name = '';
+      for (const f of all) {
+        const parts = (f.webkitRelativePath || f.name).split('/');
+        name ||= parts.length > 1 ? parts[0] : '';
+        if (parts.length > 3 || !exts.includes(extOf(f.name))) continue;
+        files.push({ name: f.name, path: null, folder: parts.length === 3 ? parts[1] : null, data: new Uint8Array(await f.arrayBuffer()) });
+      }
+      resolve({ name: name || 'Brushes', files, more: false });
+    });
+    input.addEventListener('cancel', () => {
+      if (!settled) resolve(null);
       input.remove();
     });
     input.click();
@@ -176,6 +220,12 @@ export const platform = {
   async pickFolder(o: { title?: string } = {}): Promise<string | null> {
     if (bridge) return bridge.pickFolder({ title: o.title });
     return '';
+  },
+
+  /** Asks for a folder and reads the pictures in it, and in the folders inside it (Import Brushes). Null when cancelled. */
+  async openFolderImages(o: { title?: string } = {}): Promise<FolderImages | null> {
+    if (bridge) return bridge.openFolderImages({ title: o.title });
+    return pickFolderInBrowser(IMAGE_EXT);
   },
 
   /** Writes a file straight into a folder from pickFolder. */
