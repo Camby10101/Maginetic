@@ -256,6 +256,8 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
   if (!layers.length) layers.push({ name: 'Layer 1', visible: true, opacity: 255, blend: 0 });
   const palette = o.palette.filter((c) => HEX6.test(c));
   if (palette.length > 256) warnings.add('Only the first 256 colors were saved as the palette.');
+  // Aseprite's file format has no published way to store them (its specification has a flat list of tags)
+  if (doc.tagGroups.length) warnings.add('Tag groups were left out (the tags are kept; .mgn files keep their groups).');
   const bytes = writeAseprite({
     width: doc.width,
     height: doc.height,
