@@ -1,9 +1,12 @@
 // Aseprite files as Maginetic documents: opening .aseprite / .ase (frames, durations, tags, layers,
 // cel positions, palette) and saving a document back as one. The byte-level work is in aseprite.ts.
 import { createCanvas } from '../core/canvas';
+import { Compositor } from '../core/compositor';
 import { Doc, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc';
 import { uid } from '../core/events';
-import { applyCel, celOf, emptyCel, isRaster, RasterLayer, type BlendMode, type Cel } from '../core/layer';
+import { renderAlone } from '../core/groupops';
+import { ancestorsOf, childrenOf, clipBase, depthOf, normalizeTree } from '../core/groups';
+import { applyCel, celOf, emptyCel, GroupLayer, isGroup, isRaster, RasterLayer, type BlendMode, type Cel, type Layer } from '../core/layer';
 import { validSlices } from '../core/slices';
 import {
   ASE_BLEND_MODES,
@@ -83,41 +86,47 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
     m.set(c.frame, c);
   }
 
-  // groups are flattened: a layer shows only when every group above it does, and their opacity multiplies in
+  // a group comes before its own layers, which sit one child level deeper
   const parents: number[] = ase.layers.map((l, i) => {
     for (let j = i - 1; j >= 0; j--) if (ase.layers[j].childLevel === l.childLevel - 1) return j;
     return -1;
   });
-  const shown = (i: number): boolean => {
-    for (let p = i; p >= 0; p = parents[p]) if (!ase.layers[p].visible) return false;
-    return true;
+  const blendOf = (b: number): BlendMode => {
+    const blend = ASE_BLEND_MODES[b] ?? 'normal';
+    if (blend === 'addition') return 'add';
+    if (BLENDS.has(blend)) return blend as BlendMode;
+    warnings.add(`The "${blend}" blend mode is not supported; Normal was used.`);
+    return 'normal';
   };
-  const groupOpacity = (i: number): number => {
-    let o = 1;
-    for (let p = parents[i]; p >= 0; p = parents[p]) o *= ase.layers[p].opacity / 255;
-    return o;
-  };
+  // what each of the file's layers became (nothing for the ones left out)
+  const built: (Layer | null)[] = [];
 
   ase.layers.forEach((al, i) => {
+    built[i] = null;
     if (al.type === 1) {
-      if (ase.layers.some((x, j) => parents[j] === i)) warnings.add('Layer groups were flattened into separate layers.');
+      const g = new GroupLayer((al.name || 'Group').slice(0, 128));
+      g.visible = al.visible;
+      g.locked = al.locked;
+      g.collapsed = !!al.collapsed;
+      // with header flag 2 Aseprite puts groups together on their own, with their blend mode and opacity;
+      // without it they only gather layers, which is Pass Through
+      if (ase.groupsSeparate) {
+        g.blend = blendOf(al.blend);
+        g.opacity = clamp(al.opacity / 255, 0, 1);
+      }
+      doc.layers.push((built[i] = g));
       return;
     }
     const tileset = al.type === 2 ? ase.tilesets.find((t) => t.id === al.tileset) : undefined;
     if (al.type !== 0 && !tileset) return; // tilemaps whose tileset is missing: the reader has warned
     const r = new RasterLayer((al.name || `Layer ${doc.layers.length + 1}`).slice(0, 128), 1, 1);
-    r.visible = shown(i);
+    built[i] = r;
+    r.visible = al.visible;
     r.reference = al.reference;
     // a background layer has no Editable flag of its own to read: Aseprite keeps it editable
     r.locked = al.locked && !al.background;
-    r.opacity = clamp((al.opacity / 255) * groupOpacity(i), 0, 1);
-    const blend = ASE_BLEND_MODES[al.blend] ?? 'normal';
-    if (blend === 'addition') r.blend = 'add';
-    else if (BLENDS.has(blend)) r.blend = blend as BlendMode;
-    else {
-      r.blend = 'normal';
-      warnings.add(`The "${blend}" blend mode is not supported; Normal was used.`);
-    }
+    r.opacity = clamp(al.opacity / 255, 0, 1);
+    r.blend = blendOf(al.blend);
     if (tileset) {
       openAseTilemap(doc, r, tileset, new Map(ase.tilemaps.filter((m) => m.layer === i && m.frame >= 0 && m.frame <= last).map((m) => [m.frame, m])), frames, warnings);
       doc.layers.push(r);
@@ -160,6 +169,12 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
     }
     doc.layers.push(r);
   });
+  // in Maginetic a group's own entry sits above its layers
+  built.forEach((l, i) => {
+    const p = parents[i] >= 0 ? built[parents[i]] : null;
+    if (l) l.parent = isGroup(p) ? p : null;
+  });
+  doc.layers = normalizeTree(doc.layers);
 
   if (!doc.layers.length) doc.layers.push(new RasterLayer('Layer 1', ase.width, ase.height));
   const palette = [...new Set(ase.palette.filter((c) => /^#[0-9a-f]{6}/i.test(c)).map((c) => c.slice(0, 7).toLowerCase()))];
@@ -215,7 +230,7 @@ function grabCel(c: Cel, warnings: Set<string>): Omit<AseWriteCel, 'layer' | 'fr
 }
 
 function aseBlend(b: BlendMode): number {
-  const i = ASE_BLEND_MODES.indexOf((b === 'add' ? 'addition' : b) as (typeof ASE_BLEND_MODES)[number]);
+  const i = ASE_BLEND_MODES.indexOf((b === 'add' ? 'addition' : b === 'pass-through' ? 'normal' : b) as (typeof ASE_BLEND_MODES)[number]);
   return i < 0 ? 0 : i;
 }
 
@@ -225,19 +240,97 @@ export interface AseExportOptions {
   grid?: { w: number; h: number };
 }
 
+/**
+ * What Aseprite can't keep about a pixel layer, to go into its pixels instead: the layers it (or a group it's in) is
+ * clipped onto, and the masks of the groups it's in. Each gives a shape (alpha) for a frame, in doc coords. Empty
+ * when there's nothing to bake.
+ */
+function bakes(doc: Doc, l: RasterLayer, warnings: Set<string>): ((f: number) => { canvas: HTMLCanvasElement; x: number; y: number })[] {
+  const out: ((f: number) => { canvas: HTMLCanvasElement; x: number; y: number })[] = [];
+  let comp: Compositor | null = null;
+  for (const x of [l, ...ancestorsOf(l)]) {
+    const base = clipBase(doc.layers, x);
+    if (base && base.kind !== 'adjustment') {
+      warnings.add("Clipping masks were applied to the clipped layers' pixels (Aseprite has none).");
+      out.push((f) => {
+        comp ??= new Compositor(doc, { live: false, refs: false });
+        const c = comp;
+        return { canvas: doc.withFrame(f, () => renderAlone(c, base)), x: 0, y: 0 };
+      });
+    }
+    if (x !== l && x.mask && x.mask.enabled) {
+      warnings.add('Group masks were applied to the pixels of the layers in them.');
+      const m = x.mask;
+      out.push(() => ({ canvas: m.canvas, x: 0, y: 0 }));
+    }
+  }
+  return out;
+}
+
+/** A cel with its pixels cut to the shapes `bakes` gives for frame f (a copy; the document is left alone). */
+function bakedCel(c: Cel, shapes: ReturnType<typeof bakes>, f: number): Cel {
+  if (!shapes.length) return c;
+  const k = createCanvas(c.canvas.width, c.canvas.height);
+  k.ctx.drawImage(c.canvas, 0, 0);
+  k.ctx.globalCompositeOperation = 'destination-in';
+  for (const shape of shapes) {
+    const s = shape(f);
+    k.ctx.drawImage(s.canvas, s.x - c.x, s.y - c.y);
+  }
+  return { ...c, canvas: k.canvas };
+}
+
 /** Saves a document as an Aseprite file (RGBA). */
 export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Array; warnings: string[] } {
   const warnings = new Set<string>();
   doc.stash();
-  const raster = doc.layers.filter(isRaster);
-  if (raster.length < doc.layers.length) warnings.add('Adjustment layers were left out (Aseprite has none).');
-  const layers: AseWriteLayer[] = raster.map((l) => ({ name: l.name, visible: l.visible, opacity: Math.round(l.opacity * 255), blend: aseBlend(l.blend), reference: l.reference, locked: l.locked }));
+  // Aseprite's order: bottom to top, each group just before its own layers
+  const order: Layer[] = [];
+  const walk = (g: GroupLayer | null) => {
+    for (const l of childrenOf(doc.layers, g)) {
+      if (l.kind === 'adjustment') continue;
+      order.push(l);
+      if (isGroup(l)) walk(l);
+    }
+  };
+  walk(null);
+  if (doc.layers.some((l) => l.kind === 'adjustment')) warnings.add('Adjustment layers were left out (Aseprite has none).');
+  // Aseprite puts every group together one way: on their own (header flag 2) when any group here does
+  const separate = doc.layers.some((l) => isGroup(l) && l.blend !== 'pass-through');
+  if (separate && doc.layers.some((l) => isGroup(l) && l.blend === 'pass-through')) warnings.add('Aseprite composites every group the same way, so Pass Through groups were saved as Normal groups.');
+  // Aseprite's pass-through groups have no opacity: it goes into the layers inside
+  const groupFade = (l: Layer) => (separate ? 1 : ancestorsOf(l).reduce((k, g) => k * g.opacity, 1));
+  if (!separate && doc.layers.some((l) => isGroup(l) && l.opacity < 1)) warnings.add("Group opacity went into the layers inside (Aseprite's pass-through groups have none).");
+  const layers: AseWriteLayer[] = order.map((l) =>
+    isGroup(l)
+      ? {
+          name: l.name,
+          visible: l.visible,
+          opacity: separate ? Math.round(l.opacity * 255) : 255,
+          blend: separate ? aseBlend(l.blend) : 0,
+          locked: l.locked,
+          group: true,
+          collapsed: l.collapsed,
+          childLevel: depthOf(l),
+        }
+      : { name: l.name, visible: l.visible, opacity: Math.round(l.opacity * groupFade(l) * 255), blend: aseBlend(l.blend), reference: l.reference, locked: l.locked, childLevel: depthOf(l) },
+  );
   const cels: AseWriteCel[] = [];
   const tilesets: AseTilesets = [];
-  raster.forEach((l, li) => {
+  order.forEach((l, li) => {
+    if (!isRaster(l)) return;
     if (writeAseTilemap(doc, l, li, layers[li], tilesets, cels, warnings)) return;
+    const shapes = bakes(doc, l, warnings);
+    // a shared layer clipped onto an animated one looks different on each frame
+    if (shapes.length && !l.animated && doc.frames.length > 1) {
+      doc.frames.forEach((_, f) => {
+        const g = grabCel(bakedCel(celOf(l), shapes, f), warnings);
+        if (g) cels.push({ layer: li, frame: f, ...g, opacity: celOpacityToByte(l.celOpacity) });
+      });
+      return;
+    }
     if (!l.animated || doc.frames.length === 1) {
-      const g = grabCel(celOf(l), warnings);
+      const g = grabCel(bakedCel(celOf(l), shapes, doc.frameIndex), warnings);
       if (!g) return;
       // cel opacity is Aseprite's own (Cel Properties); linked cels share their cel's
       const opacity = celOpacityToByte(l.celOpacity);
@@ -249,7 +342,7 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
     doc.frames.forEach((fr, f) => {
       const c = l.cels.get(fr.id);
       if (!c) return;
-      const g = grabCel(c, warnings);
+      const g = grabCel(bakedCel(c, shapes, f), warnings);
       if (g) cels.push({ layer: li, frame: f, ...g, opacity: celOpacityToByte(c.opacity) });
     });
   });
@@ -267,6 +360,7 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
     palette: palette.slice(0, 256),
     grid: o.grid,
     tilesets,
+    groupsSeparate: separate,
   });
   return { bytes, warnings: [...warnings] };
 }
