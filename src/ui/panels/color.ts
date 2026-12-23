@@ -1,20 +1,24 @@
 // Color panel (HSV picker for the foreground/background colour) and Swatches panel (palettes).
 import type { App } from '../../app/app';
 import { chipMenu, copyHexCode, pasteHexSwatches } from '../../app/colorcodes';
+import { currentRamps, fitRamps, newRampName, rampsArranged, resetRamps, setRamps, swatchChanged, swatchesReplaced, swatchRemoved } from '../../app/ramps';
 import { currentSwatches, saveSettings, settings } from '../../app/settings';
 import { flattenToCanvas } from '../../core/doc';
 import { parseHex, rgbToHsv, sameColor, toHex, type RGB } from '../../core/color';
 import { hexMatches } from '../../core/hexcode';
+import type { Ramp } from '../../core/ramp';
 import { extractColors, medianCut, paletteById, parsePaletteFile, PRESET_GROUP_STARTS, PRESET_PALETTES, toGPL, toHexList } from '../../core/palette';
 import { platform } from '../../platform';
 import { ColorPicker } from '../colorpicker';
 import type { PanelContent } from '../dock';
-import { h } from '../dom';
+import { promptDialog } from '../dialog';
+import { drag, h } from '../dom';
 import { toast } from '../feedback';
 import { contextMenu, openMenu, type MenuItem } from '../menu';
 import { Dropdown, iconButton } from '../widgets';
 import { colorRampDialog, lospecDialog } from '../dialogs/palettes';
 import '../../styles/colorcodes.css';
+import '../../styles/ramps.css';
 
 export class ColorPanel implements PanelContent {
   el: HTMLDivElement;
@@ -64,6 +68,9 @@ export { currentSwatches } from '../../app/settings';
 
 const PALETTE_FILTERS = [{ name: 'Palettes', extensions: ['gpl', 'hex', 'txt', 'pal'] }];
 
+/** Where a dragged swatch lands: at a place in a ramp, outside the ramps, or in a new ramp of its own. */
+type SwatchDrop = { kind: 'ramp'; ramp: number; at: number } | { kind: 'loose' } | { kind: 'new' };
+
 export class SwatchesPanel implements PanelContent {
   el: HTMLDivElement;
   tools: HTMLElement[];
@@ -99,10 +106,10 @@ export class SwatchesPanel implements PanelContent {
     this.tools = [];
     this.el = h('div', { class: 'swatches-panel panel-pad' }, h('div', { class: 'sw-head' }, this.picker.el, this.info, add, more), this.filter, this.grid);
     app.events.on('colors', () => this.markCurrent());
-    // palettes loaded elsewhere (Lospec, ramps, templates) show at once
+    // palettes and ramps changed elsewhere (Lospec, Color Ramp, templates) show at once
     let shown = '';
     app.events.on('settings', () => {
-      const now = `${settings.palette}|${settings.palette === 'custom' ? settings.swatches.join() : ''}`;
+      const now = `${settings.palette}|${settings.palette === 'custom' ? settings.swatches.join() : ''}|${JSON.stringify(settings.ramps?.[settings.palette] ?? null)}|${settings.rampRows}`;
       if (now !== shown) this.render();
       shown = now;
     });
@@ -132,35 +139,32 @@ export class SwatchesPanel implements PanelContent {
     const n = fits.filter(Boolean).length;
     this.info.textContent = q ? `${n}/${colors.length}` : `${colors.length}`;
     this.info.dataset.tip = q ? `${n} of ${colors.length} colors` : `${colors.length} colors`;
-    // the cells keep their place in the palette (i), so replacing and deleting work while filtered
-    const cells: HTMLElement[] = colors.flatMap((c, i) => {
-      if (!fits[i]) return [];
-      const s = h('div', { class: 'swatch', dataset: { tip: c.toUpperCase(), tipSub: 'Click: foreground · Ctrl+click: background', i: String(i) } });
-      s.style.background = c;
-      s.addEventListener('click', (e) => {
-        const rgb = parseHex(c);
-        if (!rgb) return;
-        if (e.ctrlKey || e.metaKey) this.app.setBg(rgb);
-        else this.app.setFg(rgb);
+    const ramps = settings.rampRows !== false && colors.length ? currentRamps() : [];
+    this.grid.classList.toggle('as-ramps', ramps.length > 0);
+    const cells: HTMLElement[] = [];
+    if (ramps.length) {
+      // each ramp is a row, dark to light; colours in no ramp follow in palette order
+      const place = new Map<string, number>();
+      colors.forEach((c, i) => {
+        if (!place.has(c.toLowerCase())) place.set(c.toLowerCase(), i);
       });
-      s.addEventListener('contextmenu', (e) => {
-        const rgb = parseHex(c)!;
-        const items: MenuItem[] = [
-          { label: 'Use as Foreground', action: () => this.app.setFg(rgb) },
-          { label: 'Use as Background', action: () => this.app.setBg(rgb) },
-          { label: 'Copy Hex Code', icon: 'copy', action: () => void copyHexCode(rgb) },
-        ];
-        if (this.editable) {
-          items.push(
-            { sep: true },
-            { label: 'Replace with Foreground', action: () => this.replaceAt(i, this.app.fg) },
-            { label: 'Delete Swatch', icon: 'trash', action: () => this.removeAt(i) },
-          );
-        } else items.push({ sep: true }, { label: 'Add to My Swatches', icon: 'plus', action: () => this.addColor(rgb) });
-        contextMenu(e, items);
+      ramps.forEach((r, ri) => {
+        const row = r.colors.flatMap((c) => {
+          const i = place.get(c);
+          return i !== undefined && fits[i] ? [this.cell(colors[i], i, ri)] : [];
+        });
+        if (row.length) cells.push(h('div', { class: 'sw-ramp', dataset: { ramp: String(ri) } }, this.grip(r, ri), row));
       });
-      return s;
-    });
+      const inRamp = new Set(ramps.flatMap((r) => r.colors));
+      const loose = colors.flatMap((c, i) => (fits[i] && !inRamp.has(c.toLowerCase()) ? [this.cell(c, i, null)] : []));
+      cells.push(
+        h('div', { class: `sw-loose${loose.length ? '' : ' empty'}`, dataset: { tip: 'Colors in no ramp', tipSub: 'Drop a swatch here to take it out of its ramp' } }, loose),
+        h('div', { class: 'sw-new', dataset: { tip: 'New ramp', tipSub: 'Drop a swatch here to start a ramp of its own' } }, 'Drop here for a new ramp'),
+      );
+    } else {
+      // the cells keep their place in the palette (i), so replacing and deleting work while filtered
+      colors.forEach((c, i) => fits[i] && cells.push(this.cell(c, i, null)));
+    }
     if (!colors.length) {
       cells.push(h('div', { class: 'panel-empty small' }, this.editable ? 'No swatches yet. Click + to add the foreground color, or import a palette.' : 'Empty palette'));
     } else if (!n) {
@@ -169,6 +173,207 @@ export class SwatchesPanel implements PanelContent {
     }
     this.grid.replaceChildren(...cells);
     this.markCurrent();
+  }
+
+  /** A swatch: palette colour c at place i, in ramp `ramp` (null: shown outside the ramps). */
+  private cell(c: string, i: number, ramp: number | null): HTMLElement {
+    const rows = this.grid.classList.contains('as-ramps');
+    const tipSub = `Click: foreground · Ctrl+click: background${rows ? ' · Drag: to another ramp or place' : ''}`;
+    const s = h('div', { class: 'swatch', dataset: { tip: c.toUpperCase(), tipSub, i: String(i) } });
+    s.style.background = c;
+    s.addEventListener('click', (e) => {
+      // the click that ends a drag doesn't pick the colour
+      if (this.dragged) return;
+      const rgb = parseHex(c);
+      if (!rgb) return;
+      if (e.ctrlKey || e.metaKey) this.app.setBg(rgb);
+      else this.app.setFg(rgb);
+    });
+    if (rows) s.addEventListener('pointerdown', (e) => this.swatchDown(e, c, s));
+    s.addEventListener('contextmenu', (e) => {
+      const rgb = parseHex(c)!;
+      const items: MenuItem[] = [
+        { label: 'Use as Foreground', action: () => this.app.setFg(rgb) },
+        { label: 'Use as Background', action: () => this.app.setBg(rgb) },
+        { label: 'Copy Hex Code', icon: 'copy', action: () => void copyHexCode(rgb) },
+      ];
+      if (ramp !== null) items.push({ sep: true }, { label: 'Take Out of Ramp', action: () => this.moveColor(c, { kind: 'loose' }) });
+      if (this.editable) {
+        items.push(
+          { sep: true },
+          { label: 'Replace with Foreground', action: () => this.replaceAt(i, this.app.fg) },
+          { label: 'Delete Swatch', icon: 'trash', action: () => this.removeAt(i) },
+        );
+      } else items.push({ sep: true }, { label: 'Add to My Swatches', icon: 'plus', action: () => this.addColor(rgb) });
+      contextMenu(e, items);
+    });
+    return s;
+  }
+
+  /** The handle at the start of a ramp's row: its name, drag to move the row, right-click to rename or ungroup it. */
+  private grip(r: Ramp, ri: number): HTMLElement {
+    const g = h('div', { class: 'sw-grip', dataset: { tip: r.name, tipSub: `A ramp of ${r.colors.length} colors, dark to light · Drag: move the row · Right-click: rename` } });
+    g.addEventListener('pointerdown', (e) => this.rowDown(e, ri));
+    g.addEventListener('contextmenu', (e) =>
+      contextMenu(e, [
+        { label: 'Rename Ramp…', action: () => void this.renameRamp(ri) },
+        { label: 'Ungroup Ramp', action: () => this.editRamps((rs) => rs.filter((_, k) => k !== ri)) },
+      ]),
+    );
+    return g;
+  }
+
+  /** Changes the current palette's ramps (they then count as arranged by hand) and shows them. */
+  private editRamps(fn: (ramps: Ramp[]) => Ramp[]) {
+    const ramps = currentRamps().map((r) => ({ name: r.name, colors: [...r.colors] }));
+    setRamps(settings.palette, fitRamps(fn(ramps), this.colors()));
+    this.render();
+    this.app.events.emit('settings', undefined);
+  }
+
+  private async renameRamp(ri: number) {
+    const r = currentRamps()[ri];
+    if (!r) return;
+    const name = (await promptDialog('Rename Ramp', 'Name', r.name, 'Rename'))?.trim();
+    if (name) this.editRamps((rs) => rs.map((x, k) => (k === ri ? { ...x, name } : x)));
+  }
+
+  /** True while a swatch or a row is dragged, and until the click that ends the drag has gone by. */
+  private dragged = false;
+
+  /** Dragging a swatch: onto a ramp's row (at a place in it), out of the ramps, or into a new ramp. */
+  private swatchDown(e: PointerEvent, c: string, cell: HTMLElement) {
+    if (e.button !== 0 || this.filter.value.trim()) return;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let ghost: HTMLElement | null = null;
+    let target: SwatchDrop | null = null;
+    drag(
+      e,
+      (ev) => {
+        if (!ghost) {
+          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) return;
+          this.dragged = true;
+          ghost = h('div', { class: 'sw-ghost' });
+          ghost.style.background = c;
+          document.body.append(ghost);
+          cell.classList.add('lifted');
+          this.grid.classList.add('dragging');
+        }
+        ghost.style.left = `${Math.round(ev.clientX - 8)}px`;
+        ghost.style.top = `${Math.round(ev.clientY - 8)}px`;
+        target = this.dropAt(ev.clientX, ev.clientY);
+        this.showDrop(target);
+      },
+      () => {
+        if (!ghost) return;
+        ghost.remove();
+        const t = target;
+        // the click that ends the drag comes next, and the swatch it lands on must still be there
+        setTimeout(() => {
+          this.dragged = false;
+          this.grid.classList.remove('dragging');
+          if (t) this.moveColor(c, t);
+          else this.render();
+        });
+      },
+    );
+  }
+
+  /** Where a dragged swatch would land with the pointer at (x, y). */
+  private dropAt(x: number, y: number): SwatchDrop | null {
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    if (!el || !this.grid.contains(el)) return null;
+    if (el.closest('.sw-new')) return { kind: 'new' };
+    if (el.closest('.sw-loose')) return { kind: 'loose' };
+    const row = el.closest<HTMLElement>('.sw-ramp');
+    if (!row) return null;
+    const cells = [...row.querySelectorAll<HTMLElement>('.swatch')];
+    // before the first swatch past the pointer on its line (rows wrap in a narrow panel)
+    let at = cells.length;
+    for (let k = 0; k < cells.length; k++) {
+      const r = cells[k].getBoundingClientRect();
+      if (y < r.top - 1 || (y <= r.bottom + 1 && x < r.left + r.width / 2)) {
+        at = k;
+        break;
+      }
+    }
+    return { kind: 'ramp', ramp: Number(row.dataset.ramp), at };
+  }
+
+  private showDrop(t: SwatchDrop | null) {
+    for (const el of this.grid.querySelectorAll('.drop-before, .drop-after, .drop-on')) el.classList.remove('drop-before', 'drop-after', 'drop-on');
+    if (!t) return;
+    if (t.kind !== 'ramp') {
+      this.grid.querySelector(t.kind === 'new' ? '.sw-new' : '.sw-loose')?.classList.add('drop-on');
+      return;
+    }
+    const cells = [...this.grid.querySelectorAll<HTMLElement>(`.sw-ramp[data-ramp="${t.ramp}"] .swatch`)];
+    if (t.at < cells.length) cells[t.at].classList.add('drop-before');
+    else cells[cells.length - 1]?.classList.add('drop-after');
+  }
+
+  /** Moves a colour into a ramp (at a place), out of the ramps, or into a ramp of its own. */
+  private moveColor(c: string, t: SwatchDrop) {
+    const hex = c.toLowerCase();
+    this.editRamps((ramps) => {
+      let from = -1;
+      let fromAt = -1;
+      ramps.forEach((r, ri) => {
+        const k = r.colors.indexOf(hex);
+        if (k >= 0) [from, fromAt] = [ri, k];
+      });
+      if (from >= 0) ramps[from].colors.splice(fromAt, 1);
+      if (t.kind === 'ramp' && ramps[t.ramp]) ramps[t.ramp].colors.splice(from === t.ramp && fromAt < t.at ? t.at - 1 : t.at, 0, hex);
+      else if (t.kind === 'new') ramps.push({ name: newRampName([hex], ramps), colors: [hex] });
+      return ramps;
+    });
+  }
+
+  /** Dragging a ramp's handle up or down moves its row. */
+  private rowDown(e: PointerEvent, ri: number) {
+    if (e.button !== 0 || this.filter.value.trim()) return;
+    e.preventDefault();
+    const sy = e.clientY;
+    let moving = false;
+    let to = ri;
+    const rows = () => [...this.grid.querySelectorAll<HTMLElement>('.sw-ramp')];
+    drag(
+      e,
+      (ev) => {
+        if (!moving && Math.abs(ev.clientY - sy) < 4) return;
+        moving = true;
+        this.dragged = true;
+        const list = rows();
+        to = list.length;
+        for (let k = 0; k < list.length; k++) {
+          const r = list[k].getBoundingClientRect();
+          if (ev.clientY < r.top + r.height / 2) {
+            to = k;
+            break;
+          }
+        }
+        list.forEach((r, k) => {
+          r.classList.toggle('lifted', k === ri);
+          r.classList.toggle('row-before', k === to);
+          r.classList.toggle('row-after', to === list.length && k === list.length - 1);
+        });
+      },
+      () => {
+        if (!moving) return;
+        setTimeout(() => {
+          this.dragged = false;
+          const final = to > ri ? to - 1 : to;
+          if (final === ri) this.render();
+          else
+            this.editRamps((ramps) => {
+              const [r] = ramps.splice(ri, 1);
+              ramps.splice(final, 0, r);
+              return ramps;
+            });
+        });
+      },
+    );
   }
 
   private markCurrent() {
@@ -196,14 +401,18 @@ export class SwatchesPanel implements PanelContent {
 
   private replaceAt(i: number, c: RGB) {
     const list = [...settings.swatches];
+    const old = list[i];
     list[i] = toHex(c);
     settings.swatches = list;
+    if (old) swatchChanged(old, list[i]);
     saveSettings();
     this.render();
   }
 
   private removeAt(i: number) {
+    const old = settings.swatches[i];
     settings.swatches = settings.swatches.filter((_, k) => k !== i);
+    if (old) swatchRemoved(old);
     saveSettings();
     this.render();
   }
@@ -211,6 +420,7 @@ export class SwatchesPanel implements PanelContent {
   private setCustom(colors: string[], note: string) {
     settings.swatches = [...new Set(colors.map((c) => c.toLowerCase()))];
     settings.palette = 'custom';
+    swatchesReplaced();
     saveSettings();
     this.render();
     toast(note, 'ok');
@@ -247,7 +457,24 @@ export class SwatchesPanel implements PanelContent {
       { label: 'Sort by Hue', disabled: !this.editable, action: () => this.sort('hue') },
       { label: 'Sort by Brightness', disabled: !this.editable, action: () => this.sort('value') },
       { label: 'Clear My Swatches', icon: 'trash', disabled: !this.editable || !settings.swatches.length, action: () => this.setCustom([], 'Swatches cleared') },
+      { sep: true },
+      { label: 'Show Ramps as Rows', checked: settings.rampRows !== false, action: () => this.toggleRows() },
+      { label: 'Find Ramps Again', disabled: !rampsArranged(), action: () => this.findRampsAgain() },
     ];
+  }
+
+  private toggleRows() {
+    settings.rampRows = settings.rampRows === false;
+    saveSettings();
+    this.render();
+  }
+
+  /** Forgets how this palette's ramps were arranged and finds them in its colors again. */
+  private findRampsAgain() {
+    resetRamps(settings.palette);
+    this.render();
+    this.app.events.emit('settings', undefined);
+    toast(`Found ${currentRamps().length} ramps in the palette`, 'ok');
   }
 
   private sort(by: 'hue' | 'value') {

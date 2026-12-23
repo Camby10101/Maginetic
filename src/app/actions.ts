@@ -43,6 +43,7 @@ import { exportDialog, quickExportPNG } from '../ui/dialogs/export';
 import { filtersAllFrames, lastFilterLabel, repeatFilter, runFilter, setFiltersAllFrames } from '../ui/dialogs/filter';
 import { aboutDialog, recoveryDialog, REPO, shortcutsDialog, uninstallDialog } from '../ui/dialogs/misc';
 import { colorRampDialog, lospecDialog, paletteSwapDialog } from '../ui/dialogs/palettes';
+import { colorCycleDialog } from '../ui/dialogs/colorcycle';
 import { tiledExportDialog } from '../ui/dialogs/tiled';
 import { bitmapFontDialog } from '../ui/dialogs/font';
 import { preferencesDialog } from '../ui/dialogs/prefs';
@@ -387,6 +388,7 @@ export function registerCommands() {
     { id: 'image.flatten', label: 'Flatten Image', enabled: hasDoc, run: op((d) => flattenImage(d)) },
     { id: 'pixel.paletteSwap', label: 'Palette Swap…', icon: 'color', enabled: rasterActive, run: () => paletteSwapDialog() },
     { id: 'pixel.colorRamp', label: 'Color Ramp…', icon: 'color', run: () => colorRampDialog() },
+    { id: 'pixel.colorCycle', label: 'Color Cycle…', icon: 'color', enabled: rasterActive, run: () => colorCycleDialog() },
     { id: 'pixel.lospec', label: 'Get Palette from Lospec…', icon: 'palette', run: () => lospecDialog() },
     { id: 'pixel.scale2', label: 'Scale 200% (Hard Pixels)', enabled: hasDoc, run: scaleBy(2) },
     { id: 'pixel.scale3', label: 'Scale 300% (Hard Pixels)', enabled: hasDoc, run: scaleBy(3) },
@@ -1062,6 +1064,7 @@ export const MENUS: MenuDef[] = [
       item('pixel.paletteSwap'),
       item('pixel.colorRamp'),
       item('pixel.lospec'),
+      item('pixel.colorCycle'),
       sep,
       ...filterGroup('Pixel Art'),
       item('filter.mosaic'),

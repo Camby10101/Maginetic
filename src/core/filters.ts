@@ -5,24 +5,30 @@ import { parseHex, type RGB } from './color';
 import { medianCut, paletteById, PRESET_GROUP_STARTS, PRESET_PALETTES, quantize, toRGBs, type Dither } from './palette';
 import type { RegionInfo } from './ops';
 import { normalMap } from './normalmap';
+import { drawOutline } from './outline';
 import { rotateNearest, rotSprite } from './pixelscale';
+import { RampLookup, type Ramp } from './ramp';
 import { sharpenFilter, svgFilter } from './svgfilters';
 
 export type FilterControl = (
   | { type: 'slider'; key: string; label: string; min: number; max: number; step?: number; unit?: string; log?: boolean }
   | { type: 'check'; key: string; label: string }
   | { type: 'color'; key: string; label: string }
-  | { type: 'select'; key: string; label: string; options: { value: string; label: string; sep?: boolean }[] }
+  | { type: 'select'; key: string; label: string; options: { value: string; label: string; sep?: boolean }[]; width?: number }
   | { type: 'seed'; key: string; label: string }
 ) & {
-  /** Hides the control while it has no effect, e.g. a strength that only applies to one mode. */
-  show?: (p: Record<string, any>) => boolean;
+  /** Hides the control while it has no effect, e.g. a strength that only applies to one mode, or on a mask. */
+  show?: (p: Record<string, any>, on: { mask: boolean }) => boolean;
+  /** Tooltip for the control's row. */
+  tip?: string;
 };
 
 export interface FilterEnv extends RegionInfo {
   fg: RGB;
   bg: RGB;
   swatches: string[];
+  /** The ramps of the palette in the Swatches panel, darkest colour first (look colours up with RampLookup). */
+  ramps: Ramp[];
 }
 
 export interface FilterDef {
@@ -37,6 +43,8 @@ export interface FilterDef {
   pad?: (p: Record<string, any>) => number;
   /** CPU heavy: previews are debounced. */
   slow?: boolean;
+  /** Puts down only palette colours: a feathered selection is cut at 50%, so no in-between colours appear. */
+  crisp?: boolean;
   run: (src: HTMLCanvasElement, p: Record<string, any>, env: FilterEnv) => HTMLCanvasElement;
 }
 
@@ -169,6 +177,16 @@ const COLOR_CHOICES = [
   { value: 'black', label: 'Black' },
   { value: 'custom', label: 'Custom' },
 ];
+
+/** The Outline filter's colors: the usual ones, then colors taken from the ramps of the art next to the outline. */
+const OUTLINE_COLORS = [
+  ...COLOR_CHOICES,
+  { value: 'ramp', label: 'Colored (darkest of the ramp)', sep: true },
+  { value: 'selout', label: 'Selective (sel-out)' },
+];
+
+/** The Outline filter's width, corners and position, which only a new outline has. */
+const newOutline = (p: Record<string, any>, on: { mask: boolean }) => on.mask || !p.recolor;
 
 // ---------- median ----------
 
@@ -796,55 +814,57 @@ export const FILTERS: FilterDef[] = [
     id: 'outline',
     label: 'Outline',
     group: 'Pixel Art',
-    defaults: () => ({ width: 1, corners: false, position: 'outside', color: 'fg', custom: '#000000' }),
+    // colored and selective outlines are made of palette colors, so a soft selection edge must not blend them
+    crisp: true,
+    defaults: () => ({ width: 1, corners: false, position: 'outside', recolor: false, color: 'fg', maskColor: 'fg', custom: '#000000', light: 135 }),
     controls: [
-      { type: 'slider', key: 'width', label: 'Width', min: 1, max: 16, unit: 'px' },
-      { type: 'check', key: 'corners', label: 'Include corners (8 directions)' },
-      { type: 'select', key: 'position', label: 'Position', options: [{ value: 'outside', label: 'Outside' }, { value: 'inside', label: 'Inside' }] },
-      { type: 'select', key: 'color', label: 'Color', options: COLOR_CHOICES },
-      { type: 'color', key: 'custom', label: 'Custom color' },
+      { type: 'slider', key: 'width', label: 'Width', min: 1, max: 16, unit: 'px', show: newOutline },
+      { type: 'check', key: 'corners', label: 'Include corners (8 directions)', show: newOutline },
+      { type: 'select', key: 'position', label: 'Position', options: [{ value: 'outside', label: 'Outside' }, { value: 'inside', label: 'Inside' }], show: newOutline },
+      {
+        type: 'check',
+        key: 'recolor',
+        label: 'Recolor existing outline',
+        show: (_p, on) => !on.mask,
+        tip: 'Changes the colors of the outline the art already has, and of lines joined to it, instead of drawing a new one',
+      },
+      {
+        type: 'select',
+        key: 'color',
+        label: 'Color',
+        options: OUTLINE_COLORS,
+        width: 214,
+        show: (_p, on) => !on.mask,
+        tip: 'Colored: the darkest color of the ramp next to each outline pixel. Selective: a step lighter where the light falls. Ramps are the rows of the Swatches panel.',
+      },
+      // a mask has no colors to take ramps from
+      { type: 'select', key: 'maskColor', label: 'Color', options: COLOR_CHOICES, show: (_p, on) => on.mask },
+      { type: 'color', key: 'custom', label: 'Custom color', show: (p, on) => (on.mask ? p.maskColor : p.color) === 'custom' },
+      {
+        type: 'slider',
+        key: 'light',
+        label: 'Light from',
+        min: 0,
+        max: 360,
+        unit: '°',
+        show: (p, on) => !on.mask && p.color === 'selout',
+        tip: 'Where the light comes from: 0° from the right, 90° from above, 135° from the top left, 180° from the left',
+      },
     ],
-    pad: (p) => p.width,
+    pad: (p) => Math.max(1, Math.round(p.width)) + 3,
     run: (src, p, env) => {
       const img = getData(src);
-      const { width: w, height: h, data: d } = img;
-      const col = pickColor(p.color, p.custom, env);
-      const solid = new Uint8Array(w * h);
-      for (let i = 0; i < w * h; i++) solid[i] = d[i * 4 + 3] >= 128 ? 1 : 0;
-      const inside = p.position === 'inside';
-      const ring = new Uint8Array(w * h);
-      let front = inside ? solid.map((v) => 1 - v) : solid;
-      for (let step = 0; step < Math.round(p.width); step++) {
-        const next = new Uint8Array(front);
-        for (let y = 0; y < h; y++)
-          for (let x = 0; x < w; x++) {
-            const i = y * w + x;
-            if (front[i]) continue;
-            const isTarget = inside ? solid[i] === 1 : solid[i] === 0;
-            if (!isTarget) continue;
-            let hit = false;
-            for (let j = -1; j <= 1 && !hit; j++)
-              for (let k = -1; k <= 1 && !hit; k++) {
-                if (!j && !k) continue;
-                if (!p.corners && j && k) continue;
-                const xx = x + k, yy = y + j;
-                if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-                if (front[yy * w + xx]) hit = true;
-              }
-            if (hit) {
-              next[i] = 1;
-              ring[i] = 1;
-            }
-          }
-        front = next;
-      }
-      for (let i = 0; i < w * h; i++)
-        if (ring[i]) {
-          d[i * 4] = col.r;
-          d[i * 4 + 1] = col.g;
-          d[i * 4 + 2] = col.b;
-          d[i * 4 + 3] = 255;
-        }
+      const coloring = !env.mask && (p.color === 'ramp' || p.color === 'selout') ? (p.color as 'ramp' | 'selout') : 'flat';
+      drawOutline(img, {
+        width: p.width,
+        corners: !!p.corners,
+        inside: p.position === 'inside',
+        recolor: !env.mask && !!p.recolor,
+        coloring,
+        color: pickColor(env.mask ? p.maskColor : p.color, p.custom, env),
+        ramps: coloring === 'flat' ? null : new RampLookup(env.ramps),
+        light: Number(p.light ?? 135),
+      });
       return fromData(img);
     },
   },

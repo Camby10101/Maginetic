@@ -24,9 +24,13 @@
 //      the clipboard, Solo, New Document from Selection and a sprite sheet without empty frames.
 //   10. Tilemaps: a new tilemap layer, tiles made and shared (mirrored too) as you draw, Manual mode, the Tile
 //      Stamp tool and the Tileset panel, frames, .mgn and Aseprite round trips, the Tiled export and conversions.
+//   11. Ramps: a palette's ramps as rows of the Swatches panel (turned off and on, a color dragged to another ramp,
+//      Find Ramps Again, Save as ramp from Color Ramp), the pencil's shading along a ramp, colored, selective and
+//      recolored outlines, ramp gradients, the bucket's custom brush pattern and Color Cycle baked into frames, with
+//      masks, a selection, a shared layer and a tilemap layer.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
-// `... drawing`, `... cels`, `... files` or `... tilemaps` runs one scenario.
+// `... drawing`, `... cels`, `... files`, `... tilemaps` or `... ramps` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -3177,6 +3181,447 @@ async function tilemaps() {
   }
 }
 
+// ---------- 11. ramps ----------
+
+async function rampTools() {
+  console.log('\nramps');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu').count()); i++) await page.keyboard.press('Escape');
+  };
+  /** An item of the open menus, by its whole label. */
+  const menuItem = (name) => page.locator('.menu .menu-item', { has: page.locator('.mi-label', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) });
+  /** Clicks a menu of the menu bar, then each item in turn (a submenu opens on its click). */
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
+  /** Picks a tool the way a user would: its group's key, then Shift and the key until it comes round. */
+  const pickTool = async (id, key) => {
+    await page.keyboard.press(key);
+    for (let i = 0; i < 4 && (await toolId()) !== id; i++) await page.keyboard.press(`Shift+${key.toUpperCase()}`);
+    return (await toolId()) === id;
+  };
+  /** Picks a choice from a dropdown of the options bar, found by the choice it shows now. */
+  const choose = async (current, name) => {
+    await page.locator('.optionsbar .dropdown', { hasText: current }).click();
+    await menuItem(name).click();
+  };
+  const optControl = (label) => page.locator('.optionsbar .opt', { has: page.locator('.opt-label', { hasText: new RegExp(`^${label}$`) }) });
+  /** The dropdown of a row of the filter dialog that is showing, by the row's label. */
+  const filterSelect = (label) => page.locator('.filter-dialog .form-row:not(.hidden) > label').filter({ hasText: new RegExp(`^${label}$`) }).locator('..').locator('.dropdown');
+  /** The rows of the filter dialog that are showing, by their text. */
+  const filterRows = () => page.evaluate(() => [...document.querySelectorAll('.filter-dialog .filter-body > *')].filter((r) => !r.classList.contains('hidden')).map((r) => r.textContent.trim()));
+  const swatch = (hex) => page.locator(`.swatches-panel .swatch[data-tip="${hex}"]`);
+  /** Clicks a swatch: the foreground color, or the background with Ctrl. */
+  const useSwatch = async (hex, bg = false) => {
+    await page.locator('.panel-tab', { hasText: 'Swatches' }).click();
+    await swatch(hex.toUpperCase()).click(bg ? { modifiers: ['Control'] } : undefined);
+  };
+  /** The ramp rows of the Swatches panel: each one's name and colors. */
+  const rows = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.swatches-panel .sw-ramp')].map((r) => ({
+        name: r.querySelector('.sw-grip')?.dataset.tip ?? '',
+        colors: [...r.querySelectorAll('.swatch')].map((s) => s.dataset.tip),
+      })),
+    );
+  /** Chooses a palette in the Swatches panel and waits for its rows. */
+  const palette = async (name) => {
+    await page.locator('.panel-tab', { hasText: 'Swatches' }).click();
+    await page.locator('.swatches-panel .sw-head .dropdown').first().click();
+    await menuItem(name).click();
+    return until(page, async () => (await rows()).length > 0);
+  };
+  const paletteMenu = async (name) => {
+    await page.locator('.swatches-panel [aria-label="Palette options"]').click();
+    await menuItem(name).click();
+  };
+  /** The ramps kept in the settings, by palette. */
+  const storedRamps = () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}').ramps ?? {});
+  /** The color of a pixel of the active layer on this frame ('' where it is clear). */
+  const hexAt = (x, y) =>
+    page.evaluate(([x, y]) => {
+      const l = window.__maginetic.doc.activeRaster;
+      if (x < l.x || y < l.y || x >= l.x + l.canvas.width || y >= l.y + l.canvas.height) return '';
+      const p = l.ctx.getImageData(x - l.x, y - l.y, 1, 1).data;
+      return p[3] ? `#${[p[0], p[1], p[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}` : '';
+    }, [x, y]);
+  /** How many pixels of each color the active layer has on this frame. */
+  const colorCounts = () =>
+    page.evaluate(() => {
+      const l = window.__maginetic.doc.activeRaster;
+      const p = l.ctx.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+      const out = {};
+      for (let i = 0; i < p.length; i += 4) {
+        if (!p[i + 3]) continue;
+        const c = `#${[p[i], p[i + 1], p[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+        out[c] = (out[c] ?? 0) + 1;
+      }
+      return out;
+    });
+  /** The colors in each column of the document, on the active layer, sorted. */
+  const columns = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      const l = d.activeRaster;
+      const out = [];
+      for (let x = 0; x < d.width; x++) {
+        const seen = new Set();
+        for (let y = 0; y < d.height; y++) {
+          const p = l.ctx.getImageData(x - l.x, y - l.y, 1, 1).data;
+          if (p[3]) seen.add(`#${[p[0], p[1], p[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`);
+        }
+        out.push([...seen].sort());
+      }
+      return out;
+    });
+  /** Clicks a document pixel once the view has stopped moving. */
+  const clickDoc = async (x, y) => {
+    const where = () =>
+      page.evaluate(() => {
+        const r = document.querySelector('.viewport').getBoundingClientRect();
+        const v = window.__maginetic.view;
+        return JSON.stringify([r.x, r.y, r.width, r.height, v.toScreen(0, 0), v.toScreen(1, 1)]);
+      });
+    for (let i = 0, last = ''; i < 30; i++) {
+      const now = await where();
+      if (now === last) break;
+      last = now;
+      await page.waitForTimeout(60);
+    }
+    const box = await page.locator('.viewport').boundingBox();
+    const p = await page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x + 0.5, y + 0.5]);
+    await page.mouse.click(box.x + p.x, box.y + p.y);
+  };
+  const toastSeen = async (text) => !!(await until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0, 3000));
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  const frameCount = () => page.evaluate(() => window.__maginetic.doc.frames.length);
+  const hasMask = () => page.evaluate(() => !!window.__maginetic.doc.active?.mask);
+  const clearLayer = async () => {
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Delete');
+    await page.keyboard.press('Control+d');
+  };
+  const addMask = async () => {
+    await menu('Layer', 'Layer Mask', 'Reveal All');
+    await until(page, hasMask);
+  };
+  /** Opens Pixel › Outline… from its defaults and picks a color (ticking Recolor existing outline first if asked). */
+  const outline = async (color, recolor = false) => {
+    await menu('Pixel', 'Outline…');
+    await page.waitForSelector('.filter-dialog');
+    await dialogButton('Reset').click();
+    if (recolor) await page.locator('.filter-dialog label.check', { hasText: 'Recolor existing outline' }).click();
+    await filterSelect('Color').click();
+    await menuItem(color).click();
+  };
+  const ok = async () => {
+    await dialogButton('OK').click();
+    await page.waitForSelector('.dialog', { state: 'detached' });
+  };
+  /** Each frame's pixels of the active layer along row 2 (x 2–6, where the cycle's colors are, and x 8). */
+  const cycleRows = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      const hex = (l, x, y) => {
+        if (x < l.x || y < l.y || x >= l.x + l.canvas.width || y >= l.y + l.canvas.height) return '';
+        const p = l.ctx.getImageData(x - l.x, y - l.y, 1, 1).data;
+        return p[3] ? `#${[p[0], p[1], p[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}` : '';
+      };
+      return d.frames.map((_, i) => d.withFrame(i, () => [2, 3, 4, 5, 6, 8].map((x) => hex(d.activeRaster, x, 2)).join(' ')));
+    });
+  const INDIGOS = ['#323353', '#484a77', '#4d65b4', '#4d9be6', '#8fd3ff'];
+  const upper = (list) => list.map((c) => c.toUpperCase());
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page));
+
+    await part('ramp rows', async () => {
+      await palette('Resurrect 64');
+      const r = await rows();
+      const indigos = r.find((x) => x.colors.includes('#4D65B4'));
+      check(r.length >= 8 && same(indigos?.colors, upper(INDIGOS)), `the Swatches panel shows Resurrect 64's ramps as rows, dark to light (${r.length} rows; ${indigos?.colors.join(' ')})`);
+      check(indigos?.name === 'Indigos', `each row is named for its colors (${r.slice(0, 5).map((x) => x.name).join(', ')}…)`);
+      await paletteMenu('Show Ramps as Rows');
+      const flat = await until(page, async () => (await rows()).length === 0);
+      const cells = await page.locator('.swatches-panel .swatch').count();
+      check(flat && cells === 64, `Show Ramps as Rows turns them off, back to the palette's ${cells} swatches`);
+      await paletteMenu('Show Ramps as Rows');
+      check(!!(await until(page, async () => (await rows()).length === r.length)), 'and on again');
+    });
+
+    await part('arranging ramps', async () => {
+      // the first swatch of the second row, dragged to the start of the first (both at the top of the panel)
+      const before = await rows();
+      const moving = before[1].colors[0];
+      const into = page.locator('.swatches-panel .sw-ramp').nth(0).locator('.swatch').first();
+      await into.scrollIntoViewIfNeeded();
+      const a = await swatch(moving).boundingBox();
+      const b = await into.boundingBox();
+      const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.dataset?.tip ?? 'something else', [a.x + a.width / 2, a.y + a.height / 2]);
+      const fg = await page.evaluate(() => ({ ...window.__maginetic.fg }));
+      await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(a.x + a.width / 2 + 10, a.y + a.height / 2 + 10, { steps: 4 });
+      await page.mouse.move(b.x + 3, b.y + b.height / 2, { steps: 8 });
+      await page.mouse.up();
+      const moved = await until(page, async () => (await rows())[0]?.colors[0] === moving);
+      const after = await rows();
+      check(hit === moving && moved && !after[1]?.colors.includes(moving), `dragging a swatch to the start of another row moves it into that ramp (${moving} on ${hit}; ${after[0]?.name}: ${after[0]?.colors.slice(0, 3).join(' ')}…)`);
+      check(same(fg, await page.evaluate(() => ({ ...window.__maginetic.fg }))), 'without picking the color');
+      const kept = await until(page, async () => (await storedRamps()).resurrect64?.[0]?.colors[0] === moving.toLowerCase());
+      check(!!kept, 'the arrangement is kept in the settings, for this palette');
+      await paletteMenu('Find Ramps Again');
+      const found = await until(page, async () => same((await rows())[0]?.colors, before[0].colors) && !(await storedRamps()).resurrect64);
+      check(!!found && (await toastSeen('ramps in the palette')), 'Find Ramps Again forgets it and finds the ramps in the palette again');
+    });
+
+    await part('Color Ramp › Save as ramp', async () => {
+      await useSwatch('#4D65B4');
+      await menu('Pixel', 'Color Ramp…');
+      await page.waitForSelector('.dialog');
+      const ticked = await page.locator('.dialog label.check', { hasText: 'Save as ramp' }).evaluate((e) => e.classList.contains('on'));
+      const made = await page.locator('.dialog .ramp-preview .ramp-cell').evaluateAll((els) => els.map((e) => e.dataset.tip));
+      await dialogButton('Add to My Swatches').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const row = await until(page, async () => (await rows()).find((x) => same([...x.colors].sort(), [...made].sort())));
+      check(ticked && made.length === 5 && !!row, `Color Ramp's Save as ramp keeps the new colors together as a row of My Swatches (${row?.name}: ${row?.colors.join(' ')})`);
+      const kept = await until(page, async () => (await storedRamps()).custom?.some((r) => same([...r.colors].sort(), made.map((c) => c.toLowerCase()).sort())));
+      check(!!kept && (await toastSeen('kept together as the ramp')), 'kept in the settings, and the message says so');
+    });
+
+    await part('shading along a ramp', async () => {
+      check(!!(await palette('Resurrect 64')), 'back to Resurrect 64');
+      check(await pickTool('pencil', 'b'), 'B picks the pencil');
+      await useSwatch('#4D65B4');
+      await clickDoc(10, 10);
+      const painted = await hexAt(10, 10);
+      await choose('Normal', 'Shade darker');
+      const mode = await page.locator('.optionsbar [role="radio"][aria-checked="true"]').allTextContents();
+      check(mode.includes('Ramps'), `the shading inks follow the ramps unless told otherwise (Shade: ${mode.join(', ')})`);
+      const seen = [];
+      for (let i = 0; i < 3; i++) {
+        await clickDoc(10, 10);
+        seen.push(await hexAt(10, 10));
+      }
+      check(painted === '#4d65b4' && same(seen, ['#484a77', '#323353', '#323353']), `Shade darker steps down the ramp a color a click and stops at its dark end (${painted} → ${seen.join(' → ')})`);
+      await choose('Shade darker', 'Shade lighter');
+      seen.length = 0;
+      for (let i = 0; i < 5; i++) {
+        await clickDoc(10, 10);
+        seen.push(await hexAt(10, 10));
+      }
+      check(same(seen, ['#484a77', '#4d65b4', '#4d9be6', '#8fd3ff', '#8fd3ff']), `Shade lighter steps up it to the light end (${seen.join(' → ')})`);
+      await page.locator('.optionsbar [role="radio"]', { hasText: 'Free' }).click();
+      const labels = await page.locator('.optionsbar .opt-label').allTextContents();
+      await page.locator('.optionsbar [role="radio"]', { hasText: 'Ramps' }).click();
+      const back = await page.locator('.optionsbar .opt-label').allTextContents();
+      check(labels.includes('Hue') && labels.includes('Value') && !back.includes('Hue'), `Shade: Free shades by a hue turn and a value step, which Ramps doesn't need (${labels.join(', ')})`);
+      await addMask();
+      const n = await steps();
+      await clickDoc(12, 12);
+      check((await toastSeen('shading inks change colors')) && (await steps()) === n, 'on a layer mask the shading inks say why they do nothing');
+      await page.keyboard.press('Control+z');
+      check(!!(await until(page, async () => !(await hasMask()))), 'undo takes the mask away');
+      await choose('Shade lighter', 'Normal');
+    });
+
+    await part('colored and selective outlines', async () => {
+      await clearLayer();
+      await useSwatch('#4D65B4');
+      await page.keyboard.press('m');
+      await strokeDoc(page, 8.2, 8.2, 15.8, 15.8);
+      await page.keyboard.press('Alt+Backspace');
+      await page.keyboard.press('Control+d');
+      check(!!(await until(page, async () => (await colorCounts())['#4d65b4'] === 64)), 'a block of the ramp\'s middle color to outline');
+      const sides = async () => [await hexAt(7, 11), await hexAt(11, 7), await hexAt(16, 11), await hexAt(11, 16), (await hexAt(7, 7)) || 'clear'].join(' ');
+
+      await outline('Colored (darkest of the ramp)');
+      await ok();
+      let got = await until(page, async () => (await hexAt(7, 11)) && (await sides()));
+      check(got === '#323353 #323353 #323353 #323353 clear' && (await colorCounts())['#323353'] === 32, `Colored draws the outline in the darkest color of the ramp next to it (left, top, right, bottom, corner: ${got})`);
+      await page.keyboard.press('Control+z');
+
+      await outline('Selective (sel-out)');
+      const shown = await filterRows();
+      await ok();
+      got = await until(page, async () => (await hexAt(7, 11)) && (await sides()));
+      check(shown.some((t) => t.startsWith('Light from')), 'Selective asks where the light comes from');
+      check(got === '#484a77 #484a77 #323353 #323353 clear', `Selective is a step lighter on the side the light falls on, from the top left (${got})`);
+      await page.keyboard.press('Control+z');
+
+      await outline('Black');
+      await ok();
+      check(!!(await until(page, async () => (await colorCounts())['#000000'] === 32)), 'a black outline to recolor');
+      const n = await steps();
+      await outline('Colored (darkest of the ramp)', true);
+      const recolorRows = await filterRows();
+      await ok();
+      const counts = await until(page, async () => {
+        const c = await colorCounts();
+        return !c['#000000'] && c;
+      });
+      check(!recolorRows.some((t) => t.startsWith('Width')), 'Recolor existing outline needs no width');
+      check(counts?.['#323353'] === 32 && counts['#4d65b4'] === 64 && (await steps()) === n + 1, `Recolor existing outline turns the black outline into the ramp's dark color, as one step (${JSON.stringify(counts)})`);
+
+      await addMask();
+      await menu('Pixel', 'Outline…');
+      await page.waitForSelector('.filter-dialog');
+      const maskRows = await filterRows();
+      await filterSelect('Color').click();
+      const choices = await page.locator('.menu .mi-label').allTextContents();
+      await menuItem('Foreground color').click();
+      await dialogButton('Cancel').click();
+      check(!maskRows.some((t) => t.startsWith('Recolor')) && choices.includes('Black') && !choices.includes('Colored (darkest of the ramp)'), `on a mask, which has no colors, the Outline filter offers plain colors only (${choices.join(', ')})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => !(await hasMask()));
+    });
+
+    await part('ramp gradients', async () => {
+      check(await pickTool('gradient', 'g'), 'G picks the gradient');
+      await useSwatch('#4D65B4');
+      await choose('Foreground → Background', 'Foreground’s ramp');
+      const dither = (await optControl('Dither').locator('.dropdown').textContent()).trim();
+      const width = await optControl('Width').locator('input.num').inputValue();
+      check(dither === '4×4' && width === '50', `a ramp gradient dithers where its colors meet, 4×4 across half the way (Dither ${dither}, Width ${width})`);
+      await strokeDoc(page, 0.5, 4.5, 31.5, 4.5);
+      // (the gradient fills the layer: its first column is the ramp's dark end once it has landed)
+      let cols = (await until(page, async () => {
+        const c = await columns();
+        return c[0].includes('#323353') && c;
+      })) || (await columns());
+      const used = [...new Set(cols.flat())];
+      const mixed = cols.filter((c) => c.length === 2);
+      const neighbours = mixed.every(([p, q]) => Math.abs(INDIGOS.indexOf(p) - INDIGOS.indexOf(q)) === 1);
+      check(used.length === 5 && used.every((c) => INDIGOS.includes(c)), `Foreground’s ramp paints with the colors of its ramp only (${used.join(' ')})`);
+      check(same(cols[0], ['#323353']) && same(cols[31], ['#8fd3ff']) && mixed.length > 0 && neighbours && cols.every((c) => c.length <= 2), `dark to light, neighbouring colors dithered where they meet (${mixed.length} dithered columns)`);
+      await useSwatch('#484A77');
+      await useSwatch('#8FD3FF', true);
+      await choose('Foreground’s ramp', 'Foreground → Background on the ramp');
+      await strokeDoc(page, 0.5, 4.5, 31.5, 4.5);
+      cols = (await until(page, async () => {
+        const c = await columns();
+        return c[0].includes('#484a77') && c;
+      })) || (await columns());
+      const used2 = [...new Set(cols.flat())];
+      check(same(cols[0], ['#484a77']) && same(cols[31], ['#8fd3ff']) && used2.every((c) => INDIGOS.slice(1).includes(c)), `Foreground → Background on the ramp keeps to the ramp's colors between the two (${used2.join(' ')})`);
+      await addMask();
+      const n = await steps();
+      await strokeDoc(page, 0.5, 8.5, 31.5, 8.5);
+      check((await toastSeen('A ramp gradient paints colors')) && (await steps()) === n, 'on a layer mask a ramp gradient says why it does nothing');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => !(await hasMask()));
+    });
+
+    await part('Color Cycle', async () => {
+      await clearLayer();
+      await pickTool('pencil', 'b');
+      for (let i = 0; i < 5; i++) {
+        await useSwatch(INDIGOS[i]);
+        await clickDoc(2 + i, 2);
+      }
+      await useSwatch('#E83B3B');
+      await clickDoc(8, 2);
+      const start = [...INDIGOS, '#e83b3b'].join(' ');
+      check(same(await cycleRows(), [start]), 'the ramp drawn in a row, and a color of another ramp');
+      const n = await steps();
+      await menu('Pixel', 'Color Cycle…');
+      await page.waitForSelector('.dialog');
+      const pick = (await page.locator('.dialog .dropdown').first().textContent()).trim();
+      const note = await page.locator('.dialog .form-hint').last().textContent();
+      check(pick === 'Indigos (5 px)' && /^Frames 1–5, 4 new\. .*loops seamlessly/.test(note), `Pixel › Color Cycle… picks the ramp the layer uses most, one seamless loop long (${pick}; ${note})`);
+      await ok();
+      const want = [0, 1, 2, 3, 4].map((k) => [...INDIGOS.map((_, i) => INDIGOS[(i + k) % 5]), '#e83b3b'].join(' '));
+      const got = await until(page, async () => (await frameCount()) === 5 && (await cycleRows()));
+      check(same(got, want), `it bakes 5 frames, each turning the ramp's colors a place further, other colors kept (frame 2: ${got?.[1]})`);
+      check((await steps()) === n + 1 && (await toastSeen('ramp turns over 5 frames')), 'as one undo step');
+      await page.keyboard.press('Control+z');
+      check(!!(await until(page, async () => (await frameCount()) === 1)) && same(await cycleRows(), [start]), 'undo takes the frames away');
+      await page.keyboard.press('Control+Shift+z');
+      check(!!(await until(page, async () => (await frameCount()) === 5)) && same(await cycleRows(), want), 'and redo brings them back');
+
+      await menu('Pixel', 'Color Cycle…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('OK').click();
+      const ask = await until(page, async () => (await page.locator('.dialog .message').count()) && page.locator('.dialog .message').textContent());
+      const m = await steps();
+      await dialogButton('Cancel').click();
+      check(/^Frames 2–5 are already there/.test(ask ?? ''), `run again, it asks before replacing frames (${ask})`);
+      check((await steps()) === m && same(await cycleRows(), want), 'and Cancel leaves them');
+
+      // a layer that is the same on all frames, and a selection
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await frameCount()) === 1);
+      await menu('Layer', 'Same on All Frames');
+      await until(page, () => page.evaluate(() => !window.__maginetic.doc.activeRaster.animated));
+      await page.keyboard.press('m');
+      await strokeDoc(page, 2.2, 2.2, 3.8, 2.8);
+      await menu('Pixel', 'Color Cycle…');
+      await page.waitForSelector('.dialog');
+      const pick2 = (await page.locator('.dialog .dropdown').first().textContent()).trim();
+      await dialogButton('OK').click();
+      const ask2 = await until(page, async () => (await page.locator('.dialog .message').count()) && page.locator('.dialog .message').textContent());
+      await dialogButton('Cycle Colors').click();
+      const sel = await until(page, async () => (await frameCount()) === 5 && (await cycleRows()));
+      const animated = await page.evaluate(() => window.__maginetic.doc.activeRaster.animated);
+      check(/is the same on all frames: it becomes different on each frame/.test(ask2 ?? '') && animated, `on a layer that is the same on all frames it asks, then makes it different on each (${ask2})`);
+      check(pick2 === 'Indigos (2 px)' && sel?.[1] === '#484a77 #4d65b4 #4d65b4 #4d9be6 #8fd3ff #e83b3b', `with a selection, only the selected pixels turn (${pick2}; frame 2: ${sel?.[1]})`);
+      await page.keyboard.press('Control+d');
+
+      await addMask();
+      await menu('Pixel', 'Color Cycle…');
+      check(await toastSeen('Color Cycle changes colors'), 'on a layer mask Color Cycle says why it does nothing');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => !(await hasMask()));
+      await menu('Layer', 'New Tilemap Layer…');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      await menu('Pixel', 'Color Cycle…');
+      check(await toastSeen('does not work on tilemap layers yet'), 'nor on a tilemap layer, which it says to convert first');
+      await page.keyboard.press('Control+z');
+      await until(page, () => page.evaluate(() => !window.__maginetic.doc.activeRaster?.tilemap));
+    });
+
+    await part('the bucket\'s custom brush pattern', async () => {
+      await clearLayer();
+      await pickTool('pencil', 'b');
+      await useSwatch('#E83B3B');
+      await clickDoc(0, 0);
+      await clickDoc(1, 1);
+      await useSwatch('#4D65B4');
+      await clickDoc(1, 0);
+      await page.keyboard.press('m');
+      await strokeDoc(page, 0.2, 0.2, 1.8, 1.8);
+      await menu('Edit', 'Define Brush from Selection');
+      await until(page, async () => (await toolId()) === 'pencil');
+      await clearLayer();
+      check(await pickTool('bucket', 'g'), 'G and Shift+G pick the bucket');
+      await choose('Solid', 'Custom brush');
+      await clickDoc(10, 10);
+      const at = [[4, 4], [5, 4], [4, 5], [5, 5], [10, 10], [11, 10], [31, 31]];
+      const read = () => Promise.all(at.map(([x, y]) => hexAt(x, y)));
+      const got = (await until(page, async () => (await hexAt(10, 10)) && read())) || (await read());
+      check(same(got, ['#e83b3b', '#4d65b4', '', '#e83b3b', '#e83b3b', '#4d65b4', '#e83b3b']), `Fill: Custom brush repeats the brush across the canvas, lined up with it (${got?.map((c) => c || 'clear').join(' ')})`);
+    });
+  } catch (err) {
+    check(false, `ramps stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -3187,6 +3632,7 @@ if (!only || only === 'drawing') await drawing();
 if (!only || only === 'cels') await celsText();
 if (!only || only === 'files') await filesWorkflow();
 if (!only || only === 'tilemaps') await tilemaps();
+if (!only || only === 'ramps') await rampTools();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

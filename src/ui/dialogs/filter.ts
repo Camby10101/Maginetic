@@ -9,6 +9,7 @@ import { Dialog, row } from '../dialog';
 import { h } from '../dom';
 import { toast } from '../feedback';
 import { currentSwatches } from '../../app/settings';
+import { currentRamps } from '../../app/ramps';
 import { checkbox, Dropdown, NumberField, sliderField } from '../widgets';
 
 const lastParams = new Map<string, Record<string, any>>();
@@ -55,15 +56,15 @@ export function commitNow(edit: RegionEdit, label: string, icon: string, fn: Reg
 }
 
 function env(info: RegionInfo): FilterEnv {
-  return { ...info, fg: app.fg, bg: app.bg, swatches: currentSwatches() };
+  return { ...info, fg: app.fg, bg: app.bg, swatches: currentSwatches(), ramps: currentRamps() };
 }
 
-function makeEdit(): RegionEdit | null {
+function makeEdit(def: FilterDef): RegionEdit | null {
   const doc = app.doc;
   if (!doc) return null;
   app.finishTool();
   try {
-    return new RegionEdit(doc, { grow: true });
+    return new RegionEdit(doc, { grow: true, ...(def.crisp ? { selection: doc.selection.crisp() } : {}) });
   } catch (err) {
     toast((err as Error).message);
     return null;
@@ -82,7 +83,7 @@ function apply(edit: RegionEdit, def: FilterDef, p: Record<string, any>, all: bo
 export function repeatFilter() {
   if (!lastFilter) return;
   const { def, params, all } = lastFilter;
-  const edit = makeEdit();
+  const edit = makeEdit(def);
   if (edit) withBusy(() => apply(edit, def, params, all));
 }
 
@@ -104,7 +105,7 @@ function withBusy(fn: () => void) {
 }
 
 export async function runFilter(def: FilterDef) {
-  const edit = makeEdit();
+  const edit = makeEdit(def);
   if (!edit) return;
   if (!def.controls?.length || !def.defaults) {
     withBusy(() => apply(edit, def, {}, frameScope.all, true));
@@ -139,7 +140,8 @@ export async function runFilter(def: FilterDef) {
   const build = () => {
     const rows: HTMLElement[] = [];
     // Controls with a `show` rule appear only while they have an effect.
-    const showRows = () => def.controls!.forEach((c, i) => rows[i].classList.toggle('hidden', c.show ? !c.show(p) : false));
+    const on = { mask: edit.which === 'mask' };
+    const showRows = () => def.controls!.forEach((c, i) => rows[i].classList.toggle('hidden', c.show ? !c.show(p, on) : false));
     const update = () => {
       showRows();
       preview();
@@ -162,7 +164,7 @@ export async function runFilter(def: FilterDef) {
           const d = new Dropdown<string>(c.options, String(p[c.key]), (v) => {
             p[c.key] = v;
             update();
-          }, 190);
+          }, c.width ?? 190);
           rows.push(row(c.label, d.el));
           break;
         }
@@ -198,6 +200,7 @@ export async function runFilter(def: FilterDef) {
           break;
         }
       }
+      if (c.tip) rows[rows.length - 1].dataset.tip = c.tip;
     }
     showRows();
     body.replaceChildren(...rows);
