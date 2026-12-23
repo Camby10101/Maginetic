@@ -112,7 +112,10 @@ export class NumberField {
     this.el = h('input', { class: 'input num', type: 'text', spellcheck: false, inputMode: 'decimal' });
     if (o.width) this.el.style.width = `${o.width}px`;
     this.show();
-    this.el.addEventListener('focus', () => this.el.select());
+    this.el.addEventListener('focus', () => {
+      this.el.select();
+      window.addEventListener('pointerdown', this.pressElsewhere, true);
+    });
     this.el.addEventListener('keydown', (e) => {
       // Inside a dialog, Enter and Escape go on to it (OK / Cancel) once the field has its value.
       const inDialog = (e.key === 'Enter' || e.key === 'Escape') && !!this.el.closest('.dialog');
@@ -133,7 +136,10 @@ export class NumberField {
         this.el.select();
       }
     });
-    this.el.addEventListener('blur', () => this.commit());
+    this.el.addEventListener('blur', () => {
+      window.removeEventListener('pointerdown', this.pressElsewhere, true);
+      this.commit();
+    });
     this.el.addEventListener('wheel', (e) => {
       if (document.activeElement !== this.el) return;
       e.preventDefault();
@@ -141,6 +147,20 @@ export class NumberField {
       this.apply(this.value + step, true);
     }, { passive: false });
   }
+
+  /**
+   * A press anywhere else leaves the field first, so what was typed goes to what it was typed for. Graphs, handles,
+   * scrub labels and layer rows act on the press itself, before the focus would move on (some keep it here): without
+   * this they would pick another point, colour or layer first, and leaving the field afterwards would give the typed
+   * number to that one, or undo what was dragged.
+   */
+  private pressElsewhere = (e: PointerEvent) => {
+    if (document.activeElement !== this.el) {
+      window.removeEventListener('pointerdown', this.pressElsewhere, true);
+      return;
+    }
+    if (!(e.target instanceof Node && this.el.contains(e.target))) this.el.blur();
+  };
 
   /** How many decimals the field shows. */
   private decimals() {
