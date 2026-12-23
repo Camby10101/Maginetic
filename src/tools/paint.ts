@@ -264,7 +264,11 @@ export abstract class BufferTool extends Tool {
   protected bounds: Rect | null = null;
   protected lastEnd: { x: number; y: number } | null = null;
 
-  protected begin(mode: StrokeLive['mode'], opacity: number, maskValue = 1, needPixels = false): boolean {
+  /**
+   * Starts a stroke. `crisp`: it puts down whole palette colours (the shading inks, ramp gradients), so a soft selection
+   * edge cuts it at 50% (Selection.crisp) instead of blending it into in-between colours.
+   */
+  protected begin(mode: StrokeLive['mode'], opacity: number, maskValue = 1, needPixels = false, crisp = false): boolean {
     const doc = this.doc;
     if (!doc) return false;
     const t = this.app.paintTarget({ needPixels });
@@ -280,7 +284,9 @@ export abstract class BufferTool extends Tool {
       toast('Transparency is locked on this layer.');
       return false;
     }
-    this.live = { kind: 'stroke', layer, target: t.which, buffer: this.buf.canvas, mode: m, opacity, maskValue, clip: doc.selection.active };
+    const clip = doc.selection.active;
+    const clipCanvas = clip && crisp ? doc.selection.crisp()?.canvas : undefined;
+    this.live = { kind: 'stroke', layer, target: t.which, buffer: this.buf.canvas, mode: m, opacity, maskValue, clip, ...(clipCanvas ? { clipCanvas } : {}) };
     doc.live = this.live;
     return true;
   }
@@ -758,12 +764,17 @@ export class PixelPlotter {
     const ly = py - s.y;
     if (lx < 0 || ly < 0 || lx >= s.data.width || ly >= s.data.height) return null;
     const i = (ly * s.data.width + lx) * 4;
-    if (s.data.data[i + 3] === 0) return null;
+    const alpha = s.data.data[i + 3];
+    if (alpha === 0) return null;
     this.shaded.add(key);
-    const from = { r: s.data.data[i], g: s.data.data[i + 1], b: s.data.data[i + 2] };
+    let from = { r: s.data.data[i], g: s.data.data[i + 1], b: s.data.data[i + 2] };
+    const ramps = this.o.shadeRamps;
+    // a half see-through pixel's colour comes back from the canvas rounded: near a ramp colour, it is that colour
+    const faint = ramps && alpha < 255 ? ramps.findFaint(from, alpha) : null;
+    if (faint) from = ramps!.ramps[faint.ramp][faint.index];
     const pal = this.o.shadePalette;
     // a colour in a ramp moves one step along it; others shade as the mode says
-    const c = this.o.shadeRamps?.step(from, dir) ?? (pal?.length ? paletteShade(from, dir, pal, shadeColor) : shadeFree(from, dir, this.o.shadeAmount));
+    const c = ramps?.step(from, dir) ?? (pal?.length ? paletteShade(from, dir, pal, shadeColor) : shadeFree(from, dir, this.o.shadeAmount));
     // (the end of a ramp, or black and white, can't go further: the pixel is left alone)
     return c && (c.r !== from.r || c.g !== from.g || c.b !== from.b) ? toHex(c) : null;
   }
@@ -1159,7 +1170,9 @@ export class PencilTool extends BufferTool {
       this.stampFrames(p, across);
       return;
     }
-    if (!this.begin(this.mode(), this.opts.opacity / 100, luma(color) / 255)) return;
+    // the shading inks change colours, never how see-through a pixel is: painted atop the layer, a half see-through
+    // pixel keeps its alpha. They put down whole shades, so a soft selection edge cuts them rather than blending them.
+    if (!this.begin(shading ? 'paint-atop' : this.mode(), this.opts.opacity / 100, luma(color) / 255, false, shading)) return;
     let shade: { data: ImageData; x: number; y: number } | null = null;
     const layer = this.tgt!.layer;
     if ((this.opts.ink === 'lighten' || this.opts.ink === 'darken') && this.tgt!.which === 'layer' && isRaster(layer)) {

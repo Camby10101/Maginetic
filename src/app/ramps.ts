@@ -145,6 +145,23 @@ export function swatchRemoved(color: string) {
   if (s && c && s.some((r) => r.colors.includes(c))) setRamps('custom', fitRamps(s, settings.swatches));
 }
 
+/**
+ * Puts a colour in place i of My Swatches (Replace with Foreground). They hold each colour once, as a second one would
+ * hide behind the first in the ramp rows: a colour already there moves to this place. It takes the old colour's place
+ * in its ramp too.
+ */
+export function replaceSwatch(i: number, color: string) {
+  const list = [...settings.swatches];
+  const old = list[i];
+  const hex = norm(color);
+  if (old === undefined || !hex) return;
+  const had = list.findIndex((s, k) => k !== i && norm(s) === hex);
+  list[i] = hex;
+  if (had >= 0) list.splice(had, 1);
+  settings.swatches = list;
+  swatchChanged(old, hex);
+}
+
 /** A swatch of My Swatches was changed to another colour: the new colour takes the old one's place in its ramp. */
 export function swatchChanged(from: string, to: string) {
   const s = stored('custom');

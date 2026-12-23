@@ -409,6 +409,27 @@ export class RampLookup {
   }
 
   /**
+   * Like find, for the colour of a half see-through pixel (alpha 1–254) as a canvas gives it back. The canvas keeps
+   * colours premultiplied by their alpha, so a faint pixel's colour comes back rounded, by up to about 128 / alpha in
+   * each channel: the nearest ramp colour that close counts as its colour.
+   */
+  findFaint(c: RGB, alpha: number): RampHit | null {
+    const hit = this.find(c);
+    if (hit || alpha >= 255 || alpha < 1) return hit;
+    const tol = Math.ceil(128 / alpha);
+    let best: RampHit | null = null;
+    let bd = Infinity;
+    for (const [k, h] of this.at) {
+      const d = Math.max(Math.abs(((k >> 16) & 255) - c.r), Math.abs(((k >> 8) & 255) - c.g), Math.abs((k & 255) - c.b));
+      if (d <= tol && d < bd) {
+        bd = d;
+        best = h;
+      }
+    }
+    return best;
+  }
+
+  /**
    * The colour `steps` places along its ramp from c (negative = darker), stopping at the ends; null when c is in no
    * ramp. At an end it gives c's own colour back.
    */

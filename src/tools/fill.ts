@@ -303,7 +303,8 @@ export class GradientTool extends BufferTool {
       this.ramp = gradientColors(this.opts.colors as RampGradient, this.app.fg, this.app.bg, currentRampLookup(), toRGBs(currentSwatches()));
       if (this.opts.reverse) this.ramp.reverse();
     }
-    if (!this.begin('paint', this.opts.opacity / 100, 1)) return;
+    // a ramp gradient is the ramp's colours only: a soft selection edge cuts it rather than blending them
+    if (!this.begin('paint', this.opts.opacity / 100, 1, false, !!this.ramp)) return;
     this.area = doc.selection.bounds ? intersect(snapOut(doc.selection.bounds), doc.rect) : doc.rect;
     this.a = { x: p.x, y: p.y };
     this.b = null;

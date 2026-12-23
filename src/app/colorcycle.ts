@@ -4,7 +4,7 @@ import type { RGB } from '../core/color';
 import { cycleOffset, cyclePixels, rampPixelCounts, type CycleDirection } from '../core/colorcycle';
 import { tagsAfterInsert, type Doc, type Frame } from '../core/doc';
 import { uid } from '../core/events';
-import { intersect, union, type Rect } from '../core/geom';
+import { intersect, type Rect } from '../core/geom';
 import { cloneCel, emptyCel, isRaster, type Cel, type RasterLayer } from '../core/layer';
 import { slicesAfterInsert } from '../core/slices';
 
@@ -49,23 +49,24 @@ export function layerRampCounts(doc: Doc, layer: RasterLayer, ramps: RGB[][], se
 /**
  * The layer on the loaded frame becomes the start frame's pixels with the ramp turned `offset` places: all of it, or
  * inside the selection only (outside, the frame keeps its own pixels). The canvas is replaced, never changed in place.
+ * The frame keeps its own mask, where it is: cels can differ in size (art moved off the canvas on one frame), so the
+ * frame's canvas grows to take the start frame's pixels, mask and all, rather than taking the start frame's bounds.
  */
 function cycleInto(l: RasterLayer, from: Cel, ramp: RGB[], offset: number, sel: CycleSelection) {
   const fromRect = { x: from.x, y: from.y, w: from.canvas.width, h: from.canvas.height };
+  const brought = sel ? intersect(sel.bounds, fromRect) : fromRect;
+  if (brought) l.ensureCovers(brought);
+  const u = l.bounds();
+  const out = createCanvas(u.w, u.h, true);
   if (!sel) {
-    const c = createCanvas(fromRect.w, fromRect.h, true);
-    c.ctx.drawImage(from.canvas, 0, 0);
-    const img = c.ctx.getImageData(0, 0, fromRect.w, fromRect.h);
+    out.ctx.drawImage(from.canvas, from.x - u.x, from.y - u.y);
+    const img = out.ctx.getImageData(0, 0, u.w, u.h);
     cyclePixels(img.data, ramp, offset);
-    c.ctx.putImageData(img, 0, 0);
-    l.setCanvas(c.canvas, from.x, from.y);
+    out.ctx.putImageData(img, 0, 0);
+    l.setCanvas(out.canvas, u.x, u.y);
     return;
   }
-  const own = { x: l.x, y: l.y, w: l.canvas.width, h: l.canvas.height };
-  const brought = intersect(sel.bounds, fromRect);
-  const u = union(own, brought) ?? own;
-  const out = createCanvas(u.w, u.h, true);
-  out.ctx.drawImage(l.canvas, own.x - u.x, own.y - u.y);
+  out.ctx.drawImage(l.canvas, 0, 0);
   const r = intersect(sel.bounds, u);
   if (r) {
     const img = out.ctx.getImageData(r.x - u.x, r.y - u.y, r.w, r.h);
