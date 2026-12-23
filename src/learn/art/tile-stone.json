@@ -5,22 +5,22 @@
   "layers": [
     { "name": "Stone", "cels": [
       [
-        "mhllbqmmhlbqhbqm",
-        "hbbbbbqhbbblbbbq",
-        "lbbbbsqlbbbbbbsq",
-        "bbbbbsqbbbbbbssq",
-        "qbsssqmqbssssqqm",
-        "mqqqqmmmqqqqqmmm",
-        "bqmmhlllbqmmhlll",
-        "bbqhbbbbbbqhbbbb",
-        "bsqbsbbbbsqbbbbb",
-        "sqmqqbsssqmqbsss",
-        "qmmmmqqqqmmmqqqq",
-        "lllbqmmhlllbqmmh",
-        "bbbbbqhbbbbbbqhb",
-        "bbbbsqbbsbbbsqbb",
-        "ssssqmqbqbssqmqb",
-        "qqqqmmmqmqqqmmmq"
+        "bqmmhllbqmmhllll",
+        "bsqlbbbbsqlbbbbb",
+        "bsqbbbbbsqbbbbbb",
+        "bsqbbbbbsqbbbbbb",
+        "sqqqssssqqqsssss",
+        "qqmmqqqqqmmqqqqq",
+        "mmhllbqmmhllllbq",
+        "qlbbbbsqlbbbbbbs",
+        "qbbbbbsqbbbbbbbs",
+        "qqssssqqqssssssq",
+        "mmqqqqqmmqqqqqqq",
+        "llbqmmhlllbqmmhl",
+        "bbbsqlbbbbbsqlbb",
+        "bbbsqbbbbbbsqbbb",
+        "sssqqqsssssqqqss",
+        "qqqqmmqqqqqqmmqq"
       ]
     ] }
   ]

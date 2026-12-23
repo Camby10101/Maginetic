@@ -1,26 +1,26 @@
 {
   "title": "Tile: dirt",
   "w": 16, "h": 16,
-  "palette": { "k": "#7a3045", "d": "#9e4539", "b": "#cd683d", "l": "#e6904e", "h": "#fbb954" },
+  "palette": { "k": "#7a3045", "d": "#9e4539", "b": "#cd683d", "l": "#e6904e" },
   "layers": [
     { "name": "Dirt", "cels": [
       [
-        "bbbbbdbbbbbbbbbb",
-        "bblllbbbbbbbbbbb",
-        "blbbbdbbbbbbbbbb",
-        "bbdddbbbbbbllbbb",
-        "bbbbbbbbbblbbdbb",
-        "bbbbbbbbbbbddbbb",
-        "bbbbbbhlbbbbbbbb",
-        "bbbbbhlldbbbbbbb",
-        "bbbbblddkbbbbllb",
-        "bbbbbbkkbbbbbbbd",
         "bbbbbbbbbbbbbbdb",
-        "bhlbbbbbbbbbbbbb",
-        "bldkbbbbblllbbbb",
-        "bbkbbbbblbbbdbbb",
-        "bbbbllbbbdddbbbb",
-        "bbbbbbdbbbbbbbbb"
+        "bbbbbbbbbllbbbbb",
+        "bbllbbbbbbddbbbb",
+        "bbldkbbbbbbbbbbb",
+        "bbbkbbbbbbbbbbbb",
+        "bbbbbbbbbbbbblbb",
+        "bbbbbdddbbbblddb",
+        "bbbbbbbbbbbbbkbb",
+        "bblbbbbbbbbbbbbb",
+        "bddbbbbbblbbbbbd",
+        "bbbbbbbbbbbbbbbb",
+        "bbbbbbllbbbbbbbb",
+        "bbbbbbldkbbbllbb",
+        "bbbbbbbkbbbbbddb",
+        "dddbbbbbbbbbbbbb",
+        "bbblbbbbbbbbbbbb"
       ]
     ] }
   ]

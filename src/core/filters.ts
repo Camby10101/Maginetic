@@ -796,7 +796,7 @@ export const FILTERS: FilterDef[] = [
     id: 'outline',
     label: 'Outline',
     group: 'Pixel Art',
-    defaults: () => ({ width: 1, corners: true, position: 'outside', color: 'fg', custom: '#000000' }),
+    defaults: () => ({ width: 1, corners: false, position: 'outside', color: 'fg', custom: '#000000' }),
     controls: [
       { type: 'slider', key: 'width', label: 'Width', min: 1, max: 16, unit: 'px' },
       { type: 'check', key: 'corners', label: 'Include corners (8 directions)' },
