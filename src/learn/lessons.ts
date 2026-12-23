@@ -353,7 +353,7 @@ export const LESSONS: Lesson[] = [
       {
         title: 'Clean lines',
         text: [
-          'Draw the lines over the silhouette: the outer edge, then the lines between parts, such as the hair against the face and the arm against the body. Use the clean slopes from **Lines and curves**, and no doubled pixels.',
+          'Draw the lines over the silhouette: the outer edge, then the lines between parts, such as the hair against the face and the arm against the body. Use the clean slopes from **Clean lines and curves**, and no doubled pixels.',
         ],
         figures: [
           { art: 'hero-stage-1-silhouette', caption: 'Before' },
@@ -527,7 +527,7 @@ export const LESSONS: Lesson[] = [
       {
         title: 'A spinning coin',
         text: [
-          'A spin is a few frames of the coin getting narrower, edge-on and wider again. Keep the highlight in the same place on each frame, so the coin seems to turn under a still light.',
+          'A spin is a few frames of the coin getting narrower, edge-on and wider again. Keep the highlight in the same place on each frame that shows the face, so the coin seems to turn under a still light.',
         ],
         figures: [
           { art: 'item-coin', play: true, caption: 'Spinning' },
@@ -570,12 +570,12 @@ export const LESSONS: Lesson[] = [
         title: 'Break the pattern',
         text: [
           'One tile repeated too often makes the grid obvious. Draw a few variants of the same tile, with flowers, stones or cracks, and mix them in now and then.',
-          'Avoid single bright details that stand out: they repeat in a pattern the eye picks up straight away.',
+          'Keep single bright details out of the main tile: repeated, they make a pattern the eye picks up straight away.',
         ],
         figures: [
           { art: 'tile-grass', caption: 'Grass' },
           { art: 'tile-grass-flowers', caption: 'A variant' },
-          { art: 'tile-dirt', caption: 'Dirt' },
+          { art: 'tile-dirt', caption: 'Another tile' },
         ],
       },
       {
@@ -602,7 +602,7 @@ export const LESSONS: Lesson[] = [
         title: 'Layers of depth',
         text: [
           'A side-scrolling background is a few layers that scroll at different speeds: **parallax**. The far layers move slowest, so the scene seems deep.',
-          'Air between you and far things makes them paler, bluer, lower in contrast and less detailed. Near things have stronger colour, more contrast and sharper detail.',
+          'Air between you and far things makes them paler, bluer, lower in contrast and less detailed. Near things have more contrast and sharper detail, and the nearest layer the strongest colour.',
         ],
         figures: [
           { art: 'scene-forest', only: ['Sky', 'Far hills'], caption: 'The far layers' },
