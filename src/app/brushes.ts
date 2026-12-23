@@ -98,7 +98,7 @@ export function paintKey(set: BrushSet, fg: RGB): string {
   return `ramp:${toHex(fg)}:${hit ? ramps.ramps[hit.ramp].map(toHex).join('') : 'free'}`;
 }
 
-/** The brush, pencil and eraser options show the brush, and its outline follows the pointer: tell them. */
+/** The brush, pencil, spray and eraser options show the brush, and its outline follows the pointer: tell them. */
 function changed() {
   saveSettings();
   const app = appRef;
@@ -416,7 +416,7 @@ export async function deleteBrushSet(id: string) {
 
 /**
  * Edit › Define Brush from Selection: the selected pixels of the active layer, trimmed to what shows, become a
- * brush in "My Brushes" that the brush, pencil and eraser paint with straight away.
+ * brush in "My Brushes" that the brush, pencil, spray and eraser paint with straight away.
  */
 export async function defineBrush(app: App) {
   const d = app.doc;
@@ -459,5 +459,5 @@ export async function defineBrush(app: App) {
   void runCommand('select.deselect');
   if (!BRUSH_TOOLS.includes(app.tool.id)) app.setTool(app.groupTool.brush ?? 'brush');
   changed();
-  toast(`Made ${brush.name} (${r.w} × ${r.h}). The brush, pencil and eraser now paint with it.`);
+  toast(`Made ${brush.name} (${r.w} × ${r.h}). The brush, pencil, spray and eraser now paint with it.`);
 }

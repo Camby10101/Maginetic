@@ -470,7 +470,8 @@ export class SwatchesPanel implements PanelContent {
     resetRamps(settings.palette);
     this.render();
     this.app.events.emit('settings', undefined);
-    toast(`Found ${currentRamps().length} ramps in the palette`, 'ok');
+    const n = currentRamps().length;
+    toast(`Found ${n} ${n === 1 ? 'ramp' : 'ramps'} in the palette`, 'ok');
   }
 
   private sort(by: 'hue' | 'value') {
