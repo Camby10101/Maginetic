@@ -210,7 +210,8 @@ class CurvesEditor {
   el: HTMLDivElement;
   private canvas: HTMLCanvasElement;
   private channel: Dropdown<string>;
-  private readout: HTMLSpanElement;
+  private inField: NumberField;
+  private outField: NumberField;
   private selected = -1;
   private hover: [number, number] | null = null;
   static SIZE = 256;
@@ -221,7 +222,11 @@ class CurvesEditor {
       this.selected = -1;
       this.draw();
     }, 100);
-    this.readout = h('span', { class: 'cv-readout' });
+    // the selected point's values, typed (sums work too); with none selected they follow the pointer
+    this.inField = new NumberField({ min: 0, max: 255, value: 0, width: 46, onChange: (v) => this.movePoint(v, null) });
+    this.outField = new NumberField({ min: 0, max: 255, value: 0, width: 46, onChange: (v) => this.movePoint(null, v) });
+    this.inField.el.dataset.tip = 'Input level of the selected point';
+    this.outField.el.dataset.tip = 'Output level of the selected point';
     const reset = h('button', { class: 'btn small', type: 'button', dataset: { tip: 'Reset this channel' } }, 'Reset Channel');
     reset.addEventListener('click', () => {
       p[this.key] = [[0, 0], [255, 255]];
@@ -235,7 +240,8 @@ class CurvesEditor {
       { class: 'curves-editor' },
       h('div', { class: 'lv-row' }, h('span', { class: 'opt-label' }, 'Channel'), this.channel.el, h('span', { class: 'grow' }), reset),
       this.canvas,
-      h('div', { class: 'cv-foot' }, this.readout, h('span', { class: 'form-hint' }, 'Click to add a point · drag a point off the graph to remove it')),
+      h('div', { class: 'cv-foot' }, h('span', { class: 'opt-label' }, 'Input'), this.inField.el, h('span', { class: 'opt-label' }, 'Output'), this.outField.el),
+      h('div', { class: 'form-hint' }, 'Click to add a point · drag a point off the graph to remove it'),
     );
     this.canvas.addEventListener('pointerdown', (e) => this.down(e));
     this.canvas.addEventListener('pointermove', (e) => {
@@ -318,8 +324,25 @@ class CurvesEditor {
   }
 
   private updateReadout() {
-    const p = this.selected >= 0 ? this.pts[this.selected] : this.hover;
-    this.readout.textContent = p ? `Input ${p[0]}   Output ${p[1]}` : '';
+    const sel = this.selected >= 0 ? this.pts[this.selected] : undefined;
+    const p = sel ?? this.hover;
+    for (const [f, v] of [[this.inField, p?.[0]], [this.outField, p?.[1]]] as const) {
+      f.el.disabled = !sel;
+      if (v === undefined) f.el.value = '';
+      else f.set(v);
+    }
+  }
+
+  /** Moves the selected point to typed values (its input stays between its neighbours'). */
+  private movePoint(x: number | null, y: number | null) {
+    const list = this.pts;
+    const i = this.selected;
+    const point = list[i];
+    if (!point) return;
+    if (x !== null) point[0] = clamp(Math.round(x), i > 0 ? list[i - 1][0] + 1 : 0, i < list.length - 1 ? list[i + 1][0] - 1 : 255);
+    if (y !== null) point[1] = clamp(Math.round(y), 0, 255);
+    this.draw();
+    this.onChange();
   }
 
   draw() {
