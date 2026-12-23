@@ -54,6 +54,7 @@ const EXTRA_KEYS: { label: string; key: string }[] = [
   { label: 'Next tool in a group', key: 'Shift+letter' },
   { label: 'Nudge (Move tool)', key: 'Arrows' },
   { label: 'Apply / cancel transform or crop', key: 'Enter / Esc' },
+  { label: 'Finish / drop a polygon or curve', key: 'Enter / Esc' },
 ];
 
 /** The timeline's mouse actions, listed with the animation keys. */

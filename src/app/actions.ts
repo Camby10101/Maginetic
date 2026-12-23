@@ -63,6 +63,7 @@ import { toggleTileIso } from '../ui/dialogs/prefs';
 import { goFrame, player, selectedFrames, selectFrames, stepFrame, timelineShown } from './animation';
 import { app } from './app';
 import { applyAppearance, THEMES } from './appearance';
+import { defineBrush, hasCustomBrush, orientBrush } from './brushes';
 import { copy, cut, paste, pasteNewDocument, placeImage } from './clipboard';
 import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
@@ -290,6 +291,10 @@ const SYMMETRY: { id: Symmetry; label: string }[] = [
   { id: 'vertical', label: 'Mirror Left / Right' },
   { id: 'horizontal', label: 'Mirror Top / Bottom' },
   { id: 'both', label: 'Four-way' },
+  { id: 'diagonal', label: 'Mirror Top Right / Bottom Left' },
+  { id: 'antidiagonal', label: 'Mirror Top Left / Bottom Right' },
+  { id: 'diagonals', label: 'Both Diagonals' },
+  { id: 'eight', label: 'Eight-way' },
 ];
 
 // ---------- commands ----------
@@ -335,6 +340,10 @@ export function registerCommands() {
     { id: 'edit.fillFgKeep', label: 'Fill with Foreground (Keep Transparency)', key: 'Alt+Shift+Backspace', enabled: hasDoc, run: fillWith('fg', true) },
     { id: 'edit.fillBgKeep', label: 'Fill with Background (Keep Transparency)', key: 'Mod+Shift+Backspace', enabled: hasDoc, run: fillWith('bg', true) },
     { id: 'edit.stroke', label: 'Stroke…', icon: 'stroke-rect', enabled: hasSel, run: () => strokeDialog() },
+    { id: 'edit.defineBrush', label: 'Define Brush from Selection', key: 'Mod+Alt+B', icon: 'brush', enabled: hasSel, run: () => defineBrush(app) },
+    { id: 'brush.flipH', label: 'Flip Brush Horizontally', key: 'Shift+X', icon: 'flip-h', enabled: hasCustomBrush, run: () => orientBrush(app, 'h') },
+    { id: 'brush.flipV', label: 'Flip Brush Vertically', key: 'Shift+Y', icon: 'flip-v', enabled: hasCustomBrush, run: () => orientBrush(app, 'v') },
+    { id: 'brush.turn', label: 'Rotate Brush 90° Clockwise', key: 'Shift+Q', icon: 'rotate-cw', enabled: hasCustomBrush, run: () => orientBrush(app, 'turn') },
     { id: 'edit.freeTransform', label: 'Free Transform', key: 'Mod+T', icon: 'transform', enabled: () => rasterActive() && app.tool.id !== 'transform', run: freeTransform },
     { id: 'layer.flipH', label: 'Flip Horizontal', icon: 'flip-h', enabled: rasterActive, run: rasterOp((d, l) => flipLayer(d, l, 'h')) },
     { id: 'layer.flipV', label: 'Flip Vertical', icon: 'flip-v', enabled: rasterActive, run: rasterOp((d, l) => flipLayer(d, l, 'v')) },
@@ -889,6 +898,7 @@ export const MENUS: MenuDef[] = [
       item('edit.fillFg'),
       item('edit.fillBg'),
       item('edit.stroke'),
+      item('edit.defineBrush'),
       sep,
       item('edit.freeTransform'),
       {

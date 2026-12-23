@@ -11,6 +11,7 @@ import { Emitter } from '../core/events';
 import { isRaster } from '../core/layer';
 import { clamp, union, type Rect } from '../core/geom';
 import { isoGridLines } from '../core/snap';
+import { symmetryAxes } from '../core/symmetry';
 import { LUMA_MATRIX, matrixPrim, svgFilter } from '../core/svgfilters';
 import type { ToolPointer } from '../tools/tool';
 import { cssVar, h } from '../ui/dom';
@@ -835,18 +836,31 @@ export class CanvasView {
     ctx.setLineDash([6, 4]);
     ctx.lineWidth = 1;
     const a = this.toScreen(d.width / 2, d.height / 2);
+    const axes = symmetryAxes(sym);
     ctx.beginPath();
-    if (sym === 'vertical' || sym === 'both') {
+    if (axes.vertical) {
       const x = Math.round(a.x) + 0.5;
       const t = this.toScreen(0, 0).y;
       const b = this.toScreen(0, d.height).y;
       ctx.moveTo(x, t);
       ctx.lineTo(x, b);
     }
-    if (sym === 'horizontal' || sym === 'both') {
+    if (axes.horizontal) {
       const y = Math.round(a.y) + 0.5;
       ctx.moveTo(this.toScreen(0, 0).x, y);
       ctx.lineTo(this.toScreen(d.width, 0).x, y);
+    }
+    // the diagonal axes run at 45° through the center, as far as the canvas reaches
+    const m = Math.min(d.width, d.height) / 2;
+    for (const [on, dir] of [
+      [axes.diagonal, 1],
+      [axes.antidiagonal, -1],
+    ] as const) {
+      if (!on) continue;
+      const p = this.toScreen(d.width / 2 - m, d.height / 2 - m * dir);
+      const q = this.toScreen(d.width / 2 + m, d.height / 2 + m * dir);
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
     }
     ctx.stroke();
     ctx.restore();
@@ -859,7 +873,16 @@ export class CanvasView {
     const { x, y } = this.pointer;
     ctx.save();
     ctx.lineWidth = 1;
-    if (tool.brushSquare()) {
+    const stamp = tool.brushRect(x, y);
+    if (stamp) {
+      // a custom brush: the box it fills
+      const s = this.toScreen(stamp.x, stamp.y);
+      const r = { x: Math.round(s.x) + 0.5, y: Math.round(s.y) + 0.5, w: Math.round(stamp.w * z), h: Math.round(stamp.h * z) };
+      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+      ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
+      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+      ctx.strokeRect(r.x, r.y, r.w, r.h);
+    } else if (tool.brushSquare()) {
       const n = Math.max(1, Math.round(size));
       const px = Math.floor(x) - Math.floor((n - 1) / 2);
       const py = Math.floor(y) - Math.floor((n - 1) / 2);

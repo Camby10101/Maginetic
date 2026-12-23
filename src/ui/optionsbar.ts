@@ -12,6 +12,10 @@ const SYMMETRY: { value: Symmetry; label: string }[] = [
   { value: 'vertical', label: 'Mirror Left / Right' },
   { value: 'horizontal', label: 'Mirror Top / Bottom' },
   { value: 'both', label: 'Four-way' },
+  { value: 'diagonal', label: 'Mirror Top Right / Bottom Left' },
+  { value: 'antidiagonal', label: 'Mirror Top Left / Bottom Right' },
+  { value: 'diagonals', label: 'Both Diagonals' },
+  { value: 'eight', label: 'Eight-way' },
 ];
 
 export class OptionsBar {

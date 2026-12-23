@@ -12,8 +12,12 @@ import { isRaster, maskOrigin, type Layer, type RasterLayer } from '../core/laye
 import { ditherOn, toRGBs } from '../core/palette';
 import { paletteShade } from '../core/ramp';
 import { cleanLine, evenLinePoints, lineRatioLabel } from '../core/snap';
+import { stampRectAt } from '../core/brushes';
+import { mirrorImages, mirrorRect, symmetryOrients } from '../core/symmetry';
 import { toast } from '../ui/feedback';
+import { brushPickerOpt } from '../ui/brushpicker';
 import type { CanvasView } from '../view/view';
+import { brushStampRect, currentStamp, previewStamp, type Stamp } from './stamp';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 // ---------- dabs ----------
@@ -73,6 +77,19 @@ function drawDab(ctx: CanvasRenderingContext2D, x: number, y: number, size: numb
   return { x: Math.floor(dx) - 1, y: Math.floor(dy) - 1, w: Math.ceil(w) + 3, h: Math.ceil(h) + 3 };
 }
 
+/** Puts a custom brush down for a dab, turned to match its symmetry image; returns the touched rect. */
+function stampDab(ctx: CanvasRenderingContext2D, stamp: Stamp, d: Dab): Rect {
+  const img = stamp.canvas(d.orient ?? 0);
+  const r = brushStampRect(d.x, d.y, img.width, img.height);
+  ctx.globalAlpha = clamp(d.alpha, 0, 1);
+  ctx.drawImage(img, r.x, r.y);
+  ctx.globalAlpha = 1;
+  return r;
+}
+
+/** Custom brushes and their outlines show the brush's shape alone on masks and for the eraser. */
+const BLACK: RGB = { r: 0, g: 0, b: 0 };
+
 const mod = (v: number, n: number) => ((v % n) + n) % n;
 
 /** Strokes wrap around the canvas edges while Tile Preview shows the copies (unless turned off). */
@@ -82,11 +99,7 @@ export function wrapPainting(doc: Doc): { w: number; h: number } | null {
 
 /** Mirrored copies of a point for symmetry painting. */
 export function mirrorPoints(x: number, y: number, sym: Symmetry, W: number, H: number): [number, number][] {
-  const pts: [number, number][] = [[x, y]];
-  if (sym === 'vertical' || sym === 'both') pts.push([W - x, y]);
-  if (sym === 'horizontal' || sym === 'both') pts.push([x, H - y]);
-  if (sym === 'both') pts.push([W - x, H - y]);
-  return pts;
+  return mirrorImages(x, y, sym, W, H).map((m) => [m.x, m.y]);
 }
 
 // ---------- stroke engine ----------
@@ -97,6 +110,8 @@ export interface Dab {
   size: number;
   alpha: number;
   pressure: number;
+  /** How the symmetry image this dab belongs to turns and flips it (an index into ORIENTS; 0 for the stroke itself). */
+  orient?: number;
 }
 
 interface EngineOpts {
@@ -112,6 +127,8 @@ interface EngineOpts {
   docH: number;
   /** Tile mode: dabs wrap around the canvas edges. */
   wrap?: boolean;
+  /** Moves each dab before it is mirrored (custom brushes keep their pixels on the pixel grid). */
+  snap?: (x: number, y: number) => [number, number];
 }
 
 /** Turns pointer samples into evenly spaced dabs. */
@@ -128,9 +145,10 @@ export class StrokeEngine {
     const alpha = this.o.alpha(p);
     const { docW: W, docH: H } = this.o;
     let r: Rect | null = null;
-    for (const [px, py] of mirrorPoints(x, y, this.o.symmetry, W, H)) {
+    if (this.o.snap) [x, y] = this.o.snap(x, y);
+    for (const { x: px, y: py, o: orient } of mirrorImages(x, y, this.o.symmetry, W, H)) {
       if (!this.o.wrap) {
-        r = union(r, this.o.stamp({ x: px, y: py, size, alpha, pressure: p }));
+        r = union(r, this.o.stamp({ x: px, y: py, size, alpha, pressure: p, orient }));
         continue;
       }
       // the dab, plus its copies on the far side of any edge it hangs over
@@ -139,7 +157,7 @@ export class StrokeEngine {
       const reach = size / 2 + 2;
       const xs = [wx, ...(wx < reach ? [wx + W] : []), ...(wx > W - reach ? [wx - W] : [])];
       const ys = [wy, ...(wy < reach ? [wy + H] : []), ...(wy > H - reach ? [wy - H] : [])];
-      for (const sx of xs) for (const sy of ys) r = union(r, this.o.stamp({ x: sx, y: sy, size, alpha, pressure: p }));
+      for (const sx of xs) for (const sy of ys) r = union(r, this.o.stamp({ x: sx, y: sy, size, alpha, pressure: p, orient }));
     }
     this.bounds = union(this.bounds, r);
     return r;
@@ -301,6 +319,8 @@ export abstract class BufferTool extends Tool {
 /** Size, opacity and pressure controls shared by soft brushes. */
 const sizeOpt = (max = 2500): OptSpec => ({ type: 'number', key: 'size', label: 'Size', min: 1, max, log: true, unit: 'px', tip: 'Brush size ( [ and ] )' });
 const pctOpt = (key: string, label: string, tip?: string): OptSpec => ({ type: 'number', key, label, min: 1, max: 100, unit: '%', tip });
+const TINT_OPT: OptSpec = { type: 'check', key: 'tint', label: 'Tint', tip: 'Paint the custom brush in the foreground color instead of its own colors' };
+const smoothOpt = (tip: string): OptSpec => ({ type: 'number', key: 'smoothing', label: 'Smooth', min: 0, max: 100, unit: '%', tip });
 
 export class BrushTool extends BufferTool {
   readonly id: string = 'brush';
@@ -309,26 +329,46 @@ export class BrushTool extends BufferTool {
   readonly group: string = 'brush';
   hint = 'Drag to paint. Shift-click draws a straight line. Alt picks a color. [ ] change size.';
   altPicks = true;
-  opts = toolOptions('brush', { size: 24, hardness: 80, opacity: 100, flow: 100, spacing: 12, smoothing: 15, pressureSize: true, pressureOpacity: false });
+  opts = toolOptions('brush', { size: 24, hardness: 80, opacity: 100, flow: 100, spacing: 12, smoothing: 15, pressureSize: true, pressureOpacity: false, tint: false });
   private engine: StrokeEngine | null = null;
 
   options(): OptSpec[] {
+    // a custom brush has its own size and edges
+    const custom = !!this.stamp();
     return [
-      sizeOpt(),
-      { type: 'number', key: 'hardness', label: 'Hardness', min: 0, max: 100, unit: '%' },
+      brushPickerOpt(this.app),
+      ...(custom ? [] : [sizeOpt(), { type: 'number', key: 'hardness', label: 'Hardness', min: 0, max: 100, unit: '%' } as OptSpec]),
       { type: 'sep' },
       pctOpt('opacity', 'Opacity', 'Maximum stroke opacity (keys 1–0)'),
       pctOpt('flow', 'Flow', 'How fast paint builds up'),
       { type: 'number', key: 'smoothing', label: 'Smooth', min: 0, max: 100, unit: '%', tip: 'Stroke smoothing' },
       { type: 'number', key: 'spacing', label: 'Spacing', min: 1, max: 200, unit: '%' },
       { type: 'sep' },
-      { type: 'toggle', key: 'pressureSize', icon: 'pressure', tip: 'Pen pressure controls size' },
+      ...(custom ? [] : [{ type: 'toggle', key: 'pressureSize', icon: 'pressure', tip: 'Pen pressure controls size' } as OptSpec]),
       { type: 'toggle', key: 'pressureOpacity', icon: 'alpha', tip: 'Pen pressure controls opacity' },
+      ...(custom && this.strokeMode() === 'paint' ? [TINT_OPT] : []),
     ];
   }
 
   brushSize() {
     return this.opts.size;
+  }
+
+  /** The custom brush this tool stamps, or null for its round tip. */
+  protected stamp(): Stamp | null {
+    const d = this.doc;
+    const flat = this.strokeMode() !== 'paint' || !!(d?.editMask && d.active?.mask);
+    return currentStamp(flat ? BLACK : this.opts.tint ? this.strokeColor() : null);
+  }
+
+  brushRect(x: number, y: number): Rect | null {
+    const s = this.stamp();
+    return s ? brushStampRect(x, y, s.w, s.h) : null;
+  }
+
+  overlay(ctx: CanvasRenderingContext2D, view: CanvasView) {
+    const s = !this.pressed && view.pointer.inside && !view.spaceDown && this.strokeMode() === 'paint' ? this.stamp() : null;
+    if (s) previewStamp(ctx, view, s, brushStampRect(view.pointer.x, view.pointer.y, s.w, s.h));
   }
 
   protected strokeMode(): StrokeLive['mode'] {
@@ -351,12 +391,19 @@ export class BrushTool extends BufferTool {
     const dabColor = this.tgt!.which === 'mask' ? '#000000' : toHex(color);
     const hard = this.opts.hardness / 100;
     const o = this.opts;
+    const stamp = this.stamp();
     this.engine = new StrokeEngine({
       spacing: o.spacing / 100,
       smoothing: o.smoothing / 100,
-      size: (pr) => o.size * (o.pressureSize ? Math.max(0.04, pr) : 1),
+      size: stamp ? () => Math.max(stamp.w, stamp.h) : (pr) => o.size * (o.pressureSize ? Math.max(0.04, pr) : 1),
       alpha: (pr) => (o.flow / 100) * (o.pressureOpacity ? pr : 1),
-      stamp: (d) => drawDab(this.buf!.ctx, d.x, d.y, d.size, hard, dabColor, d.alpha),
+      stamp: stamp ? (d) => stampDab(this.buf!.ctx, stamp, d) : (d) => drawDab(this.buf!.ctx, d.x, d.y, d.size, hard, dabColor, d.alpha),
+      snap: stamp
+        ? (x, y) => {
+            const r = brushStampRect(x, y, stamp.w, stamp.h);
+            return [r.x + stamp.w / 2, r.y + stamp.h / 2];
+          }
+        : undefined,
       symmetry: settings.symmetry,
       docW: doc.width,
       docH: doc.height,
@@ -418,6 +465,8 @@ export interface PlotterOptions {
   shadePalette?: RGB[] | null;
   /** Tile mode: pixels wrap around the canvas edges. */
   wrap?: { w: number; h: number } | null;
+  /** A custom brush, stamped in place of the square or round tip. */
+  stamp?: Stamp | null;
 }
 
 /** Plots single pixels with optional pixel-perfect corners, dithering and shading inks. */
@@ -503,7 +552,61 @@ export class PixelPlotter {
     this.touched(wx + f.w <= wrap.w && wy + f.h <= wrap.h ? { x: wx, y: wy, w: f.w, h: f.h } : { x: 0, y: 0, w: wrap.w, h: wrap.h });
   }
 
+  /** Puts a custom brush down on pixel (x, y), and its mirror images turned to match. */
+  private plotStamp(x: number, y: number, st: Stamp) {
+    const r = stampRectAt(x, y, st.w, st.h);
+    for (const o of symmetryOrients(settings.symmetry)) {
+      const m = mirrorRect(r, o, this.doc.width, this.doc.height);
+      this.stampOne(Math.round(m.x), Math.round(m.y), st, o);
+    }
+  }
+
+  private stampOne(x: number, y: number, st: Stamp, o: number) {
+    const ink = this.o.ink;
+    const ctx = this.ctx;
+    const wrap = this.o.wrap;
+    const p = st.pixels(o);
+    const f = { x, y, w: p.width, h: p.height };
+    if (ink === 'normal' && !wrap) {
+      ctx.drawImage(st.canvas(o), x, y);
+      this.touched(f);
+      return;
+    }
+    // dithered, shaded or wrapping: pixel by pixel, wherever the brush has paint
+    const level = DITHER_INKS[ink];
+    for (let yy = 0; yy < p.height; yy++) {
+      for (let xx = 0; xx < p.width; xx++) {
+        const i = (yy * p.width + xx) * 4;
+        const a = p.data[i + 3];
+        if (!a) continue;
+        let px = x + xx;
+        let py = y + yy;
+        if (wrap) {
+          px = mod(px, wrap.w);
+          py = mod(py, wrap.h);
+        }
+        if (level !== undefined && !ditherOn(level, px, py)) continue;
+        const own = `rgba(${p.data[i]},${p.data[i + 1]},${p.data[i + 2]},${(a / 255).toFixed(3)})`;
+        if (ink === 'lighten' || ink === 'darken') {
+          const c = this.shadeAt(px, py, ink === 'lighten' ? 1 : -1);
+          if (!c) continue;
+          ctx.fillStyle = c;
+        } else if (ink === 'dither2') {
+          ctx.fillStyle = ditherOn(0.5, px, py) ? own : (this.o.color2 ?? own);
+        } else {
+          ctx.fillStyle = own;
+        }
+        ctx.fillRect(px, py, 1, 1);
+      }
+    }
+    if (!wrap) return this.touched(f);
+    const wx = mod(f.x, wrap.w);
+    const wy = mod(f.y, wrap.h);
+    this.touched(wx + f.w <= wrap.w && wy + f.h <= wrap.h ? { x: wx, y: wy, w: f.w, h: f.h } : { x: 0, y: 0, w: wrap.w, h: wrap.h });
+  }
+
   private plot(x: number, y: number) {
+    if (this.o.stamp) return this.plotStamp(x, y, this.o.stamp);
     for (const [px, py] of mirrorPoints(x + 0.5, y + 0.5, settings.symmetry, this.doc.width, this.doc.height)) {
       const ix = Math.floor(px);
       const iy = Math.floor(py);
@@ -582,8 +685,10 @@ export class PencilTool extends BufferTool {
   readonly group = 'brush';
   hint = 'Hard-edged pixel painting. Shift-click draws a line, Ctrl+Shift-click a clean one (2:1, 3:1…). Pixel-perfect removes doubled corners.';
   altPicks = true;
-  opts = toolOptions('pencil', { size: 1, shape: 'square', opacity: 100, pixelPerfect: true, ink: 'normal', onPalette: false });
+  opts = toolOptions('pencil', { size: 1, shape: 'square', opacity: 100, pixelPerfect: true, ink: 'normal', onPalette: false, smoothing: 0, tint: false });
   private plotter: PixelPlotter | null = null;
+  /** The smoothed pointer position the stroke follows (see the Smooth option). */
+  private sm: { x: number; y: number } | null = null;
   /** A fresh plotter for this stroke's colour and ink (a line being dragged out is redrawn with a new one). */
   private newPlotter: (() => PixelPlotter) | null = null;
   /**
@@ -595,9 +700,16 @@ export class PencilTool extends BufferTool {
   private lastDoc: Doc | null = null;
 
   options(): OptSpec[] {
+    // a custom brush has its own size and shape
+    const custom = !!this.stamp();
     return [
-      { type: 'number', key: 'size', label: 'Size', min: 1, max: 128, unit: 'px', tip: 'Pencil size ( [ and ] )' },
-      { type: 'seg', key: 'shape', options: [{ value: 'square', label: 'Square', tip: 'Square tip' }, { value: 'round', label: 'Round', tip: 'Round tip' }] },
+      brushPickerOpt(this.app),
+      ...(custom
+        ? []
+        : ([
+            { type: 'number', key: 'size', label: 'Size', min: 1, max: 128, unit: 'px', tip: 'Pencil size ( [ and ] )' },
+            { type: 'seg', key: 'shape', options: [{ value: 'square', label: 'Square', tip: 'Square tip' }, { value: 'round', label: 'Round', tip: 'Round tip' }] },
+          ] as OptSpec[])),
       { type: 'sep' },
       pctOpt('opacity', 'Opacity'),
       { type: 'select', key: 'ink', label: 'Ink', tip: 'How the pencil puts pixels down', options: [
@@ -613,8 +725,21 @@ export class PencilTool extends BufferTool {
       ...(this.opts.ink === 'lighten' || this.opts.ink === 'darken'
         ? [{ type: 'check', key: 'onPalette', label: 'Use swatches', tip: 'Shade to the next darker or lighter color of the Swatches panel' } as OptSpec]
         : []),
-      { type: 'check', key: 'pixelPerfect', label: 'Pixel-perfect', tip: 'Removes L-shaped corners from 1px lines' },
+      custom ? TINT_OPT : { type: 'check', key: 'pixelPerfect', label: 'Pixel-perfect', tip: 'Removes L-shaped corners from 1px lines' },
+      smoothOpt('Steadies the stroke: it trails the pointer and smooths out wobbles'),
     ];
+  }
+
+  /** The custom brush this tool stamps, or null for its square or round tip. */
+  stamp(): Stamp | null {
+    const d = this.doc;
+    const flat = this.mode() !== 'paint' || !!(d?.editMask && d.active?.mask);
+    return currentStamp(flat ? BLACK : this.opts.tint ? this.colorFor() : null);
+  }
+
+  brushRect(x: number, y: number): Rect | null {
+    const s = this.stamp();
+    return s ? stampRectAt(Math.floor(x), Math.floor(y), s.w, s.h) : null;
   }
 
   optionChanged(key: string) {
@@ -655,19 +780,22 @@ export class PencilTool extends BufferTool {
     const mask = this.tgt!.which === 'mask';
     const hex = mask ? '#000000' : toHex(color);
     const ink = this.mode() === 'erase' ? 'normal' : this.opts.ink;
+    const stamp = this.stamp();
     const opts: PlotterOptions = {
       size: this.opts.size,
       shape: this.opts.shape,
-      pixelPerfect: this.opts.pixelPerfect,
+      pixelPerfect: this.opts.pixelPerfect && !stamp,
       ink,
       // on a mask the two colours are both "paint": the pattern alone decides
       color2: mask ? undefined : toHex(this.app.bg),
       shadePalette: this.opts.onPalette ? toRGBs(currentSwatches()) : null,
       wrap: wrapPainting(doc),
+      stamp,
     };
     const ctx = this.buf!.ctx;
     this.newPlotter = () => new PixelPlotter(ctx, opts, hex, doc, (r) => this.touched(r), shade);
     this.plotter = this.newPlotter();
+    this.sm = { x: p.x, y: p.y };
     const x = Math.floor(p.x);
     const y = Math.floor(p.y);
     if (p.shift && this.lastEnd && this.lastDoc === doc) {
@@ -704,9 +832,16 @@ export class PencilTool extends BufferTool {
 
   move(p: ToolPointer) {
     if (!this.plotter || !this.live) return;
+    const l = this.line;
+    if (!l && this.sm) {
+      // smoothing: the stroke closes only part of the gap to the pointer each time
+      const k = 1 - ((this.opts.smoothing ?? 0) / 100) * 0.88;
+      this.sm.x += (p.x - this.sm.x) * k;
+      this.sm.y += (p.y - this.sm.y) * k;
+      p = { ...p, x: this.sm.x, y: this.sm.y };
+    }
     const x = Math.floor(p.x);
     const y = Math.floor(p.y);
-    const l = this.line;
     if (l) {
       if (x === l.x && y === l.y && p.ctrl === l.snap) return;
       Object.assign(l, { x, y, snap: p.ctrl });
@@ -716,8 +851,11 @@ export class PencilTool extends BufferTool {
     this.plotter.lineTo(x, y);
   }
 
-  up() {
+  up(p?: ToolPointer) {
     if (!this.plotter || !this.live) return;
+    // a smoothed stroke catches up with the pointer where it was let go
+    if (p && !this.line && this.opts.smoothing > 0) this.plotter.lineTo(Math.floor(p.x), Math.floor(p.y));
+    this.sm = null;
     this.lastEnd = this.plotter.last;
     this.lastDoc = this.doc;
     this.plotter = null;
@@ -753,8 +891,10 @@ export class PencilTool extends BufferTool {
     return false;
   }
 
-  overlay(_ctx: CanvasRenderingContext2D, view: CanvasView) {
+  overlay(ctx: CanvasRenderingContext2D, view: CanvasView) {
     if (this.line?.ratio && this.pressed && this.live) view.showCursorLabel(this.line.ratio);
+    const s = !this.pressed && view.pointer.inside && !view.spaceDown && this.mode() === 'paint' ? this.stamp() : null;
+    if (s) previewStamp(ctx, view, s, stampRectAt(Math.floor(view.pointer.x), Math.floor(view.pointer.y), s.w, s.h));
   }
 }
 
@@ -767,12 +907,14 @@ export class EraserTool extends BrushTool {
   readonly group = 'eraser';
   hint = 'Drag to erase to transparency. On a mask it paints the background color.';
   altPicks = false;
-  opts = toolOptions('eraser', { size: 40, hardness: 70, opacity: 100, flow: 100, spacing: 12, smoothing: 10, pressureSize: true, pressureOpacity: false, mode: 'brush' });
+  opts = toolOptions('eraser', { size: 40, hardness: 70, opacity: 100, flow: 100, spacing: 12, smoothing: 10, pressureSize: true, pressureOpacity: false, mode: 'brush', tint: false });
   private pencil: PencilTool;
 
   constructor(app: App) {
     super(app);
     this.pencil = new PencilTool(app);
+    // it only ever erases, so it never previews a custom brush in colour
+    (this.pencil as unknown as { mode: () => string }).mode = () => 'erase';
   }
 
   options(): OptSpec[] {
@@ -786,6 +928,10 @@ export class EraserTool extends BrushTool {
 
   brushSquare() {
     return this.opts.mode === 'pencil';
+  }
+
+  brushRect(x: number, y: number): Rect | null {
+    return this.opts.mode === 'pencil' ? this.pencil.brushRect(x, y) : super.brushRect(x, y);
   }
 
   protected strokeMode(): StrokeLive['mode'] {
@@ -822,7 +968,7 @@ export class EraserTool extends BrushTool {
   up(p: ToolPointer) {
     if (this.opts.mode === 'pencil') {
       this.pencil.pressed = false;
-      this.pencil.up();
+      this.pencil.up(p);
     } else super.up(p);
   }
 

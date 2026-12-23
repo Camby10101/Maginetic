@@ -2,10 +2,11 @@
 import { ASCII } from '../io/bmfont';
 import { debounce } from '../core/events';
 import { paletteById } from '../core/palette';
+import type { SavedBrush } from '../core/brushes';
 import type { CharacterView } from './character';
 
 export type ThemeId = 'studio' | 'retro' | 'mono' | 'neon';
-export type Symmetry = 'off' | 'vertical' | 'horizontal' | 'both';
+export type Symmetry = 'off' | 'vertical' | 'horizontal' | 'both' | 'diagonal' | 'antidiagonal' | 'diagonals' | 'eight';
 
 export interface RecentFile {
   path: string;
@@ -59,6 +60,10 @@ export interface Settings {
   gif: { scale: number; loop: boolean; format: 'gif' | 'apng' };
   /** Strokes wrap around the canvas edges while Tile Preview is on. */
   wrapPaint: boolean;
+  /** Custom brushes made with Edit › Define Brush from Selection. */
+  brushes: SavedBrush[];
+  /** What the brush, pencil and eraser paint with: a custom brush's id ('' for their own tips) and how it is turned. */
+  brush: { id: string; orient: number };
   /** The Preview panel: zoom (0 = fit) and whether it plays. */
   preview: { zoom: number; playing: boolean };
   /** Last used PNG sequence options: scale, file names by tag or numbered, first number. */
@@ -111,6 +116,8 @@ export const DEFAULT_SETTINGS: Settings = {
   sheet: { layout: 'horizontal', columns: 0, spacing: 0, border: 0, scale: 1, data: 'hash', normals: false, trim: true, merge: true, extrude: 0 },
   gif: { scale: 1, loop: true, format: 'gif' },
   wrapPaint: true,
+  brushes: [],
+  brush: { id: '', orient: 0 },
   preview: { zoom: 0, playing: true },
   seq: { scale: 1, names: 'tag', start: 0 },
   tiled: { flips: true, layers: 'merged' },

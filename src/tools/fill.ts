@@ -7,11 +7,13 @@ import { floodMask, layerPixelsDocSpace, maskToCanvas } from '../core/floodfill'
 import { intersect, snapOut, type Point, type Rect } from '../core/geom';
 import { maskOrigin, RasterLayer } from '../core/layer';
 import { evenLinePoints, lineRatioLabel, snapPixelLine } from '../core/snap';
+import { roundRectRing, roundRectSpans } from '../core/shapes';
 import { svgFilter } from '../core/svgfilters';
 import { pixelCursor } from '../view/cursors';
 import type { CanvasView } from '../view/view';
 import { ditherOn } from '../core/palette';
 import { BufferTool, wrapPainting } from './paint';
+import { mirrorTarget } from './shapes';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 export const BAYER8 = [
@@ -448,7 +450,7 @@ export class ShapeTool extends BufferTool {
   readonly group = 'shape';
   hint = 'Drag to draw. Shift constrains, Alt draws from the center.';
   brushCursor = false;
-  paints = false;
+  paints = true;
   altPicks = false;
   cursor = 'crosshair';
   private a: Point | null = null;
@@ -464,7 +466,7 @@ export class ShapeTool extends BufferTool {
     this.id = `shape-${kind}`;
     this.name = kind === 'rect' ? 'Rectangle' : kind === 'ellipse' ? 'Ellipse' : 'Line';
     this.icon = this.id;
-    this.opts = toolOptions(this.id, { style: kind === 'line' ? 'stroke' : 'fill', width: kind === 'line' ? 3 : 2, antialias: true, opacity: 100, newLayer: false });
+    this.opts = toolOptions(this.id, { style: kind === 'line' ? 'stroke' : 'fill', width: kind === 'line' ? 3 : 2, antialias: true, opacity: 100, newLayer: false, ...(kind === 'rect' ? { radius: 0 } : {}) });
     if (kind === 'line') this.hint = 'Drag to draw a line. Shift snaps it to 45°, or with Anti-alias off to clean pixel steps (2:1, 3:1…).';
   }
 
@@ -473,6 +475,7 @@ export class ShapeTool extends BufferTool {
     if (this.kind !== 'line') o.push({ type: 'select', key: 'style', label: 'Style', options: [{ value: 'fill', label: 'Fill' }, { value: 'stroke', label: 'Outline' }, { value: 'both', label: 'Fill + outline' }], width: 120 });
     // the outline width only matters when there is an outline
     if (this.kind === 'line' || this.opts.style !== 'fill') o.push({ type: 'number', key: 'width', label: this.kind === 'line' ? 'Weight' : 'Outline', min: 1, max: 500, unit: 'px' });
+    if (this.kind === 'rect') o.push({ type: 'number', key: 'radius', label: 'Radius', min: 0, max: 500, unit: 'px', tip: 'Rounds the corners' });
     o.push(
       { type: 'number', key: 'opacity', label: 'Opacity', min: 1, max: 100, unit: '%' },
       { type: 'sep' },
@@ -543,8 +546,11 @@ export class ShapeTool extends BufferTool {
     const g = this.geom();
     const doc = this.doc;
     if (!g || !doc || !this.buf) return;
-    const ctx = this.buf.ctx;
-    if (this.last) ctx.clearRect(this.last.x, this.last.y, this.last.w, this.last.h);
+    const buf = this.buf.ctx;
+    if (this.last) buf.clearRect(this.last.x, this.last.y, this.last.w, this.last.h);
+    // with symmetry on the shape is drawn aside, then copied in once for each mirror image
+    const mirror = mirrorTarget(doc);
+    const ctx = mirror ? mirror.ctx : buf;
     const fg = this.tgt!.which === 'mask' ? '#000000' : toHex(this.app.fg);
     const bg = this.tgt!.which === 'mask' ? '#000000' : toHex(this.app.bg);
     const w = this.opts.width;
@@ -572,6 +578,8 @@ export class ShapeTool extends BufferTool {
         this.pixelLine(ctx, evenLinePoints(g.x0, g.y0, g.x1, g.y1), Math.max(1, Math.round(w)), strokeCol);
         this.ratio = lineRatioLabel(g.x1 - g.x0, g.y1 - g.y0);
       }
+    } else if (this.kind === 'rect' && this.opts.radius > 0) {
+      this.roundRect(ctx, rx0, ry0, aa ? rw : rw + 1, aa ? rh : rh + 1, style, fillCol, strokeCol, w, aa);
     } else if (this.kind === 'rect') {
       // pixel shapes include the end pixel, smooth shapes span the drag exactly
       const x = rx0;
@@ -617,8 +625,39 @@ export class ShapeTool extends BufferTool {
       }
     }
     bounds = intersect(bounds, doc.rect) ?? bounds;
+    if (mirror) bounds = intersect(mirror.apply(buf, bounds), doc.rect) ?? bounds;
     this.touched(union2(this.last, bounds));
     this.last = bounds;
+  }
+
+  /** A rectangle with rounded corners: smooth, or in whole pixels with clean 1 px outlines. */
+  private roundRect(ctx: Ctx, x: number, y: number, W: number, H: number, style: string, fillCol: string, strokeCol: string, w: number, aa: boolean) {
+    const r = this.opts.radius as number;
+    if (aa) {
+      const rr = Math.min(r, W / 2, H / 2);
+      const t = Math.min(w, W / 2, H / 2);
+      if (style !== 'stroke') {
+        ctx.fillStyle = fillCol;
+        ctx.beginPath();
+        ctx.roundRect(x, y, W, H, rr);
+        ctx.fill();
+      }
+      if (style !== 'fill') {
+        // the outline stays inside the box, like the square-cornered one
+        ctx.fillStyle = strokeCol;
+        ctx.beginPath();
+        ctx.roundRect(x, y, W, H, rr);
+        if (W - 2 * t > 0 && H - 2 * t > 0) ctx.roundRect(x + t, y + t, W - 2 * t, H - 2 * t, Math.max(0, rr - t));
+        ctx.fill('evenodd');
+      }
+      return;
+    }
+    const spans = (list: { y: number; x0: number; x1: number }[], col: string) => {
+      ctx.fillStyle = col;
+      for (const s of list) ctx.fillRect(x + s.x0, y + s.y, s.x1 - s.x0, 1);
+    };
+    if (style !== 'stroke') spans(roundRectSpans(W, H, r), fillCol);
+    if (style !== 'fill') spans(roundRectRing(W, H, r, Math.max(1, Math.round(w))), strokeCol);
   }
 
   /** Filled (ring = 0) or outlined pixel ellipse inside the box. */

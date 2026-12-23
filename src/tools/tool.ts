@@ -1,5 +1,6 @@
 import type { App } from '../app/app';
 import type { Doc } from '../core/doc';
+import type { Rect } from '../core/geom';
 import type { CanvasView } from '../view/view';
 
 /** A pointer sample in document coordinates. */
@@ -110,6 +111,10 @@ export abstract class Tool {
   /** Pixel tools show a square, pixel-aligned cursor. */
   brushSquare(): boolean {
     return false;
+  }
+  /** Where a custom brush would land for a pointer at (x, y), outlined in place of the round or square cursor. */
+  brushRect(_x: number, _y: number): Rect | null {
+    return null;
   }
 
   /** Called when an option changed from the options bar. */

@@ -6,6 +6,7 @@ import { EyedropperTool, HandTool, ZoomTool } from './nav';
 import { BrushTool, CloneTool, EraserTool, HealTool, PencilTool, SpotHealTool } from './paint';
 import { BlurTool, BurnTool, DodgeTool, SharpenTool, SmudgeTool, SpongeTool } from './retouch';
 import { LassoTool, MarqueeTool, WandTool } from './select';
+import { ContourTool, CurveTool, PolygonTool } from './shapes';
 import { TextTool } from './text';
 import type { Tool } from './tool';
 import { CropTool, TransformTool } from './transform';
@@ -35,7 +36,7 @@ export const TOOLBOX: (ToolGroup | null)[] = [
   { id: 'dodge', key: 'O', tools: ['dodge', 'burn', 'sponge'] },
   null,
   { id: 'text', key: 'T', tools: ['text'] },
-  { id: 'shape', key: 'U', tools: ['shape-rect', 'shape-ellipse', 'shape-line'] },
+  { id: 'shape', key: 'U', tools: ['shape-rect', 'shape-ellipse', 'shape-line', 'shape-polygon', 'shape-curve', 'shape-contour'] },
   null,
   { id: 'hand', key: 'H', tools: ['hand'] },
   { id: 'zoom', key: 'Z', tools: ['zoom'] },
@@ -75,6 +76,9 @@ export function createTools(app: App): Tool[] {
     new ShapeTool(app, 'rect'),
     new ShapeTool(app, 'ellipse'),
     new ShapeTool(app, 'line'),
+    new PolygonTool(app),
+    new CurveTool(app),
+    new ContourTool(app),
     new HandTool(app),
     new ZoomTool(app),
     new TransformTool(app),
