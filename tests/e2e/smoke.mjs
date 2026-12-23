@@ -169,18 +169,23 @@ async function coreFlow() {
   const { app, page } = await launch(profile);
 
   // The test copies an image, so the user's clipboard is saved first and put back right after.
-  const savedClipboard = await app.evaluate(async ({ clipboard }) => {
-    const out = [];
-    for (const it of await clipboard.read()) {
-      const entry = {};
-      for (const t of it.types) entry[t] = Buffer.from(await (await it.getType(t)).arrayBuffer()).toString('base64');
-      out.push(entry);
-    }
-    return out;
-  });
+  let savedClipboard = null;
+  try {
+    savedClipboard = await app.evaluate(async ({ clipboard }) => {
+      const out = [];
+      for (const it of await clipboard.read()) {
+        const entry = {};
+        for (const t of it.types) entry[t] = Buffer.from(await (await it.getType(t)).arrayBuffer()).toString('base64');
+        out.push(entry);
+      }
+      return out;
+    });
+  } catch {
+    // unreadable now (as when the screen is locked): then there is nothing to put back
+  }
   let clipboardRestored = false;
   const restoreClipboard = async () => {
-    if (clipboardRestored) return;
+    if (clipboardRestored || !savedClipboard) return;
     clipboardRestored = true;
     await app.evaluate(async ({ clipboard, ClipboardItem }, items) => {
       // what was there may hold nothing readable (a format Electron has no type for): that part can't come back
@@ -218,20 +223,34 @@ async function coreFlow() {
     await page.keyboard.press('Escape');
     await page.waitForSelector('.dialog', { state: 'detached' });
 
-    // Windows refuses every program the clipboard while the screen is locked: then only the internal one is tested
-    const clipboardOpen = await app.evaluate(({ clipboard }) => {
-      try {
-        clipboard.writeText('maginetic e2e');
-        return clipboard.readText() === 'maginetic e2e';
-      } catch {
-        return false;
-      }
-    });
+    // Windows refuses every program the clipboard while the screen is locked: then only the internal one is tested.
+    // Electron's clipboard calls give promises: each is awaited (a promise never equals the text, so the check was skipped).
+    const clipboardOpen =
+      !!savedClipboard &&
+      (await app.evaluate(async ({ clipboard }) => {
+        try {
+          await clipboard.writeText('maginetic e2e');
+          return (await clipboard.readText()) === 'maginetic e2e';
+        } catch {
+          return false;
+        }
+      }));
     await page.keyboard.press('Control+a');
     await page.keyboard.press('Control+c');
     await page.waitForTimeout(400);
     if (clipboardOpen) {
-      const types = await app.evaluate(async ({ clipboard }) => (await clipboard.read()).flatMap((i) => i.types));
+      // the image lands a moment after the key (made into a PNG, then handed to the main process): wait for it
+      let types = [];
+      await until(page, async () => {
+        types = await app.evaluate(async ({ clipboard }) => {
+          try {
+            return (await clipboard.read()).flatMap((i) => i.types);
+          } catch {
+            return [];
+          }
+        });
+        return types.some((t) => t.startsWith('image/'));
+      });
       check(types.some((t) => t.startsWith('image/')), `copy puts an image on the system clipboard (${types.join(', ')})`);
     } else skip('copy puts an image on the system clipboard', 'the system clipboard cannot be opened now, as when the screen is locked');
     const layers = (await pixelState(page)).layers;
