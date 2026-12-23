@@ -285,10 +285,10 @@ export const LESSONS: Lesson[] = [
         ],
       },
       {
-        title: 'Recolor an outline',
+        title: 'Recolour an outline',
         text: [
           'Pixel › Outline can colour an outline for you from the ramps in Swatches. **Colored** uses the darkest colour of the ramp next to each outline pixel. **Selective** goes a step lighter where the light falls, from the side set in **Light from**. Tick **Recolor existing outline** to recolour the outline a sprite already has instead of drawing a new one.',
-          'Look the result over: a ramp’s darkest colour is not always the best outline. Here the skin’s ramp ends in a purple, where the hand-made outline uses a warm brown round the face.',
+          'Look the result over: a ramp’s darkest colour is not always the best outline. Here the skin’s ramp ends in a dark magenta, where the outlines coloured by hand earlier in this lesson use a warm brown round the face. The orange hilt’s ramp ends in a bright red, which leaves a red blot under the hand.',
         ],
         figures: [
           { art: 'hero-outline-black', caption: 'Drawn in black' },
@@ -357,7 +357,7 @@ export const LESSONS: Lesson[] = [
         title: 'A first pass from the light',
         text: [
           'Start from flat colours, as in the Shading lesson. **Pixel › Shade from Light** then shades each colour along its ramp as if a light shone from the side you choose: lighter where the form faces the light, darker where it turns away, with a small highlight where the light hits hardest.',
-          'It can only guess the form from the outline, so choose **Round**, **Chisel** or **Flat** to match what you drew. A ball comes out round, but it is still plainer than one shaded by hand.',
+          'It can only guess the form from the outline, so choose **Round**, **Chisel** or **Flat** to match what you drew. A ball comes out round, but plainer than one shaded by hand, which adds light reflected up from the ground and a shadow under the ball.',
         ],
         figures: [
           { art: 'shade-sphere-flat', caption: 'Flat colours' },
@@ -373,7 +373,7 @@ export const LESSONS: Lesson[] = [
         title: 'On a character',
         text: [
           'On a character, each part is shaded as a form of its own, joined to the form of the whole body: the hair, the face, the scarf, the tunic and the boots, all lit from the top left. **Contact shadows** darken a part where another part stands beside it towards the light, as the hair shades the face.',
-          'It does not know that the hair is in strands or which leg is nearer, and it leaves odd pixels. Here there is a lone highlight on the edge of the hair, a streak across the face and blotchy boots.',
+          'It does not know that the hair is in strands or which leg is nearer, and it leaves odd pixels. Here there is a lone highlight on the edge of the hair, a streak down the face and blotchy boots.',
         ],
         figures: [
           { art: 'hero-stage-3-flats', caption: 'Flat colours' },
@@ -388,7 +388,7 @@ export const LESSONS: Lesson[] = [
         title: 'Finish it by hand',
         text: [
           'Treat the result as a first pass and go over it with the Pencil and the Shade inks. Remove stray single pixels, straighten shadow edges that wobble, and keep each part to a few clear shapes of light and shadow.',
-          'Here the lone highlight became a short shine across the crown, the face lost its streak and got a shadow under the hair, and the far leg and boot went darker than the near ones, which pushes them back.',
+          'Here the lone highlight became a short shine across the crown, and the face lost its streak and got a clean shadow along the hair and under the chin. The hair got a shadow underneath, the arm and hand are lit along the top, and the far leg and boot went darker than the near ones, which pushes them back.',
         ],
         figures: [
           { art: 'hero-shade-auto', caption: 'First pass' },
@@ -399,7 +399,7 @@ export const LESSONS: Lesson[] = [
         title: 'Smooth the jaggies',
         text: [
           '**Pixel › Smooth Jaggies** anti-aliases stepped edges the way the Anti-aliasing lesson does by hand. The pixel in the elbow of each step takes a colour between the two, and long steps get a lighter one beside it. Clean diagonals and one-pixel bumps stay as they are.',
-          'It leaves the outer edge alone unless you ask, so the sprite stays crisp on any background. It only uses colours already in the art and its ramps, unless you tick **Allow new colors**. Compare it with the curve done by hand, and move any pixel you would have placed differently.',
+          'It leaves the outer edge alone unless you ask, so the sprite stays crisp on any background. It only uses colours already in the art and its ramps, unless you tick **Allow new colors**. Then compare it with what you would do by hand: here the two differ only at the tips, which the filter leaves bright and the hand-made curve darkens so each one tapers to a point.',
         ],
         figures: [
           { art: 'aa-curve-none', caption: 'Without' },

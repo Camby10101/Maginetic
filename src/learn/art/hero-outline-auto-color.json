@@ -6,6 +6,8 @@
   "layers": [
     {
       "name": "Shadow",
+      "opacity": 0.4,
+      "shared": true,
       "cels": [
         [
           "................................",
