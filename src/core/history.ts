@@ -100,6 +100,10 @@ export class PixelEntry implements HistoryEntry {
   redo() {
     this.put(this.after);
   }
+  /** Reads the pixels after the edit again, once something settled them (Indexed Color puts them on the palette). */
+  retake() {
+    this.after = capturePixels(this.target, this.rect);
+  }
 }
 
 /** Reads the pixels of `rect` (doc coords) from a target; rect must lie within the target canvas. */

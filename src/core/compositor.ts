@@ -3,6 +3,7 @@ import type { Doc, StrokeLive } from './doc';
 import { intersect, union, type Rect } from './geom';
 import { blendOp, isRaster, maskOrigin, type AdjustmentLayer, type Layer, type RasterLayer } from './layer';
 import type { Selection } from './selection';
+import { previewOnPalette } from './indexsync';
 
 /**
  * Applies an adjustment layer to the composite inside rect `r`. Returns a canvas whose top-left
@@ -161,6 +162,8 @@ export class Compositor {
       }
       floatMask = live.maskCanvas ?? null;
     }
+    // in Indexed Color the edit shows on the palette, as it will land
+    if (live && (live.kind === 'float' || live.target === 'layer')) previewOnPalette(tctx, r, layer, doc);
 
     if (hasMask) {
       const mo = maskOrigin(layer);
