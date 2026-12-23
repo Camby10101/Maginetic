@@ -23,6 +23,7 @@ import { saveSettings, settings } from '../../app/settings';
 import type { GameTemplate } from '../../app/templates';
 import { TAG_COLORS, type Doc, type Tag } from '../../core/doc';
 import { PRESET_PALETTES, PRESET_GROUP_STARTS } from '../../core/palette';
+import { groupOf } from '../../core/taggroups';
 import { Dialog, row } from '../dialog';
 import { h } from '../dom';
 import { toast } from '../feedback';
@@ -336,7 +337,7 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
   if (target === 'add' && doc && app.docs.includes(doc)) {
     app.setDoc(doc);
     const before = doc.frames.length;
-    doc.appendAnimations(anims.map((a) => ({ name: a.name, frames: a.frames, ms: a.ms, dir: a.dir, repeat: a.repeat })), copyBase ? doc.frameIndex : null);
+    doc.appendAnimations(anims.map((a) => ({ name: a.name, frames: a.frames, ms: a.ms, dir: a.dir, repeat: a.repeat, group: a.facing })), copyBase ? doc.frameIndex : null);
     if (doc.view.timeline === false) doc.view.timeline = true;
     doc.events.emit('frames', undefined);
     const t = planTotals(anims);
@@ -351,7 +352,7 @@ export async function characterDialog(start: Target = 'new'): Promise<void> {
     w,
     h: hh,
     note: '',
-    tags: anims.map((a) => ({ name: a.name, frames: a.frames, ms: a.ms, dir: a.dir, repeat: a.repeat })),
+    tags: anims.map((a) => ({ name: a.name, frames: a.frames, ms: a.ms, dir: a.dir, repeat: a.repeat, group: a.facing })),
     layers,
     shared: shadow ? ['Shadow'] : [],
     palette: palette === 'keep' ? undefined : palette,
@@ -386,6 +387,14 @@ export async function mirrorTagDialog(d: Doc, tag: Tag): Promise<void> {
   name.addEventListener('input', () => (named = name.value.trim() !== ''));
   const shared = d.layers.some((l) => l.visible && 'animated' in l && l.animated === false && !l.reference);
   const frames = tag.to - tag.from + 1;
+  const group = h('div', { class: 'form-hint' });
+  const showGroup = () => {
+    const g = mirrorGroup(d, tag, axis);
+    const name = g === undefined ? groupOf(d, tag)?.name : typeof g === 'string' ? d.tagGroups.find((x) => x.id === g)?.name : g?.name;
+    group.textContent = name ? `The new tag goes into the tag group "${name}".` : '';
+    group.style.display = name ? '' : 'none';
+  };
+  showGroup();
   dlg.add(
     h('div', { class: 'message' }, `Copies the ${frames} frame${frames === 1 ? '' : 's'} of "${tag.name}" to the end of the animation, mirrored, under a new tag that plays the same way.`),
     row(
@@ -399,10 +408,12 @@ export async function mirrorTagDialog(d: Doc, tag: Tag): Promise<void> {
         (v) => {
           axis = v;
           if (!named) name.value = mirroredName(tag.name, axis, others());
+          showGroup();
         },
       ).el,
     ),
     row('New tag', name),
+    group,
     shared ? h('div', { class: 'chr-note' }, 'Layers that are the same on all frames (a background, say) are not flipped.') : null,
   );
   dlg.button('Cancel', null);
@@ -412,6 +423,19 @@ export async function mirrorTagDialog(d: Doc, tag: Tag): Promise<void> {
   const taken = new Set(others().map((n) => n.toLowerCase()));
   let final = wanted.slice(0, 64);
   for (let n = 2; taken.has(final.toLowerCase()); n++) final = `${wanted.slice(0, 60)}-${n}`;
-  const made = d.mirrorTag(tag.id, final, axis);
+  const made = d.mirrorTag(tag.id, final, axis, mirrorGroup(d, tag, axis));
   if (made) toast(`Made "${made.name}": frames ${made.from + 1}–${made.to + 1}, mirrored from "${tag.name}".`, 'ok', 3600);
+}
+
+/**
+ * The tag group a mirrored copy of `tag` goes into: a group named for a side swaps too, so walk-right in "right" makes
+ * walk-left in "left" (made if there is none). Otherwise undefined, for the tag's own group.
+ */
+function mirrorGroup(d: Doc, tag: Tag, axis: 'h' | 'v'): string | { name: string } | undefined {
+  const g = groupOf(d, tag);
+  if (!g) return undefined;
+  const swapped = mirroredName(g.name, axis);
+  // mirroredName adds an ending when there is no side to swap
+  if (swapped === `${g.name}-${axis === 'h' ? 'mirrored' : 'flipped'}`) return undefined;
+  return d.tagGroups.find((x) => x.name.toLowerCase() === swapped.toLowerCase())?.id ?? { name: swapped };
 }

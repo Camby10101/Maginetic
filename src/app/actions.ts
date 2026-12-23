@@ -73,6 +73,7 @@ import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
 import { tilemapCommands, tilemapItems, tilemapWhyOff } from './tilemaps';
+import { tagGroupCommands, tagGroupItems, tagGroupWhyOff } from './taggroups';
 
 /** Filled in by the shell so commands can reach the panels. */
 export const shellHooks = {
@@ -105,6 +106,8 @@ const whyOff = (e: { label: string; path: string }): string | null => {
   if (/frame|tag|animation|onion/i.test(`${e.label} ${e.path}`) && d.frames.length < 2) return 'this needs an animation: add a frame first (Animation › New Frame).';
   const tiles = tilemapWhyOff(d, e);
   if (tiles) return tiles;
+  const groups = tagGroupWhyOff(d, e);
+  if (groups) return groups;
   return null;
 };
 const hasSel = () => !!app.doc?.selection.active;
@@ -818,6 +821,7 @@ export function registerCommands() {
   for (const f of FILTERS) list.push({ id: `filter.${f.id}`, label: filterLabel(f), key: f.key, enabled: hasDoc, run: () => runFilter(f) });
   for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
   list.push(...tilemapCommands(() => shellHooks.showPanel('tileset')));
+  list.push(...tagGroupCommands());
 
   defineCommands(list);
 }
@@ -1122,6 +1126,7 @@ export const MENUS: MenuDef[] = [
       item('anim.newTag'),
       item('anim.tagProps'),
       item('anim.mirrorTag'),
+      { label: 'Tag Group', icon: 'tag-group', submenu: tagGroupItems },
       item('anim.playTag'),
       sep,
       item('anim.onion'),

@@ -2,6 +2,8 @@
 // deletes, Mirror Tag and undo. The documents run on a small stand-in for the browser's canvas (the pixels don't
 // matter here, only frames and tags).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { defaultPick, MOVES, planAnimations } from '../../src/app/character';
+import { templateFrames } from '../../src/app/templates';
 import { createDocument, settleTagGroups, type Doc, type Tag, type TagGroup } from '../../src/core/doc';
 import {
   addToTagGroup,
@@ -276,5 +278,36 @@ describe('tag group operations', () => {
     d.history.undo();
     d.history.undo();
     expect(d.tagGroups).toHaveLength(0);
+  });
+});
+
+describe('New Character’s groups', () => {
+  const move = (id: string) => MOVES.find((m) => m.id === id)!;
+
+  it('puts each direction’s moves in a group named after it, and the rest in none', () => {
+    const anims = planAnimations('top4', [defaultPick(move('walk'), 'top4'), defaultPick(move('death'), 'top4')]);
+    expect(anims.map((a) => a.facing)).toEqual(['down', 'left', 'right', 'up', undefined]);
+    expect(planAnimations('top8', [defaultPick(move('idle'), 'top8')])[1].facing).toBe('down-left');
+    // side view and front-facing characters draw one direction: no groups
+    expect(planAnimations('side', [defaultPick(move('walk'), 'side')])[0].facing).toBeUndefined();
+  });
+
+  it('makes a template’s groups with its tags', () => {
+    const { tags, groups } = templateFrames({
+      id: 'x',
+      group: 'Characters',
+      label: 'x',
+      w: 8,
+      h: 8,
+      note: '',
+      tags: [
+        { name: 'walk-down', frames: 2, ms: 100, group: 'down' },
+        { name: 'walk-up', frames: 2, ms: 100, group: 'up' },
+        { name: 'attack-down', frames: 1, ms: 100, group: 'down' },
+        { name: 'death', frames: 1, ms: 100 },
+      ],
+    });
+    expect(groups.map((x) => x.name)).toEqual(['down', 'up']);
+    expect(tags.map((t) => groups.find((x) => x.id === t.group)?.name)).toEqual(['down', 'up', 'down', undefined]);
   });
 });

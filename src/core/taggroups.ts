@@ -64,11 +64,11 @@ export function tagRuns(tags: FrameRun[]): FrameRun[] {
 const groupIcon = 'tag-group';
 
 /** New Tag Group: a group holding the tags `ids` (out of any group they were in). One undo step; null with no tags. */
-export function newTagGroup(d: Doc, ids: string[], name?: string, color?: string): TagGroup | null {
+export function newTagGroup(d: Doc, ids: string[], name?: string, color?: string, folded = false): TagGroup | null {
   const set = new Set(ids);
   const tags = d.tags.filter((t) => set.has(t.id));
   if (!tags.length) return null;
-  const g: TagGroup = { id: uid('G'), name: (name ?? '').trim() || groupName(tags, d.tagGroups), color: color ?? groupColor(d.tagGroups), folded: false };
+  const g: TagGroup = { id: uid('G'), name: (name ?? '').trim() || groupName(tags, d.tagGroups), color: color ?? groupColor(d.tagGroups), folded };
   d.structural(
     'New Tag Group',
     () => {

@@ -6,11 +6,13 @@ import { saveSettings, settings } from '../app/settings';
 import { checkerPattern } from '../core/canvas';
 import type { Doc, Tag } from '../core/doc';
 import { isRaster } from '../core/layer';
+import { layoutTagStrip } from '../core/taggroups';
 import { frameDurationDialog, onionDialog, spriteSheetDialog, tagDialog } from './dialogs/animation';
 import { mirrorTagDialog } from './dialogs/character';
 import { cssVar, drag, h } from './dom';
 import { icon } from './icons';
 import { contextMenu, type MenuItem } from './menu';
+import { groupBars, selectRun, tagGroupMenu } from './tagstrip';
 import { iconButton, toggleButton } from './widgets';
 
 /** Width of one frame cell, gap included. */
@@ -282,24 +284,24 @@ export class Timeline {
     ];
   }
 
-  /** Tags as bars over their frames; overlapping tags take extra rows. */
+  /** Tags as bars over their frames; overlapping tags take extra rows, and tag groups fold (see layoutTagStrip). */
   private renderTags(d: Doc) {
-    const rows: number[] = [];
+    const layout = layoutTagStrip(d.tags, d.tagGroups);
     const bars: HTMLElement[] = [];
-    for (const t of [...d.tags].sort((a, b) => a.from - b.from || b.to - a.to)) {
-      let r = rows.findIndex((end) => end < t.from);
-      if (r < 0) {
-        r = rows.length;
-        rows.push(-1);
+    for (const it of layout.items) {
+      if (it.kind === 'group') {
+        bars.push(...groupBars(d, it, CELL, TAG_ROW, () => this.updateCurrent()));
+        continue;
       }
-      rows[r] = t.to;
+      const t = it.tag;
+      const r = it.row;
       const bar = h(
         'div',
         {
           class: 'tl-tag',
           dataset: {
             tip: `Tag "${t.name}": frames ${t.from + 1}–${t.to + 1}, ${DIR_NAME[t.dir]}${t.repeat ? `, ${t.repeat === 1 ? 'once' : `${t.repeat} times`}` : ''}`,
-            tipSub: 'Click: select · Double-click: properties',
+            tipSub: 'Click: select · Shift-click: add to the selection · Double-click: properties',
           },
         },
         h('span', { class: 'tl-tag-name' }, t.name),
@@ -310,7 +312,13 @@ export class Timeline {
       bar.style.width = `${(t.to - t.from + 1) * CELL - 3}px`;
       bar.style.top = `${r * TAG_ROW}px`;
       bar.style.setProperty('--tag', t.color);
-      bar.addEventListener('click', () => {
+      bar.addEventListener('click', (e) => {
+        // Shift adds the tag's frames to the selection, to put several tags in a group
+        if (e.shiftKey) {
+          selectRun(d, t.from, t.to, true);
+          this.updateCurrent();
+          return;
+        }
         selectFrames(d, t.from, t.to);
         if (d.frameIndex < t.from || d.frameIndex > t.to) goFrame(t.from);
         else this.updateCurrent();
@@ -321,6 +329,7 @@ export class Timeline {
           { label: 'Tag Properties…', icon: 'tag', action: () => void tagDialog(d, t) },
           { label: `Export "${t.name}" as Sprite Sheet…`, icon: 'sheet', action: () => void spriteSheetDialog(d, { kind: 'tag', id: t.id }) },
           { label: 'Mirror Tag…', icon: 'flip-h', action: () => void mirrorTagDialog(d, t) },
+          ...tagGroupMenu(d, t),
           { sep: true },
           { label: 'Delete Tag', icon: 'trash', action: () => d.removeTag(t.id) },
         ]),
@@ -328,8 +337,8 @@ export class Timeline {
       bars.push(bar);
     }
     this.tagRow.replaceChildren(...bars);
-    this.tagRow.style.height = `${Math.max(1, rows.length) * TAG_ROW}px`;
-    this.tagRow.classList.toggle('empty', !rows.length);
+    this.tagRow.style.height = `${Math.max(1, layout.rows) * TAG_ROW}px`;
+    this.tagRow.classList.toggle('empty', !layout.rows);
   }
 
   // ---------- state ----------
