@@ -35,8 +35,11 @@ export function scaledTextFx(s: TextFx, k: number): TextFx {
   if (w) o.outline = Math.max(1, Math.min(16, Math.round(w * k)));
   const sh = shadowOffset(s);
   if (sh) {
-    o.shadowX = Math.round(sh.x * k);
-    o.shadowY = Math.round(sh.y * k);
+    // Like the outline, a shadow keeps at least 1 px each way it falls, and rounds the same up-left as
+    // down-right: Math.round kept a (1, 1) shadow at 50% but put a (-1, -1) one under the letters, out of sight.
+    const off = (v: number) => (v ? Math.sign(v) * Math.max(1, Math.min(64, Math.round(Math.abs(v) * k))) : 0);
+    o.shadowX = off(sh.x);
+    o.shadowY = off(sh.y);
   }
   return o;
 }

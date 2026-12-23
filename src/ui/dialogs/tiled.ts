@@ -144,7 +144,10 @@ export async function tiledExportDialog(d: Doc) {
         tiledTileset({ name: tilesetName, image: png.name, imageW: c.tileset.width, imageH: c.tileset.height, tileW: tw, tileH: th, count: c.tiles, columns: c.tilesetColumns }),
       ),
     );
-    await platform.writeTo(target, new TextEncoder().encode(tiledMap({ columns: c.columns, rows: c.rows, tileW: tw, tileH: th, tileset: tsx.name, layers: c.layers })));
+    // a tilemap layer goes as its tile numbers, so its opacity (and this frame's cel's) goes on the map layer:
+    // the other choices draw it into the tiles
+    const layers = useTiles && tl ? c.layers.map((l) => ({ ...l, opacity: tl.opacity * tl.celOpacity })) : c.layers;
+    await platform.writeTo(target, new TextEncoder().encode(tiledMap({ columns: c.columns, rows: c.rows, tileW: tw, tileH: th, tileset: tsx.name, layers })));
     toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name}, ${tsx.name} and ${png.name} (${c.tiles} tiles)`, 'ok', 5000);
   } catch (err) {
     toast(`Export failed: ${(err as Error).message}`, 'error', 6000);

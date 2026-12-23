@@ -6,7 +6,7 @@ import { importAnimation } from '../io/animimport';
 import { exportAseprite, importAseprite } from '../io/asedoc';
 import { decodeImage, decodeQOIToCanvas, docFromImage, exportPSD, importPSD, loadMGN, qoiColorspace, saveMGN, sniff, UNREADABLE } from '../io/formats';
 import { baseName, extOf, isElectron, platform, stripExt, type OpenedFile } from '../platform';
-import { confirmDialog } from '../ui/dialog';
+import { confirmDialog, dialogOpen } from '../ui/dialog';
 import { toast } from '../ui/feedback';
 import { app } from './app';
 import { addRecent, currentSwatches, saveSettings, settings } from './settings';
@@ -211,7 +211,9 @@ let timer = 0;
 let busy = false;
 
 async function autosaveNow() {
-  if (busy) return;
+  // An open dialog may be previewing a change in the document (Cel Properties, Slices) that Cancel takes back,
+  // and nothing is saved again until the next edit: saved now, a crash would bring back a change never made.
+  if (busy || dialogOpen()) return;
   busy = true;
   try {
     const info = await platform.appInfo();
