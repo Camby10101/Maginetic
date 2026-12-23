@@ -32,6 +32,7 @@ import { h } from '../ui/dom';
 import { toast } from '../ui/feedback';
 import { Dropdown } from '../ui/widgets';
 import type { App } from './app';
+import type { Command } from './commands';
 import { fitRamps, replaceSwatch } from './ramps';
 import { currentSwatches, saveSettings, settings } from './settings';
 
@@ -43,6 +44,30 @@ export function docPaletteDoc(a: App): (Doc & { palette: string[] }) | null {
 
 /** Whether changing a swatch's colour recolours the active document. */
 export const paletteIsLive = (a: App) => !!a.doc && (!!docPaletteDoc(a) || settings.livePalette);
+
+/** Turns Live Palette on or off (the Swatches panel's toggle, and Live Palette in the Command Palette). */
+export function setLivePalette(a: App, on: boolean) {
+  settings.livePalette = on;
+  saveSettings();
+  a.events.emit('settings', undefined);
+  toast(on ? 'Live Palette on: changing a swatch’s color recolors its pixels in the document' : 'Live Palette off', 'info', 2200);
+}
+
+/** The Command Palette's way to the Swatches panel's Live Palette toggle and Remove Unused Colors. */
+export function livePaletteCommands(a: App): Command[] {
+  return [
+    {
+      id: 'palette.live',
+      label: 'Live Palette',
+      icon: 'live-palette',
+      // (an Indexed Color document's own palette is always live)
+      enabled: () => !docPaletteDoc(a),
+      checked: () => settings.livePalette || !!docPaletteDoc(a),
+      run: () => setLivePalette(a, !settings.livePalette),
+    },
+    { id: 'palette.removeUnused', label: 'Remove Unused Colors', icon: 'trash', enabled: () => !!a.doc, run: () => removeUnusedColors(a) },
+  ];
+}
 
 // ---------- the preview ----------
 

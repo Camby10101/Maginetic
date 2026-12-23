@@ -4587,6 +4587,8 @@ async function palette() {
       return [...out].sort();
     }, name);
   const colorsIn = (all, palette) => Object.keys(all.colors).every((c) => palette.includes(c));
+  /** Whether an element has a class (a whole one: 'on' isn't the end of 'icon'). */
+  const hasClass = async (loc, c) => ((await loc.getAttribute('class')) ?? '').split(/\s+/).includes(c);
   const fgHex = () => page.evaluate(() => { const c = window.__maginetic.fg; return `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`; });
   const bgHex = () => page.evaluate(() => { const c = window.__maginetic.bg; return `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`; });
   const status = () => page.locator('.statusbar').innerText();
@@ -4666,9 +4668,13 @@ async function palette() {
       check(!!(await until(page, async () => (await hexAt('Body', 3, 3, 0)) === '#ff8800' && (await swatch('#ff8800').count()) === 1)), 'and redo does it again');
       await page.keyboard.press('Control+z');
       await until(page, async () => (await swatch('#ff0000').count()) === 1);
-      // with Live Palette off, a swatch changes alone
-      await toggle.click();
-      await until(page, async () => (await settingsNow()).livePalette === false);
+      // with Live Palette off (from the Command Palette this time), a swatch changes alone
+      await page.keyboard.press('Control+Shift+p');
+      await page.locator('.cmdp-input').fill('Live Palette');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.cmdp-layer', { state: 'detached' });
+      const off = await until(page, async () => (await settingsNow()).livePalette === false && !(await hasClass(toggle, 'on')));
+      check(!!off, 'Live Palette in the Command Palette turns it off too, and the toggle shows it');
       await editSwatch('#0000ff', '#0000aa');
       check((await swatch('#0000aa').count()) === 1 && (await hexAt('Body', 11, 3)) === '#0000ff', 'with Live Palette off, changing a swatch leaves the pixels alone');
       await editSwatch('#0000aa', '#0000ff');
@@ -4684,7 +4690,7 @@ async function palette() {
       await rowDropdown('Palette').click();
       await menuItem('This file’s palette (7 colors)').click();
       const merge = page.locator('.dialog label.check', { hasText: 'Merge duplicate colors' });
-      const offered = (await merge.count()) === 1 && (await merge.getAttribute('class')).includes('on');
+      const offered = (await merge.count()) === 1 && (await hasClass(merge, 'on'));
       const text = await page.locator('.dialog').innerText();
       check(offered, 'converting to Indexed Color offers to merge the palette’s duplicate colors');
       check(/1 color of the image is not in the palette/.test(text) && (await rowDropdown('Other colors').innerText()).includes('Map them to the nearest'), 'and to map the colors it lacks to the nearest ones');
@@ -4707,7 +4713,7 @@ async function palette() {
       check(shown.includes('Document Palette') && (await swatches().count()) === 6, `the Swatches panel shows the document's palette (${shown.trim()}, ${await swatches().count()} swatches)`);
       check((await status()).includes('Indexed (6)'), 'the status bar says the document is in Indexed Color');
       const live = page.locator('.swatches-panel [aria-label="Live Palette"]');
-      check((await live.isDisabled()) && (await live.getAttribute('class')).includes('on'), 'Live Palette is always on for it');
+      check((await live.isDisabled()) && (await hasClass(live, 'on')), 'Live Palette is always on for it');
       await page.keyboard.press('Control+z');
       const rgb = await until(page, async () => (await mode()).mode === 'rgb');
       check(!!rgb && (await hexAt('Body', 3, 17)) === '#123456', 'one undo puts RGB Color and every pixel back');
@@ -4732,9 +4738,9 @@ async function palette() {
       await page.evaluate(() => { const d = window.__maginetic.doc; d.setActive(d.layers.find((l) => l.name === 'Body').id); });
       // a color off the palette turns into its nearest
       await page.evaluate(() => window.__maginetic.setFg({ r: 250, g: 10, b: 20 }));
-      check((await until(page, async () => (await fgHex()) === '#ff0000')) && (await swatch('#ff0000').getAttribute('class')).includes('current'), 'the foreground color snaps to the nearest palette color, its swatch marked');
+      check((await until(page, async () => (await fgHex()) === '#ff0000')) && (await hasClass(swatch('#ff0000'), 'current')), 'the foreground color snaps to the nearest palette color, its swatch marked');
       await page.evaluate(() => window.__maginetic.setBg({ r: 120, g: 120, b: 130 }));
-      check((await until(page, async () => (await bgHex()) === '#808080')) && (await swatch('#808080').getAttribute('class')).includes('current-bg'), 'and so does the background color');
+      check((await until(page, async () => (await bgHex()) === '#808080')) && (await hasClass(swatch('#808080'), 'current-bg')), 'and so does the background color');
       // the status bar gives the palette index under the pointer
       const box = await page.locator('.viewport').boundingBox();
       const at = await page.evaluate(() => window.__maginetic.view.toScreen(3.5, 11.5));
@@ -4787,7 +4793,7 @@ async function palette() {
       await answerSave(app, sheet);
       await page.keyboard.press('Control+Alt+e');
       await page.waitForSelector('.dialog');
-      const ticked = ((await page.locator('.dialog .check', { hasText: 'Indexed PNG with the document' }).getAttribute('class')) ?? '').includes('on');
+      const ticked = await hasClass(page.locator('.dialog .check', { hasText: 'Indexed PNG with the document' }), 'on');
       await dialogButton('Export…').click();
       const s = pngPalette(await waitForFile(page, sheet));
       await page.waitForSelector('.dialog', { state: 'detached' });

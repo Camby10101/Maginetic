@@ -123,6 +123,7 @@ export class SwatchesPanel implements PanelContent, SwatchesHost {
     // palettes and ramps changed elsewhere (Lospec, Color Ramp, templates) show at once
     let shown = '';
     app.events.on('settings', () => {
+      this.live.sync();
       const now = `${settings.palette}|${settings.palette === 'custom' ? settings.swatches.join() : ''}|${JSON.stringify(settings.ramps?.[settings.palette] ?? null)}|${settings.rampRows}`;
       if (now !== shown) this.render();
       shown = now;

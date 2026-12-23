@@ -70,6 +70,7 @@ import { defineBrushesFromGrid, defineBrushesFromTiles, defineBrushFromFrames, e
 import { copy, cut, newDocumentFromSelection, paste, pasteNewDocument, placeImage } from './clipboard';
 import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
 import { colorModeCommands, colorModeItems } from './colormode';
+import { livePaletteCommands } from './livepalette';
 import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
@@ -819,7 +820,7 @@ export function registerCommands() {
   for (const f of FILTERS) list.push({ id: `filter.${f.id}`, label: filterLabel(f), key: f.key, enabled: hasDoc, run: () => runFilter(f) });
   for (const p of PANELS) list.push({ id: `window.${p.id}`, label: p.label, run: () => shellHooks.showPanel(p.id) });
   list.push(...tilemapCommands(() => shellHooks.showPanel('tileset')));
-  list.push(...colorModeCommands());
+  list.push(...colorModeCommands(), ...livePaletteCommands(app));
 
   defineCommands(list);
 }

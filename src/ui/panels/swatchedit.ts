@@ -11,11 +11,12 @@ import {
   mergeDocDuplicates,
   moveDocSwatch,
   removeUnusedColors,
+  setLivePalette,
   setSwatchColor,
   sortDocPalette,
   usedSwatches,
 } from '../../app/livepalette';
-import { saveSettings, settings } from '../../app/settings';
+import { settings } from '../../app/settings';
 import { parseHex, rgbToHsv } from '../../core/color';
 import { duplicateGroups } from '../../core/indexed';
 import { parsePaletteFile } from '../../core/palette';
@@ -28,11 +29,7 @@ import '../../styles/livepalette.css';
 
 /** The Live Palette toggle of the panel's head. sync() shows it on, and fixed, for an Indexed Color document. */
 export function liveToggle(app: App) {
-  const t = toggleButton('live-palette', settings.livePalette, (v) => {
-    settings.livePalette = v;
-    saveSettings();
-    toast(v ? 'Live Palette on: changing a swatch’s color recolors its pixels in the document' : 'Live Palette off', 'info', 2200);
-  }, 'Live Palette');
+  const t = toggleButton('live-palette', settings.livePalette, (v) => setLivePalette(app, v), 'Live Palette');
   t.el.setAttribute('aria-label', 'Live Palette');
   const sync = () => {
     const own = !!docPaletteDoc(app);
