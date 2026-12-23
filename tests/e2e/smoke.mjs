@@ -4781,6 +4781,54 @@ async function lightPreview() {
       check((await artKey()) === art, 'and Ctrl+Z takes that away too');
     });
 
+    // (left on, so the .mgn round trip keeps them too)
+    await part('light bands and snapping to the palette', async () => {
+      const colorsIn = (pic) => new Set(pic.px.map((c) => c.join())).size;
+      const hex = (c) => `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+      await settled();
+      const smooth = await litPicture(page);
+      const h0 = await history();
+      await page.locator('.lp-controls .dropdown', { hasText: 'Smooth' }).click();
+      await page.getByRole('menuitem', { name: '2 bands', exact: true }).click();
+      const banded = await until(page, async () => {
+        const p = await litPicture(page);
+        return p && colorsIn(p) < colorsIn(smooth) ? p : null;
+      });
+      const h1 = await history();
+      check(!!banded && h1.index === h0.index + 1 && h1.label === 'Light Bands', `2 bands light the sprite in steps, as one undo step (${colorsIn(smooth)} → ${banded ? colorsIn(banded) : '?'} colors: ${h1.label})`);
+
+      // the sprite has no palette of its own, so the light snaps to the Swatches panel's
+      const swatches = async (name) => {
+        await page.locator('.panel-tab', { hasText: 'Swatches' }).click();
+        await page.locator('.swatches-panel .sw-head .dropdown').click();
+        await page.getByRole('menuitem', { name, exact: true }).click();
+        return page.locator('.swatches-panel .swatch').evaluateAll((els) => els.map((e) => e.dataset.tip.toLowerCase()));
+      };
+      const opaque = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const px = d.renderFrame(d.frameIndex).getContext('2d').getImageData(0, 0, d.width, d.height).data;
+        return Array.from({ length: d.width * d.height }, (_, i) => px[i * 4 + 3] === 255);
+      });
+      const snappedTo = (colors) =>
+        until(
+          page,
+          async () => {
+            const p = await litPicture(page);
+            return p && p.px.every((c, i) => !opaque[i] || colors.includes(hex(c))) ? p : null;
+          },
+          5000,
+        );
+      const pico = await swatches('PICO-8');
+      await page.locator('.lp-controls .check', { hasText: 'Snap to palette' }).click();
+      const snapped = await snappedTo(pico);
+      const h2 = await history();
+      check(!!snapped && h2.index === h0.index + 2 && h2.label === 'Snap Light to Palette', `Snap to palette lights the sprite in the palette's colors only (${snapped ? colorsIn(snapped) : '?'} colors: ${h2.label})`);
+      // (the Swatches panel says nothing when its palette changes)
+      const sweetie = await swatches('Sweetie 16');
+      check(!!(await snappedTo(sweetie)), 'and follows the Swatches panel when it shows another palette');
+      check((await artKey()) === art, "neither changed the sprite's pixels");
+    });
+
     await part('a .mgn round trip', async () => {
       const want = await lights();
       const scene = () =>
@@ -4792,8 +4840,9 @@ async function lightPreview() {
       const file = path.join(profile, 'light.mgn');
       await answerSave(app, file);
       await page.keyboard.press('Control+s');
+      // (the document counts as saved once the file is written whole)
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false, null, { timeout: 20000 });
       check((await waitForFile(page, file))?.subarray(0, 2).toString() === 'PK', 'Ctrl+S saves the sprite as .mgn');
-      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
       await page.keyboard.press('Control+w');
       await page.waitForFunction(() => window.__maginetic.docs.length === 0);
       await answerOpen(app, file);
