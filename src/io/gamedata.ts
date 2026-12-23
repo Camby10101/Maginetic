@@ -104,6 +104,57 @@ export function godotSpriteFrames(o: { image: string; regions: GodotRegion[]; an
   return lines.join('\n');
 }
 
+/** A terrain for a Godot TileSet: terrain 0 of terrain set 0, and the tiles in it. */
+export interface GodotTerrain {
+  name: string;
+  /** '#rrggbb' */
+  color: string;
+  /** The terrain set's mode: 0 Match Corners and Sides, 1 Match Corners, 2 Match Sides. */
+  mode: number;
+  /** The terrain's tiles, by their index on the tileset image (row by row), each with the peering bits it sets to the terrain. */
+  tiles: { index: number; bits: string[] }[];
+}
+
+/** A colour as Godot writes one: Color(r, g, b, a), components 0–1. */
+function gdColor(hex: string): string {
+  const v = parseInt(hex.slice(1, 7), 16) || 0;
+  return `Color(${gdNum(((v >> 16) & 255) / 255)}, ${gdNum(((v >> 8) & 255) / 255)}, ${gdNum((v & 255) / 255)}, 1)`;
+}
+
+/**
+ * A Godot 4 TileSet resource (.tres, format=3) with one atlas source: the tileset image `image` (a file name, written
+ * as a path relative to the .tres) cut into tileW × tileH tiles, `columns` to a row, of which the first `count` are
+ * tiles. With a terrain, terrain set 0 holds it, and each of its tiles gets terrain set 0, terrain 0 and the peering
+ * bits it joins on; the other bits stay −1 (no terrain), which Godot leaves out of the file. The terrain set comes
+ * before the source in [resource], so it is there when Godot adds the source's tiles to the TileSet.
+ */
+export function godotTileSet(o: { image: string; tileW: number; tileH: number; columns: number; count: number; terrain?: GodotTerrain | null }): string {
+  const cols = Math.max(1, Math.round(o.columns));
+  const bits = new Map((o.terrain?.tiles ?? []).map((t) => [t.index, t.bits]));
+  const size = `Vector2i(${Math.round(o.tileW)}, ${Math.round(o.tileH)})`;
+  const lines = [
+    '[gd_resource type="TileSet" load_steps=3 format=3]',
+    '',
+    `[ext_resource type="Texture2D" path=${gdString(o.image)} id="1_tiles"]`,
+    '',
+    '[sub_resource type="TileSetAtlasSource" id="TileSetAtlasSource_tiles"]',
+    'texture = ExtResource("1_tiles")',
+    `texture_region_size = ${size}`,
+  ];
+  for (let i = 0; i < o.count; i++) {
+    // atlas coordinates, then the tile's first (and only) alternative
+    const at = `${i % cols}:${Math.floor(i / cols)}/0`;
+    lines.push(`${at} = 0`);
+    const b = bits.get(i);
+    if (b) lines.push(`${at}/terrain_set = 0`, `${at}/terrain = 0`, ...b.map((name) => `${at}/terrains_peering_bit/${name} = 0`));
+  }
+  lines.push('', '[resource]', `tile_size = ${size}`);
+  const t = o.terrain;
+  if (t) lines.push(`terrain_set_0/mode = ${t.mode}`, `terrain_set_0/terrain_0/name = ${gdString(t.name)}`, `terrain_set_0/terrain_0/color = ${gdColor(t.color)}`);
+  lines.push('sources/0 = SubResource("TileSetAtlasSource_tiles")', '');
+  return lines.join('\n');
+}
+
 // ---------- Tiled ----------
 
 export interface TileSplit {
@@ -232,12 +283,39 @@ const attr = (v: string | number) => `"${String(v).replace(/[&<>"']/g, (c) => XM
 const XML_HEADER = '<?xml version="1.0" encoding="UTF-8"?>';
 const TILED_VERSION = 'version="1.10" tiledversion="1.10.2"';
 
-/** A Tiled external tileset (.tsx). */
-export function tiledTileset(o: { name: string; image: string; imageW: number; imageH: number; tileW: number; tileH: number; count: number; columns: number }): string {
+/** A Tiled Wang set (Tiled's terrains), for tiledTileset. */
+export interface TiledWangSet {
+  name: string;
+  /** corner: tiles match on corners; edge: on sides; mixed: on both. */
+  type: 'corner' | 'edge' | 'mixed';
+  /** The tile id the set is shown by (−1: none). */
+  tile: number;
+  colors: { name: string; color: string; tile: number }[];
+  /** Tile ids and their wangids: top, top right, right, bottom right, bottom, bottom left, left, top left (0: no colour). */
+  tiles: { id: number; wangid: number[] }[];
+}
+
+/** Wang sets as a tileset's <wangsets> element, as Tiled 1.10 writes it (nothing when there are none). */
+function tiledWangSets(sets: readonly TiledWangSet[]): string[] {
+  if (!sets.length) return [];
+  const out = [' <wangsets>'];
+  for (const s of sets) {
+    out.push(`  <wangset name=${attr(s.name)} type=${attr(s.type)} tile=${attr(s.tile)}>`);
+    for (const c of s.colors) out.push(`   <wangcolor name=${attr(c.name)} color=${attr(c.color)} tile=${attr(c.tile)} probability="1"/>`);
+    for (const t of [...s.tiles].sort((p, q) => p.id - q.id)) out.push(`   <wangtile tileid=${attr(t.id)} wangid=${attr(t.wangid.join(','))}/>`);
+    out.push('  </wangset>');
+  }
+  out.push(' </wangsets>');
+  return out;
+}
+
+/** A Tiled external tileset (.tsx), with Wang sets (terrains) when there are some. */
+export function tiledTileset(o: { name: string; image: string; imageW: number; imageH: number; tileW: number; tileH: number; count: number; columns: number; wangsets?: readonly TiledWangSet[] }): string {
   return [
     XML_HEADER,
     `<tileset ${TILED_VERSION} name=${attr(o.name)} tilewidth=${attr(o.tileW)} tileheight=${attr(o.tileH)} tilecount=${attr(o.count)} columns=${attr(o.columns)}>`,
     ` <image source=${attr(o.image)} width=${attr(o.imageW)} height=${attr(o.imageH)}/>`,
+    ...tiledWangSets(o.wangsets ?? []),
     '</tileset>',
     '',
   ].join('\n');

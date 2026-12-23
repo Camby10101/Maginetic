@@ -493,6 +493,9 @@ export function tiledWangId(kind: TerrainKind, mask: number): number[] {
   return [0, CORNER.NE, 0, CORNER.SE, 0, CORNER.SW, 0, CORNER.NW].map((bit) => (bit && mask & bit ? 1 : 0));
 }
 
+/** How many tiles to a row a tilemap's tileset image gets: its terrain's sample sheet's, else 0 (as square as can be). */
+export const tilesetColumns = (t: TerrainSet | null | undefined) => (t ? TERRAIN_SHEETS[t.kind].columns : 0);
+
 /** The tile a terrain is shown by (its middle: every side and corner the terrain), or 0. */
 export function terrainIconTile(t: TerrainSet): number {
   const full = t.kind === 'blob' ? 255 : 15;
