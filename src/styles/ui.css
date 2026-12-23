@@ -1371,12 +1371,14 @@ textarea.input {
   font-family: var(--font-pixel);
   font-size: 13px;
   pointer-events: none;
-  white-space: nowrap;
+  /* a short tip stays on one line; a long one (an option explained) wraps inside the box rather than running past it */
+  overflow-wrap: break-word;
 }
 
 .tooltip .tt-key {
   margin-left: 8px;
   color: var(--c-accent);
+  white-space: nowrap;
 }
 
 .tooltip .tt-sub {
