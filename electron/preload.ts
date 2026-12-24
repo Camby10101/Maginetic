@@ -23,6 +23,12 @@ const api = {
   clipboardWriteText: (text: string) => ipcRenderer.invoke('clipboard:writeText', text),
   appInfo: () => ipcRenderer.invoke('app:info'),
   pendingFiles: () => ipcRenderer.invoke('app:pending-files'),
+  /** The job of a command-line batch run (--batch), for the hidden window that runs it. */
+  batchJob: () => ipcRenderer.invoke('app:batch-job'),
+  /** Prints a line of a batch run's output (stderr with `error`). */
+  batchPrint: (line: string, error: boolean) => ipcRenderer.send('batch:print', line, error),
+  /** Ends a batch run with an exit code. */
+  batchDone: (code: number) => ipcRenderer.send('batch:done', code),
   uninstall: (opts: { removeData: boolean }) => ipcRenderer.invoke('app:uninstall', opts),
   onOpenFiles: (cb: (paths: string[]) => void) => {
     ipcRenderer.on('app:open-files', (_e, paths: string[]) => cb(paths));

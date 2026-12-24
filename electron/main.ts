@@ -17,8 +17,10 @@ import {
 } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { BATCH_USAGE, isBatch, parseBatchArgs, type BatchArgs, type BatchJob } from './batchargs';
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const DIST = path.join(__dirname, '..', 'dist');
@@ -41,8 +43,17 @@ const FOLDER_EXT = new Set(['.png', '.json', '.tres', '.tsx', '.tmx', '.txt']);
 const EXTERNAL_OK = /^https:\/\/(github\.com|lospec\.com)\//;
 const TITLEBAR_HEIGHT = 30;
 
+// A command-line batch run (--batch, see batchargs.ts): null for a normal launch.
+const batchArgs: BatchArgs | null = isBatch(process.argv) ? parseBatchArgs(process.argv, (p) => path.resolve(p)) : null;
+// A batch run's own throwaway profile, so it never shares one with a window that is open.
+let batchProfile: string | null = null;
+
 // The end-to-end test runs against a throwaway profile.
 if (process.env.MAGINETIC_USER_DATA) app.setPath('userData', path.resolve(process.env.MAGINETIC_USER_DATA));
+else if (batchArgs) {
+  batchProfile = path.join(os.tmpdir(), `maginetic-batch-${process.pid}`);
+  app.setPath('userData', batchProfile);
+}
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -51,11 +62,13 @@ protocol.registerSchemesAsPrivileged([
 let win: BrowserWindow | null = null;
 let allowClose = false;
 let closeAckTimer: NodeJS.Timeout | null = null;
-let pendingFiles: string[] = filesFromArgv(process.argv);
+let pendingFiles: string[] = batchArgs ? [] : filesFromArgv(process.argv);
 // Paths the renderer may write to: ones the user picked in a save dialog or opened.
 const writablePaths = new Set<string>();
 // Folders picked in a folder dialog: the renderer may write files of FOLDER_EXT straight into them.
 const writableDirs = new Set<string>();
+// A batch run's output folders, with the extension the files written there may have ({frame}, {tag} and {layer} names).
+const batchWrites: { dir: string; ext: string }[] = [];
 
 // ---------- exports repeated on save ----------
 // A document can export again each time it is saved ("Export again when saving"), also in a later session, when the
@@ -368,11 +381,14 @@ function registerIpc() {
   ipcMain.handle('fs:writeFile', async (_e, p: string, data: Uint8Array) => {
     const full = path.resolve(p);
     const inPickedDir = writableDirs.has(path.dirname(full).toLowerCase()) && FOLDER_EXT.has(path.extname(full).toLowerCase());
-    if (!writablePaths.has(full.toLowerCase()) && !inPickedDir) throw new Error('Writing to this path was not approved by a save dialog.');
+    const dir = path.dirname(full).toLowerCase();
+    const ext = path.extname(full).toLowerCase();
+    const forBatch = batchWrites.some((w) => w.dir === dir && w.ext === ext);
+    if (!writablePaths.has(full.toLowerCase()) && !inPickedDir && !forBatch) throw new Error('Writing to this path was not approved by a save dialog.');
     const tmp = `${full}.tmp-${process.pid}`;
     await fs.promises.writeFile(tmp, data);
     await fs.promises.rename(tmp, full);
-    app.addRecentDocument(full);
+    if (!batchArgs) app.addRecentDocument(full);
     return true;
   });
 
@@ -461,8 +477,114 @@ function registerIpc() {
   });
 }
 
+// ---------- batch mode ----------
+/** Serves the built app to the window (app://maginetic/…). */
+function serveApp() {
+  protocol.handle('app', (req) => {
+    const url = new URL(req.url);
+    let rel = decodeURIComponent(url.pathname);
+    if (rel === '/' || rel === '') rel = '/index.html';
+    const filePath = path.normalize(path.join(DIST, rel));
+    if (!filePath.startsWith(DIST)) return new Response('Forbidden', { status: 403 });
+    return net.fetch(pathToFileURL(filePath).toString());
+  });
+}
+
+let batchEnded = false;
+
+/** Ends a batch run with `code`, once what was printed has gone out. */
+function endBatch(code: number) {
+  if (batchEnded) return;
+  batchEnded = true;
+  let left = 2;
+  const done = () => {
+    if (--left) return;
+    if (batchProfile) {
+      try {
+        fs.rmSync(batchProfile, { recursive: true, force: true, maxRetries: 2 });
+      } catch {
+        /* files the browser still holds: the system's temp cleanup takes them */
+      }
+    }
+    app.exit(code);
+  };
+  process.stdout.write('', done);
+  process.stderr.write('', done);
+}
+
+/** Says what went wrong on stderr and ends the batch run with `code`. */
+function failBatch(message: string, code = 1) {
+  process.stderr.write(`Maginetic: ${message}\n`);
+  endBatch(code);
+}
+
+/**
+ * A batch run (Maginetic --batch <file> [options]): no window shows, the single-instance lock is left alone (a window
+ * that is open keeps running and isn't sent the file), and the hidden window runs the job, printing a line per file it
+ * writes, then quits with exit code 0, or 1 when something failed.
+ */
+function startBatch(args: Exclude<BatchArgs, { batch: false }>) {
+  if ('help' in args) {
+    process.stdout.write(`${BATCH_USAGE}\n`);
+    endBatch(0);
+    return;
+  }
+  if ('error' in args) {
+    failBatch(`${args.error}\nRun Maginetic --batch --help to see the options.`, 2);
+    return;
+  }
+  const job: BatchJob = args.job;
+  let isFile = false;
+  try {
+    isFile = fs.statSync(job.input).isFile();
+  } catch {
+    /* missing */
+  }
+  if (!isFile) return failBatch(`Can't find the file ${job.input}`);
+  if (!SUPPORTED_EXT.has(path.extname(job.input).toLowerCase())) return failBatch(`Can't open ${path.extname(job.input) || 'files without an extension'}: ${job.input}`, 2);
+  // the outputs named on the command line count as approved, and their folders are made
+  for (const out of [job.saveAs, job.sheet, job.data]) {
+    if (!out) continue;
+    const dir = path.dirname(out);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (err) {
+      return failBatch(`Can't make the folder ${dir}: ${(err as Error).message}`);
+    }
+    writablePaths.add(out.toLowerCase());
+    batchWrites.push({ dir: dir.toLowerCase(), ext: path.extname(out).toLowerCase() });
+  }
+  app.on('window-all-closed', () => failBatch('The batch window closed before it finished.'));
+  void app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+    serveApp();
+    registerIpc();
+    ipcMain.handle('app:batch-job', async () => job);
+    ipcMain.on('batch:print', (_e, line: unknown, error: unknown) => {
+      (error === true ? process.stderr : process.stdout).write(`${String(line)}\n`);
+    });
+    ipcMain.on('batch:done', (_e, code: unknown) => endBatch(typeof code === 'number' && Number.isInteger(code) ? code : 1));
+    win = new BrowserWindow({
+      show: false,
+      width: 1024,
+      height: 768,
+      title: 'Maginetic',
+      webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false, backgroundThrottling: false },
+    });
+    win.webContents.on('render-process-gone', () => failBatch('The batch run stopped unexpectedly.'));
+    win.webContents.on('did-fail-load', (_e, _code, desc) => failBatch(`The app could not load: ${desc}`));
+    win.webContents.on('will-navigate', (e) => e.preventDefault());
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // a job that never finishes (a hang) ends after 10 minutes
+    setTimeout(() => failBatch('The batch run took too long and was stopped.'), 10 * 60_000).unref();
+    void win.loadURL(DEV_URL ? `${DEV_URL}?batch=1` : 'app://maginetic/index.html?batch=1');
+  });
+}
+
 // ---------- startup ----------
-if (!app.requestSingleInstanceLock()) {
+if (batchArgs) {
+  if (batchArgs.batch) startBatch(batchArgs);
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', (_e, argv) => {
@@ -475,14 +597,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
-    protocol.handle('app', (req) => {
-      const url = new URL(req.url);
-      let rel = decodeURIComponent(url.pathname);
-      if (rel === '/' || rel === '') rel = '/index.html';
-      const filePath = path.normalize(path.join(DIST, rel));
-      if (!filePath.startsWith(DIST)) return new Response('Forbidden', { status: 403 });
-      return net.fetch(pathToFileURL(filePath).toString());
-    });
+    serveApp();
     registerIpc();
     createWindow();
   });

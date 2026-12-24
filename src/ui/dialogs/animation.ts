@@ -538,7 +538,12 @@ async function exporting(fn: () => Promise<void>) {
  * and data file next to the picked `file`, or split by tag group, each group's sheet and files into the folder `dir`
  * ('' in the browser, which downloads them as one ZIP). Returns the files written, each sheet before its other files.
  */
-async function writeSpriteSheet(d: Doc, s: SheetJob, chosen: number[], to: { file: { path: string | null; name: string } } | { dir: string }): Promise<Written[]> {
+async function writeSpriteSheet(
+  d: Doc,
+  s: SheetJob,
+  chosen: number[],
+  to: { file: { path: string | null; name: string }; data?: { path: string | null; name: string } } | { dir: string },
+): Promise<Written[]> {
   const frames = renderFrames(d, chosen);
   const pixels = pixelReader(frames);
   const indices = s.ignoreEmpty ? framesWithPixels(chosen, pixels) : chosen;
@@ -563,7 +568,7 @@ async function writeSpriteSheet(d: Doc, s: SheetJob, chosen: number[], to: { fil
       out.push({ target: beside('tres'), data: text(tres) });
     } else if (s.data !== 'none') {
       const json = sheetData(plan, { image: image.name, format: s.data, frameW: d.width, frameH: d.height, scale: s.scale, durations, tags: p.tags, appVersion, slices: d.slices });
-      out.push({ target: beside('json'), data: text(JSON.stringify(json, null, 1)) });
+      out.push({ target: ('file' in to && to.data) || beside('json'), data: text(JSON.stringify(json, null, 1)) });
     }
   }
   if ('file' in to) {
@@ -846,6 +851,24 @@ registerExportRunner('animation', async (d, e) => {
   const { indices, tag } = framesAgain(d, e.settings.frames);
   await writeAnimation(d, s, indices, tag, { path: e.path, name: lastPart(e.path) });
 });
+
+// ---------- command-line batch mode ----------
+
+/**
+ * Command-line batch mode (app/batch.ts): a sprite sheet of frames `indices` written to `file`, and its data (JSON in
+ * Aseprite's hash format) to `data` when given. Returns the paths written.
+ */
+export async function batchSpriteSheet(d: Doc, o: { layout: SheetLayout; scale: number; ignoreEmpty: boolean; indices: number[]; file: string; data: string | null }): Promise<string[]> {
+  const s: SheetJob = { ...DEFAULT_SETTINGS.sheet, layout: o.layout, scale: o.scale, ignoreEmpty: o.ignoreEmpty, data: o.data ? 'hash' : 'none', frames: { kind: 'all' }, base: stripExt(d.name) || 'sprite', indexed: false };
+  const data = o.data ? { path: o.data, name: lastPart(o.data) } : undefined;
+  return pathsOf(await writeSpriteSheet(d, s, o.indices, { file: { path: o.file, name: lastPart(o.file) }, data }));
+}
+
+/** Command-line batch mode: frames `indices` (played as `tag` plays them) as an animated GIF or PNG written to `file`. */
+export async function batchAnimation(d: Doc, o: { format: 'gif' | 'apng'; scale: number; indices: number[]; tag: Tag | null; file: string }): Promise<string[]> {
+  const s: AnimJob = { ...DEFAULT_SETTINGS.gif, format: o.format, scale: o.scale, loop: true, frames: { kind: 'all' } };
+  return pathsOf(await writeAnimation(d, s, o.indices, o.tag, { path: o.file, name: lastPart(o.file) }));
+}
 
 // ---------- sprite sheet import ----------
 

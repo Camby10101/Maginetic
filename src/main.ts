@@ -9,11 +9,12 @@ import { app } from './app/app';
 import { applyAppearance, applyScale, trackTitlebar } from './app/appearance';
 import { loadBrushLibrary } from './app/brushes';
 import { installColorModes } from './app/colormode';
+import { runBatch } from './app/batch';
 import { closeAll, openPath, pendingRecovery, startAutosave } from './app/files';
 import { saveSettingsNow } from './app/settings';
 import { installShortcuts } from './app/shortcuts';
 import { installAdjustHook } from './core/adjust';
-import { isElectron, platform } from './platform';
+import { batch, isBatchRun, isElectron, platform } from './platform';
 import { createTools } from './tools/index';
 import { recoveryDialog } from './ui/dialogs/misc';
 import { installTooltips } from './ui/feedback';
@@ -26,7 +27,20 @@ declare global {
   }
 }
 
+/**
+ * The hidden window of a command-line batch run (Maginetic --batch): just enough of the app to open and export files,
+ * then the job, then quit. No welcome screen, autosave or recovery.
+ */
+async function bootBatch() {
+  installAdjustHook();
+  installColorModes(app);
+  app.registerTools(createTools(app));
+  window.__maginetic = app;
+  batch.done(await runBatch(await batch.job()));
+}
+
 async function boot() {
+  if (isBatchRun) return bootBatch();
   applyAppearance();
   trackTitlebar();
   installTooltips();
@@ -84,6 +98,11 @@ async function boot() {
 
 void boot().catch((err) => {
   console.error(err);
+  if (isBatchRun) {
+    batch.print(`Maginetic could not start: ${err instanceof Error ? err.message : String(err)}`, true);
+    batch.done(1);
+    return;
+  }
   const pre = document.createElement('pre');
   pre.className = 'boot-error';
   pre.textContent = `Maginetic could not start:\n\n${err instanceof Error ? err.stack ?? err.message : String(err)}`;
