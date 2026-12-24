@@ -274,13 +274,15 @@ type SheetJob = typeof settings.sheet & {
   base: string;
   /** Indexed Color: the sheet is an 8-bit PNG with the document's palette, every color in its place. */
   indexed?: boolean;
+  /** A grid filled down each column first (the command line's --sheet-type columns). */
+  byColumns?: boolean;
 };
 
 const NO_PLAN: SheetPlan = { width: 0, height: 0, frames: [] };
 
 /** The sheet of frames `indices` with tags `tags`, as laid out (`base`) and padded to power-of-two sides when asked (`plan`). */
-function sheetPlan(d: Doc, indices: number[], o: typeof settings.sheet, pixels: (i: number) => ImageData, tags: SheetTag[]): { base: SheetPlan; plan: SheetPlan } {
-  const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale };
+function sheetPlan(d: Doc, indices: number[], o: typeof settings.sheet & { byColumns?: boolean }, pixels: (i: number) => ImageData, tags: SheetTag[]): { base: SheetPlan; plan: SheetPlan } {
+  const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale, byColumns: o.byColumns };
   const base = o.layout === 'packed' ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude, pow2: o.pow2 }) : layoutSheet(indices, d.width, d.height, lay, tags);
   return { base, plan: o.pow2 ? powerOfTwoPlan(base) : base };
 }
@@ -858,8 +860,8 @@ registerExportRunner('animation', async (d, e) => {
  * Command-line batch mode (app/batch.ts): a sprite sheet of frames `indices` written to `file`, and its data (JSON in
  * Aseprite's hash format) to `data` when given. Returns the paths written.
  */
-export async function batchSpriteSheet(d: Doc, o: { layout: SheetLayout; scale: number; ignoreEmpty: boolean; indices: number[]; file: string; data: string | null }): Promise<string[]> {
-  const s: SheetJob = { ...DEFAULT_SETTINGS.sheet, layout: o.layout, scale: o.scale, ignoreEmpty: o.ignoreEmpty, data: o.data ? 'hash' : 'none', frames: { kind: 'all' }, base: stripExt(d.name) || 'sprite', indexed: false };
+export async function batchSpriteSheet(d: Doc, o: { layout: SheetLayout; byColumns: boolean; scale: number; ignoreEmpty: boolean; indices: number[]; file: string; data: string | null }): Promise<string[]> {
+  const s: SheetJob = { ...DEFAULT_SETTINGS.sheet, layout: o.layout, byColumns: o.byColumns, scale: o.scale, ignoreEmpty: o.ignoreEmpty, data: o.data ? 'hash' : 'none', frames: { kind: 'all' }, base: stripExt(d.name) || 'sprite', indexed: false };
   const data = o.data ? { path: o.data, name: lastPart(o.data) } : undefined;
   return pathsOf(await writeSpriteSheet(d, s, o.indices, { file: { path: o.file, name: lastPart(o.file) }, data }));
 }

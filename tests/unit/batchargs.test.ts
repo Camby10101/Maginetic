@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BATCH_USAGE, isBatch, parseBatchArgs, type BatchJob } from '../../electron/batchargs';
+import { layoutSheet } from '../../src/io/spritesheet';
 
 const exe = ['C:\\Maginetic\\Maginetic.exe'];
 const resolve = (p: string) => `/work/${p}`;
@@ -66,5 +67,19 @@ describe('batch mode command line', () => {
     expect(parseBatchArgs([...exe, '-b', 'a.mgn', '-h'])).toEqual({ batch: true, help: true });
     expect(BATCH_USAGE).toContain('--save-as');
     expect(BATCH_USAGE).toContain('--sheet-type');
+  });
+});
+
+describe('batch mode sheet types', () => {
+  const at = (byColumns: boolean) =>
+    layoutSheet([0, 1, 2, 3, 4], 8, 6, { layout: 'grid', columns: 0, spacing: 0, border: 0, scale: 1, byColumns }).frames.map((f) => `${f.index}@${f.x / 8},${f.y / 6}`).sort();
+
+  it('lays rows out along each row, and columns down each column', () => {
+    expect(at(false)).toEqual(['0@0,0', '1@1,0', '2@2,0', '3@0,1', '4@1,1']);
+    expect(at(true)).toEqual(['0@0,0', '1@0,1', '2@1,0', '3@1,1', '4@2,0']);
+    // listed in frame order either way, as the data file numbers them
+    const plan = layoutSheet([0, 1, 2, 3, 4], 8, 6, { layout: 'grid', columns: 0, spacing: 0, border: 0, scale: 1, byColumns: true });
+    expect(plan.frames.map((f) => f.index)).toEqual([0, 1, 2, 3, 4]);
+    expect([plan.width, plan.height]).toEqual([24, 12]);
   });
 });

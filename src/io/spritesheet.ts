@@ -26,6 +26,8 @@ export interface SheetOptions {
   layout: SheetLayout;
   /** Grid layout: frames per row (0 picks a near-square grid). */
   columns: number;
+  /** Grid layout: the frames go down each column before the next, instead of along each row (the command line's --sheet-type columns). */
+  byColumns?: boolean;
   /** Empty pixels around the whole sheet. */
   border: number;
   /** Empty pixels between frames. */
@@ -114,7 +116,11 @@ export function layoutSheet(indices: number[], fw: number, fh: number, o: SheetO
     // a grid ("packed" has no pixels to pack here, so it gets a near-square grid of whole frames)
     const cols = o.layout === 'grid' && o.columns > 0 ? Math.round(o.columns) : Math.max(1, Math.ceil(Math.sqrt(indices.length)));
     rows = [];
-    for (let i = 0; i < indices.length; i += cols) rows.push(indices.slice(i, i + cols));
+    if (o.layout === 'grid' && o.byColumns) {
+      // down each column first: with n rows, the k-th frame goes to row k mod n, column k / n
+      const count = Math.ceil(indices.length / cols);
+      for (let r = 0; r < count; r++) rows.push(indices.filter((_, k) => k % count === r));
+    } else for (let i = 0; i < indices.length; i += cols) rows.push(indices.slice(i, i + cols));
   } else {
     const wanted = new Set(indices);
     const used = new Set<number>();
@@ -141,6 +147,8 @@ export function layoutSheet(indices: number[], fw: number, fh: number, o: SheetO
   rows.forEach((row, ry) =>
     row.forEach((index, cx) => frames.push({ index, x: border + cx * (w + gap), y: border + ry * (h + gap), w, h })),
   );
+  // down each column, the frames still keep their order (the data file numbers them as they are listed)
+  if (o.layout === 'grid' && o.byColumns) frames.sort((a, b) => indices.indexOf(a.index) - indices.indexOf(b.index));
   const plan: SheetPlan = {
     width: rows.length ? border * 2 + cols * w + (cols - 1) * gap : 0,
     height: rows.length ? border * 2 + rows.length * h + (rows.length - 1) * gap : 0,

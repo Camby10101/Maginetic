@@ -8912,6 +8912,10 @@ async function batchExport() {
 
     r = run(['hero.aseprite', '--sheet', 'rows.png', '--sheet-type', 'rows']);
     check(r.code === 0 && pngSize('rows.png') === '16 x 12', `--sheet-type rows lays the frames out in a grid (${pngSize('rows.png')})`);
+    r = run(['hero.aseprite', '--sheet', 'cols.png', '--data', 'cols.json', '--sheet-type', 'columns']);
+    const cols = fs.existsSync(path.join(work, 'cols.json')) ? JSON.parse(fs.readFileSync(path.join(work, 'cols.json'), 'utf8')) : null;
+    const second = cols?.frames?.['1']?.frame;
+    check(r.code === 0 && pngSize('cols.png') === '16 x 12' && second?.x === 0 && second?.y === 6, `--sheet-type columns goes down each column first (frame 1 at ${second?.x}, ${second?.y})`);
 
     r = run(['hero.mgn', '--save-as', 'split/{tag}_{frame}.png']);
     check(r.code === 0 && same(files('split'), ['idle_0.png', 'idle_1.png', 'walk_0.png', 'walk_1.png']) && r.wrote.length === 4, `--save-as {tag}_{frame}.png writes a PNG per frame of each tag, a line each (${files('split').join(', ')})`);

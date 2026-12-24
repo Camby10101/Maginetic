@@ -145,7 +145,7 @@ async function writeSheets(d: Doc, job: BatchJob, sheet: string) {
       if (!frames.length) continue;
       const file = out.dir + sheetName(fillPattern(splitPattern(out.base, byLayer, byTag), values(d, p, null)), 'png');
       const json = data ? data.dir + dataName(fillPattern(splitPattern(data.base, byLayer, byTag), values(d, p, null)), 'json') : null;
-      const written = await batchSpriteSheet(d, { layout: SHEET_LAYOUTS[job.sheetType], scale: job.scale, ignoreEmpty: false, indices: frames, file, data: json });
+      const written = await batchSpriteSheet(d, { layout: SHEET_LAYOUTS[job.sheetType], byColumns: job.sheetType === 'columns', scale: job.scale, ignoreEmpty: false, indices: frames, file, data: json });
       for (const f of written) batch.print(`Wrote ${f}`);
     } finally {
       back();

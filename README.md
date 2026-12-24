@@ -147,6 +147,31 @@ The installer adds Start menu and desktop shortcuts, makes Maginetic the app for
 
 Use **Help → Uninstall Maginetic…** inside the app. You can choose to keep or delete your settings, swatches and recovery data. You can also uninstall from **Windows Settings → Apps**.
 
+## Command line
+
+Like Aseprite's `aseprite -b`, Maginetic can export without opening a window, for build scripts and game pipelines. Run `Maginetic.exe --batch <file> [options]` (or `-b`); paths are relative to the folder you run it in.
+
+```bat
+:: a sprite sheet at 2x with its JSON data (Aseprite's format), the frames packed close together
+Maginetic.exe --batch hero.aseprite --sheet hero.png --data hero.json --sheet-type packed --scale 2
+
+:: a PNG per frame of each tag: idle_0.png, idle_1.png, walk_0.png …
+Maginetic.exe -b hero.mgn --save-as frames/{tag}_{frame}.png
+
+:: an animated GIF per tag, only the Body layer's walk frames as SVGs, and the file saved as Aseprite
+Maginetic.exe -b hero.mgn --save-as {tag}.gif
+Maginetic.exe -b hero.mgn --save-as body/{frame}.svg --layer Body --tag walk
+Maginetic.exe -b hero.mgn --save-as hero.aseprite
+
+:: what is in the file
+Maginetic.exe -b hero.mgn --list-tags --list-layers
+```
+
+- `--save-as <out>` writes `png`, `gif`, `apng`, `qoi`, `svg`, `mgn`, `aseprite` or `psd`, by the extension. `{frame}` (counting from 0 in each tag; `{frame:000}` pads it), `{tag}` and `{layer}` in the name write a file per frame, tag or layer; a picture format gets `_{frame}` added when there is more than one frame. `mgn`, `aseprite` and `psd` save the whole document.
+- `--sheet <out.png>` writes a sprite sheet, with `--data <out.json>` its frames and tags, and `--sheet-type horizontal`, `vertical`, `rows`, `columns` or `packed`.
+- `--scale <n>` (1 to 10), `--split-layers` and `--split-tags` (a file or sheet per layer or tag), `--tag <name>` and `--layer <name>` (only that tag's frames, only that layer), `--ignore-empty` (leaves empty frames out), `--list-tags`, `--list-layers` and `--help`.
+- Each file written prints a line. The exit code is 0 when everything was written; otherwise the reason goes to stderr, with exit code 1 (a file that can't be found or opened, a tag or layer it doesn't have) or 2 (an unknown option or format). A Maginetic window that is open is left alone.
+
 ## Handy shortcuts
 
 | Keys | Action |

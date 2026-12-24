@@ -512,6 +512,34 @@ function endBatch(code: number) {
   process.stderr.write('', done);
 }
 
+/**
+ * Removes the profiles earlier batch runs left behind: the browser still holds some of a profile's files as a run ends,
+ * so a run can't always remove its own. Profiles of runs still going are left alone.
+ */
+function removeOldBatchProfiles() {
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(os.tmpdir());
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const m = /^maginetic-batch-(\d+)$/.exec(name);
+    if (!m || Number(m[1]) === process.pid) continue;
+    try {
+      process.kill(Number(m[1]), 0);
+      continue;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') continue;
+    }
+    try {
+      fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true });
+    } catch {
+      /* try again next time */
+    }
+  }
+}
+
 /** Says what went wrong on stderr and ends the batch run with `code`. */
 function failBatch(message: string, code = 1) {
   process.stderr.write(`Maginetic: ${message}\n`);
@@ -555,6 +583,7 @@ function startBatch(args: Exclude<BatchArgs, { batch: false }>) {
     batchWrites.push({ dir: dir.toLowerCase(), ext: path.extname(out).toLowerCase() });
   }
   app.on('window-all-closed', () => failBatch('The batch window closed before it finished.'));
+  if (batchProfile) removeOldBatchProfiles();
   void app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     serveApp();
