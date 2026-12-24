@@ -132,3 +132,10 @@
   font-weight: 700;
   pointer-events: none;
 }
+
+/* the z-index hint in Cel Properties, like the dialog's other hint */
+.cel-z-hint {
+  color: var(--c-text-faint);
+  font-size: 11px;
+  text-wrap: pretty;
+}

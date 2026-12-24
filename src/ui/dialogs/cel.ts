@@ -37,7 +37,9 @@ export async function celPropertiesDialog(d: Doc, l: RasterLayer, indices: numbe
   const frames = indices.length ? indices : [d.frameIndex];
   const first = frames.includes(d.frameIndex) ? d.frameIndex : frames[0];
   const zField = new NumberField({ min: Z_MIN, max: Z_MAX, value: d.celZAt(l, first), width: 56, onChange: () => {} });
-  zField.el.classList.add('cel-z');
+  // (not a .num field: the opacity's is the dialog's number field for keyboard users and tests)
+  zField.el.classList.replace('num', 'cel-z');
+  zField.el.style.textAlign = 'right';
   const clipped = l.clip || clippedOn(d.layers, l).length > 0;
   const zHint = clipped
     ? 'This layer is part of a clipping mask, so its z-index is kept but not used.'
@@ -48,7 +50,8 @@ export async function celPropertiesDialog(d: Doc, l: RasterLayer, indices: numbe
     sliderField('Opacity', { min: 0, max: 100, value: pct, unit: '%', onInput: (v) => ((pct = v), preview(v / 100)) }).el,
     h('div', { class: 'form-hint' }, `Applies to ${which}. The cel's opacity multiplies the layer's.${linked}`),
     row('Z-index', zField.el),
-    h('div', { class: 'form-hint' }, zHint),
+    // (a hint of its own kind: the opacity's is the dialog's form-hint)
+    h('div', { class: 'cel-z-hint' }, zHint),
     ...ud.els,
   );
   dlg.button('Cancel', false);
