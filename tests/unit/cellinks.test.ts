@@ -16,7 +16,8 @@ import {
 } from '../../src/core/cellinks';
 import { Doc } from '../../src/core/doc';
 import { duplicateLayer, RasterLayer } from '../../src/core/layer';
-import { canvasSize } from '../../src/core/ops';
+import { addMask, canvasSize, deleteMask } from '../../src/core/ops';
+import { defaultTextStyle } from '../../src/core/text';
 import { exportAseprite, importAseprite } from '../../src/io/asedoc';
 import { readAseprite } from '../../src/io/aseprite';
 import { standInCanvas } from './standin';
@@ -197,6 +198,33 @@ describe('linked cels', () => {
     expect(l.celOpacity).toBe(0.5);
     doc.setCelOpacity(l, [1], 0.25);
     expect([0, 1, 2].map((i) => doc.celOpacityAt(l, i))).toEqual([1, 0.25, 0.25]);
+  });
+
+  it('share a layer mask and type on every frame of their link', () => {
+    const { doc, l } = animDoc(3);
+    paint(doc, l, 0, RED);
+    linkCels(doc, l, [0, 1]);
+    // one mask for the linked frames, so painting it on either shows on both
+    addMask(doc, l, 'reveal');
+    const masks = [0, 1, 2].map((i) => doc.withFrame(i, () => l.mask));
+    expect(masks[0]).not.toBeNull();
+    expect(masks[1]).toBe(masks[0]);
+    expect(masks[2]).not.toBeNull();
+    expect(masks[2]).not.toBe(masks[0]);
+    deleteMask(doc, l);
+    expect([0, 1, 2].map((i) => doc.withFrame(i, () => l.mask))).toEqual([null, null, null]);
+    // type set on frame 2 is on frame 1 too, and undoing it takes it off both
+    doc.gotoFrame(1);
+    doc.structural('Type', () => {
+      l.kind = 'text';
+      l.text = { ...defaultTextStyle(), text: 'Hi' };
+    });
+    const typed = () => [0, 1, 2].map((i) => doc.withFrame(i, () => l.text?.text ?? null));
+    expect(typed()).toEqual(['Hi', 'Hi', null]);
+    doc.history.undo();
+    expect(typed()).toEqual([null, null, null]);
+    doc.history.redo();
+    expect(typed()).toEqual(['Hi', 'Hi', null]);
   });
 
   it('stay linked in a duplicated layer, under links of its own', () => {
