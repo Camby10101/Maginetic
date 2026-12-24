@@ -6,6 +6,7 @@ import { saveSettings, settings } from '../app/settings';
 import { checkerPattern } from '../core/canvas';
 import type { Doc, Tag } from '../core/doc';
 import { layoutTagStrip } from '../core/taggroups';
+import { userDataTip } from '../core/userdata';
 import { frameDurationDialog, onionDialog, spriteSheetDialog, tagDialog } from './dialogs/animation';
 import { mirrorTagDialog } from './dialogs/character';
 import { cssVar, drag, h } from './dom';
@@ -267,7 +268,7 @@ export class Timeline {
           class: 'tl-tag',
           dataset: {
             tip: `Tag "${t.name}": frames ${t.from + 1}–${t.to + 1}, ${DIR_NAME[t.dir]}${t.repeat ? `, ${t.repeat === 1 ? 'once' : `${t.repeat} times`}` : ''}`,
-            tipSub: 'Click: select · Shift-click: add to the selection · Double-click: properties',
+            tipSub: [userDataTip(t.data), 'Click: select · Shift-click: add to the selection · Double-click: properties'].filter(Boolean).join(' · '),
           },
         },
         h('span', { class: 'tl-tag-name' }, t.name),

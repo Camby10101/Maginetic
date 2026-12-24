@@ -2,6 +2,7 @@
 import type { App } from '../../app/app';
 import { item, runCommand } from '../../app/commands';
 import { ADJ_DEFS, ADJ_ORDER } from '../../core/adjust';
+import { userDataTip } from '../../core/userdata';
 import { checkerPattern } from '../../core/canvas';
 import type { Doc } from '../../core/doc';
 import { dropLayer, setCollapsed, toggleClip, visibleClipped } from '../../core/groupops';
@@ -386,6 +387,13 @@ export class LayersPanel implements PanelContent {
     if (l.opacity < 1) meta.push(`${Math.round(l.opacity * 100)}%`);
     if (isRaster(l) && l.celOpacity < 1) meta.push(`Cel ${Math.round(l.celOpacity * 100)}%`);
     const nameBox = h('div', { class: 'lr-text' }, name, meta.length ? h('div', { class: 'lr-meta' }, meta.join(' · ')) : null);
+    // User Data shows in the tooltip, and its color as a stripe by the name
+    const ud = userDataTip(l.data);
+    if (ud) {
+      nameBox.dataset.tip = l.name;
+      nameBox.dataset.tipSub = ud;
+    }
+    if (l.data?.color) nameBox.style.boxShadow = `inset 3px 0 0 ${l.data.color.slice(0, 7)}`;
     const cls = ['layer-row'];
     if (active) cls.push('active');
     if (!l.visible) cls.push('hidden-layer');
@@ -640,7 +648,7 @@ export class LayersPanel implements PanelContent {
     const raster = isRaster(l);
     const group = isGroup(l);
     const items: MenuItem[] = [
-      item('layer.properties', { label: 'Rename…' }),
+      item('layer.properties', { label: 'Properties…' }),
       item('layer.duplicate', group ? { label: 'Duplicate Group' } : {}),
       item('layer.delete', group ? { label: 'Delete Group' } : {}),
       { sep: true },

@@ -82,6 +82,7 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
     const color = HEX6.test(t.color) && t.color.toLowerCase() !== '#000000' ? t.color.toLowerCase() : TAG_COLORS[k % TAG_COLORS.length];
     const tag: Tag = { id: uid('T'), name: (t.name || `Tag ${k + 1}`).slice(0, 64), from, to, color, dir };
     if (t.repeat > 0) tag.repeat = t.repeat;
+    if (t.data?.text) tag.data = { text: t.data.text };
     return tag;
   });
   doc.initFrames(frames, 0, tags);
@@ -115,6 +116,7 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
     built[i] = null;
     if (al.type === 1) {
       const g = new GroupLayer((al.name || 'Group').slice(0, 128));
+      g.data = al.data ?? null;
       g.visible = al.visible;
       g.locked = al.locked;
       g.collapsed = !!al.collapsed;
@@ -131,6 +133,14 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
     if (al.type !== 0 && !tileset) return; // tilemaps whose tileset is missing: the reader has warned
     const r = new RasterLayer((al.name || `Layer ${doc.layers.length + 1}`).slice(0, 128), 1, 1);
     built[i] = r;
+    r.data = al.data ?? null;
+    // each frame's cel z-index and User Data
+    for (const c of ase.cels) {
+      const fr = c.layer === i ? frames[c.frame] : undefined;
+      if (!fr) continue;
+      if (c.z) r.celZ.set(fr.id, Math.max(-99, Math.min(99, c.z)));
+      if (c.data) r.celData.set(fr.id, c.data);
+    }
     r.visible = al.visible;
     r.reference = al.reference;
     // a background layer has no Editable flag of its own to read: Aseprite keeps it editable
@@ -362,6 +372,9 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
         }
       : { name: l.name, visible: l.visible, opacity: Math.round(l.opacity * groupFade(l) * 255), blend: aseBlend(l.blend), reference: l.reference, locked: l.locked, childLevel: depthOf(l), continuous: isRaster(l) && l.continuous },
   );
+  order.forEach((l, i) => {
+    if (l.data) layers[i].data = l.data;
+  });
   const cels: AseWriteCel[] = [];
   const tilesets: AseTilesets = [];
   if (doc.layers.some((l) => isGroup(l) && anyEffect(l.effects))) warnings.add('Effects on groups were left out (Aseprite has none).');
@@ -411,6 +424,16 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
       written.add(f);
     });
   });
+  // each frame's cel z-index and User Data go with its cel
+  for (const c of cels) {
+    const l = order[c.layer];
+    const fr = doc.frames[c.frame];
+    if (!isRaster(l) || !fr) continue;
+    const z = l.celZ.get(fr.id);
+    if (z) c.z = z;
+    const data = l.celData.get(fr.id);
+    if (data) c.data = data;
+  }
   if (!layers.length) layers.push({ name: 'Layer 1', visible: true, opacity: 255, blend: 0 });
   const palette = o.palette.filter((c) => HEX6.test(c));
   if (palette.length > 256) warnings.add('Only the first 256 colors were saved as the palette.');
@@ -424,8 +447,8 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
     frames: doc.frames.map((f) => ({ duration: f.duration })),
     layers,
     cels,
-    tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color, repeat: t.repeat ?? 0 })),
-    slices: doc.slices.map(({ name, color, keys }) => ({ name, color, keys })),
+    tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color, repeat: t.repeat ?? 0, text: t.data?.text })),
+    slices: doc.slices.map(({ name, color, keys, data }) => ({ name, color, keys, ...(data?.text ? { data: { text: data.text } } : {}) })),
     palette: indexed?.palette ?? palette.slice(0, 256),
     grid: o.grid,
     ...(isSquare(doc.pixelRatio) ? {} : { pixelRatio: { w: doc.pixelRatio.w, h: doc.pixelRatio.h } }),

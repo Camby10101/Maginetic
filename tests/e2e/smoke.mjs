@@ -85,11 +85,13 @@
 //      and the .mgn it saves: --list-tags and --list-layers, a sprite sheet with its JSON (size, frames, tags), PNGs,
 //      GIFs and an SVG split by tag, layer and frame, --ignore-empty, exit codes and errors (a missing file, an
 //      unknown option, layer or format), and a run while the app is open, which leaves its window alone.
+//   27. User Data and cel z-index: Layer Properties' text and color (undo, redo), a cel's z-index and User Data in Cel
+//      Properties with its badge in the timeline, and a .mgn round trip.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
 // `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides`, `... groups`, `... exports`, `... linked`,
-// `... ratio`, `... effects`, `... lessons08` or `... batch` runs one scenario.
+// `... ratio`, `... effects`, `... lessons08`, `... batch` or `... userdata` runs one scenario.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9803,6 +9805,87 @@ async function batchExport() {
   }
 }
 
+async function userData() {
+  console.log('\nuser data and cel z-index');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  const show = (v) => JSON.stringify(v);
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const chip = (i) => page.locator(`.timeline .tl-cel[data-i="${i}"]`);
+  /** The first layer's User Data, and its cels' z-indexes and User Data frame by frame. */
+  const state = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      const l = d.layers[0];
+      return { data: l.data, z: d.frames.map((_, i) => d.celZAt(l, i)), cel: d.frames.map((_, i) => d.celDataAt(l, i) ?? null) };
+    });
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+
+    await part('Layer Properties', async () => {
+      await page.locator('.welcome .btn.preset').first().click();
+      await page.waitForSelector('.timeline:not(.hidden)');
+      const t = await page.locator('.timeline').boundingBox();
+      await page.mouse.move(t.x + t.width - 8, t.y + 8);
+      await page.keyboard.press('Alt+Shift+n');
+      await until(page, () => page.evaluate(() => window.__maginetic.doc.frames.length === 2));
+      const id = await page.evaluate(() => window.__maginetic.doc.layers[0].id);
+      await page.locator(`.layer-row[data-id="${id}"]`).click({ button: 'right' });
+      await page.locator('.menu .menu-item', { hasText: 'Properties…' }).first().click();
+      await page.locator('.dialog textarea.userdata-text').fill('hero\nfeet at the bottom');
+      await page.locator('.dialog .userdata-pick button', { hasText: 'Color' }).click();
+      await dialogButton('OK').click();
+      let s = await until(page, async () => ((await state()).data ? state() : null));
+      check(s?.data?.text === 'hero\nfeet at the bottom' && /^#[0-9a-f]{6}$/.test(s?.data?.color ?? ''), `Layer Properties keeps the text and color (${show(s?.data)})`);
+      await page.keyboard.press('Control+z');
+      s = await until(page, async () => ((await state()).data === null ? state() : null));
+      check(s?.data === null, 'one undo takes it away');
+      await page.keyboard.press('Control+Shift+z');
+      s = await until(page, async () => ((await state()).data ? state() : null));
+      check(s?.data?.text === 'hero\nfeet at the bottom', 'and redo brings it back');
+    });
+
+    await part('Cel Properties', async () => {
+      await chip(1).dblclick();
+      await page.locator('.dialog input.cel-z').fill('2');
+      await page.locator('.dialog textarea.userdata-text').fill('hit frame');
+      await dialogButton('OK').click();
+      const s = await until(page, async () => ((await state()).z[1] === 2 ? state() : null));
+      check(show(s?.z) === '[0,2]' && s?.cel[1]?.text === 'hit frame' && s?.cel[0] === null, `the cel on frame 2 gets its z-index and User Data (${show(s)})`);
+      const badge = await until(page, async () => (await chip(1).locator('.tl-cel-z').count()) && chip(1).locator('.tl-cel-z').textContent());
+      check(badge === '↑2', `its chip shows the badge (${badge})`);
+    });
+
+    await part('.mgn round trip', async () => {
+      const file = path.join(profile, 'userdata.mgn');
+      await answerSave(app, file);
+      await page.keyboard.press('Control+s');
+      await until(page, () => fs.existsSync(file) && page.evaluate(() => window.__maginetic.doc?.dirty === false), 15000);
+      const saved = await state();
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, file);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'userdata.mgn');
+      const back = await state();
+      check(show(back) === show(saved), `the .mgn reopens with the User Data and z-index (${show(back)})`);
+    });
+  } catch (err) {
+    check(false, `user data stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -9829,6 +9912,7 @@ if (!only || only === 'ratio') await pixelRatio();
 if (!only || only === 'effects') await effects();
 if (!only || only === 'lessons08') await lessons08();
 if (!only || only === 'batch') await batchExport();
+if (!only || only === 'userdata') await userData();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

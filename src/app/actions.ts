@@ -48,7 +48,7 @@ import type { SelSnapshot } from '../core/selection';
 import { decodeImage } from '../io/formats';
 import { IMAGE_FILTER, isElectron, platform } from '../platform';
 import { TransformTool } from '../tools/transform';
-import { Dialog, promptDialog, row } from '../ui/dialog';
+import { Dialog, row } from '../ui/dialog';
 import { adjustDestructive, adjustNow, autoLevelsSpec, editAdjustmentLayer, newAdjustmentLayer } from '../ui/dialogs/adjust';
 import { layerEffectsDialog } from '../ui/dialogs/effects';
 import { canvasSizeDialog, imageSizeDialog, newDocumentDialog, newFromTemplateDialog, rotateDialog } from '../ui/dialogs/document';
@@ -67,6 +67,7 @@ import type { MenuItem } from '../ui/menu';
 import { NumberField } from '../ui/widgets';
 import { frameDurationDialog, gifDialog, importSheetDialog, onionDialog, pngSequenceDialog, spriteSheetDialog, tagDialog } from '../ui/dialogs/animation';
 import { celPropertiesDialog } from '../ui/dialogs/cel';
+import { layerPropertiesDialog } from '../ui/dialogs/userdata';
 import { characterDialog, mirrorTagDialog } from '../ui/dialogs/character';
 import { copySliceBoxCommand, duplicateSliceCommand, newSliceDialog, pasteSliceBoxCommand, sliceBoxCopied, slicesDialog } from '../ui/dialogs/slices';
 import { restorePixelSizeDialog } from '../ui/dialogs/pixelsize';
@@ -335,13 +336,12 @@ async function tileSizeDialog() {
   emitSettings();
 }
 
+/** Layer Properties: the active layer's name and User Data. */
 async function renameLayer() {
   const d = app.doc;
   const l = d?.active;
   if (!d || !l) return;
-  const name = await promptDialog('Rename Layer', 'Name', l.name, 'Rename');
-  const v = name?.trim();
-  if (v && v !== l.name && d.layers.includes(l)) d.updateProps(l, { name: v }, 'Rename Layer');
+  await layerPropertiesDialog(d, l);
 }
 
 function maskOp(mode: MaskMode) {
@@ -472,7 +472,7 @@ export function registerCommands() {
     { id: 'layer.viaCopy', label: 'Layer via Copy', key: 'Mod+J', enabled: hasLayer, run: op((d) => layerVia(d, false)) },
     { id: 'layer.viaCut', label: 'Layer via Cut', key: 'Mod+Shift+J', enabled: hasSel, run: op((d) => layerVia(d, true)) },
     { id: 'layer.delete', label: 'Delete Layer', icon: 'layer-delete', enabled: () => !!app.doc?.active && blockOf(app.doc.layers, app.doc.active).length < app.doc.layers.length, run: op((d) => deleteActive(d)) },
-    { id: 'layer.properties', label: 'Rename Layer…', enabled: hasLayer, run: renameLayer },
+    { id: 'layer.properties', label: 'Layer Properties…', enabled: hasLayer, run: renameLayer },
     // layer groups and clipping masks
     { id: 'layer.newGroup', label: 'New Group', icon: 'folder-add', enabled: hasDoc, run: op((d) => newGroup(d)) },
     { id: 'layer.group', label: 'Group Layers', key: 'Mod+G', icon: 'folder', enabled: hasLayer, run: op((d) => groupLayers(d)) },

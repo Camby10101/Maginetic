@@ -7,6 +7,8 @@ import type { Doc } from '../core/doc';
 import { setCollapsed } from '../core/groupops';
 import { clipBase, depthOf, isInside, isShown, visibleRows } from '../core/groups';
 import { isGroup, isRaster, type GroupLayer, type Layer, type RasterLayer } from '../core/layer';
+import { userDataTip } from '../core/userdata';
+import { zBadge } from '../core/zindex';
 import { h } from './dom';
 import { icon } from './icons';
 import { contextMenu } from './menu';
@@ -41,9 +43,9 @@ export class TimelineLayers {
     const list = visibleRows(d.layers);
     const one = (l: Layer) => {
       const cels = isRaster(l)
-        ? `${!l.animated || d.frames.length === 1}:${d.frames.map((_, i) => d.celOpacityAt(l, i)).join(',')}:${celLinkMarks(d, l).map((m) => m?.link ?? '').join(',')}`
+        ? `${!l.animated || d.frames.length === 1}:${d.frames.map((_, i) => d.celOpacityAt(l, i)).join(',')}:${celLinkMarks(d, l).map((m) => m?.link ?? '').join(',')}:${d.frames.map((_, i) => `${d.celZAt(l, i)}${userDataTip(d.celDataAt(l, i))}`).join(',')}`
         : '';
-      return `${l.id}|${l.name}|${l.kind}|${depthOf(l)}|${isGroup(l) && l.collapsed}|${isShown(l)}|${l.clip}|${cels}`;
+      return `${l.id}|${l.name}|${l.kind}|${depthOf(l)}|${isGroup(l) && l.collapsed}|${isShown(l)}|${l.clip}|${cels}|${userDataTip(l.data)}`;
     };
     const sig = `${d.activeId}#${d.frames.length}#${list.map(one).join('/')}`;
     if (!force && sig === this.sig) return;
@@ -103,7 +105,8 @@ export class TimelineLayers {
     // the selected layer is folded away inside this group
     if (!active && group && (l as GroupLayer).collapsed && d.active && isInside(d.active, l)) cls.push('holds-active');
     const tip = group ? `Group "${l.name}"` : base ? `"${l.name}", clipped to "${base.name}"` : `"${l.name}"`;
-    const el = h('div', { class: cls.join(' '), dataset: { id: l.id, tip, tipSub: 'Click to select' } }, lead, kind, h('span', { class: 'tl-lname-text' }, l.name));
+    const el = h('div', { class: cls.join(' '), dataset: { id: l.id, tip, tipSub: [userDataTip(l.data), 'Click to select'].filter(Boolean).join(' · ') } }, lead, kind, h('span', { class: 'tl-lname-text' }, l.name));
+    if (l.data?.color) el.style.boxShadow = `inset 3px 0 0 ${l.data.color.slice(0, 7)}`;
     el.addEventListener('pointerdown', (e) => {
       if (e.button === 0) this.select(d, l);
     });
@@ -145,8 +148,12 @@ export class TimelineLayers {
     return d.frames.map((_, i) => {
       const v = d.celOpacityAt(l, i);
       const pct = Math.round(v * 100);
-      const tip = linked ? `"${l.name}" shows one image on every frame, at ${pct}% opacity` : `"${l.name}" on frame ${i + 1}: ${pct}% opacity`;
-      const chip = h('div', { class: `tl-cel${linked ? ' linked' : ''}${v < 1 ? ' faded' : ''}`, dataset: { i: String(i), tip, tipSub: 'Double-click: Cel Properties' } }, v < 1 ? `${pct}%` : '');
+      const z = d.celZAt(l, i);
+      const tip = (linked ? `"${l.name}" shows one image on every frame, at ${pct}% opacity` : `"${l.name}" on frame ${i + 1}: ${pct}% opacity`) + (z ? `, z-index ${z}` : '');
+      const sub = [userDataTip(d.celDataAt(l, i)), 'Double-click: Cel Properties'].filter(Boolean).join(' · ');
+      // a z-index shows as a small badge: ↑2 draws two places higher on this frame, ↓1 one lower
+      const badge = z ? h('span', { class: 'tl-cel-z' }, zBadge(z)) : null;
+      const chip = h('div', { class: `tl-cel${linked ? ' linked' : ''}${v < 1 ? ' faded' : ''}${z ? ' has-z' : ''}`, dataset: { i: String(i), tip, tipSub: sub } }, v < 1 ? `${pct}%` : '', badge);
       chip.style.setProperty('--cel', String(v));
       markLinkedCel(chip, marks[i]);
       chip.addEventListener('pointerdown', (e) => {

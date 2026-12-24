@@ -3,6 +3,7 @@
 // from that frame on, until the next key, so an attack hitbox can appear on one frame and go on the next.
 // Pure: no DOM.
 import { apply, boundsOfPoints, type Mat, type Point, type Rect } from './geom';
+import { cleanUserData, userColorJSON, type UserData } from './userdata';
 
 export interface SliceKey {
   /** The key applies from this frame until the next key. */
@@ -24,6 +25,8 @@ export interface Slice {
   color: string;
   /** Sorted by frame, one per frame at most. */
   keys: SliceKey[];
+  /** User Data (the slice dialog): a note and a color for scripts and game engines. Never changed in place. */
+  data?: UserData;
 }
 
 export type SliceKind = 'box' | 'hitbox' | 'hurtbox' | 'pivot' | 'nine';
@@ -297,7 +300,9 @@ export function defaultCenter(w: number, h: number): Rect {
 export function slicesJSON(slices: Slice[]): unknown[] {
   return slices.map((s) => ({
     name: s.name,
-    color: `${s.color.slice(0, 7).toLowerCase()}ff`,
+    // User Data, as Aseprite writes it: its color stands for the slice's, and its text goes in "data"
+    color: s.data?.color ? userColorJSON(s.data.color) : `${s.color.slice(0, 7).toLowerCase()}ff`,
+    ...(s.data?.text ? { data: s.data.text } : {}),
     keys: s.keys.map((k) => {
       const out: Record<string, unknown> = { frame: k.frame, bounds: { x: k.x, y: k.y, w: k.w, h: k.h } };
       if (k.center) out.center = { ...k.center };
@@ -328,12 +333,15 @@ export function validSlices(v: unknown): Slice[] {
       keys.push(key);
     }
     if (!keys.length) continue;
-    out.push({
+    const sl: Slice = {
       id: typeof o.id === 'string' && o.id ? o.id : `s${Math.random().toString(36).slice(2, 9)}`,
       name: typeof o.name === 'string' && o.name.trim() ? o.name.trim().slice(0, 100) : 'slice',
       color: typeof o.color === 'string' && /^#[0-9a-f]{6}/i.test(o.color) ? o.color.slice(0, 7) : SLICE_KINDS.box.color,
       keys: sorted(keys),
-    });
+    };
+    const data = cleanUserData(o.data);
+    if (data) sl.data = data;
+    out.push(sl);
   }
   return out;
 }
