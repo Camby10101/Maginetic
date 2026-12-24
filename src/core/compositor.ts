@@ -1,10 +1,11 @@
 import { createCanvas, resetCtx, scratchCanvas, type Ctx } from './canvas';
 import type { Doc, GroupFloatLive, LiveEdit, StrokeLive } from './doc';
-import { intersect, union, type Rect } from './geom';
+import { anyEffect, applyOverlay, decorate, effectReach, type FxOptions, type LayerEffects } from './effects';
+import { inflate, intersect, union, type Rect } from './geom';
 import { hasTree, isInside } from './groups';
 import { blendOp, isGroup, isRaster, maskOrigin, type AdjustmentLayer, type GroupLayer, type Layer, type RasterLayer } from './layer';
 import type { Selection } from './selection';
-import { previewOnPalette } from './indexsync';
+import { modeState, previewOnPalette } from './indexsync';
 
 /**
  * Applies an adjustment layer to the composite inside rect `r`. Returns a canvas whose top-left
@@ -126,7 +127,48 @@ export class Compositor {
   }
 
   invalidate(r: Rect | null) {
+    // layer effects reach past the pixels that changed
+    const m = r ? this.reach() : 0;
+    if (r && m) r = inflate(r, m);
     this.dirty = r ? union(this.dirty, r) : this.doc.rect;
+  }
+
+  /** The farthest any layer's effects (with those of the groups around it) reach past its pixels. */
+  private reach(): number {
+    let m = 0;
+    for (const l of this.doc.layers) {
+      let k = 0;
+      for (let x: Layer | null = l; x; x = x.parent) {
+        const fx = this.fxOf(x);
+        if (fx) k += effectReach(fx);
+      }
+      m = Math.max(m, k);
+    }
+    return m;
+  }
+
+  /** The layer's effects when any are switched on (adjustment layers have none). */
+  private fxOf(l: Layer): LayerEffects | null {
+    return l.kind !== 'adjustment' && anyEffect(l.effects) ? l.effects : null;
+  }
+
+  /** Effects in an Indexed Color or Grayscale document keep to its colors, solid or clear. */
+  private fxOpts(): FxOptions {
+    const mode = modeState(this.doc);
+    return mode ? { color: (c) => mode.color(c), hard: true } : {};
+  }
+
+  /**
+   * Puts a layer's effects on what buffer B holds over S: 'overlay' colors its pixels, 'around' adds the shadow and
+   * glow under them and the outline over them, 'all' does both.
+   */
+  private applyFx(B: Target, S: Rect, fx: LayerEffects, which: 'all' | 'overlay' | 'around') {
+    const x = S.x - B.ox, y = S.y - B.oy;
+    const img = B.ctx.getImageData(x, y, S.w, S.h);
+    const opts = this.fxOpts();
+    if (which !== 'around') applyOverlay(img, fx.overlay, opts);
+    if (which !== 'overlay') decorate(img, fx, opts);
+    B.ctx.putImageData(img, x, y);
   }
 
   get isDirty() {
@@ -234,7 +276,9 @@ export class Compositor {
    * Draws a pixel or type layer onto t: its pixels, with live edits and its mask, at `alpha` with composite
    * operation `op` (its own opacity and blend mode unless a clipping mask says otherwise).
    */
-  private drawRaster(t: Target, layer: RasterLayer, R: Rect, alpha = layer.opacity * layer.celOpacity, op = blendOp(layer.blend)) {
+  private drawRaster(t: Target, layer: RasterLayer, R: Rect, alpha = layer.opacity * layer.celOpacity, op = blendOp(layer.blend), effects = true) {
+    const fx = effects ? this.fxOf(layer) : null;
+    if (fx) return this.drawRasterFx(t, layer, R, alpha, op, fx);
     const doc = this.doc;
     const live = this.liveFor(layer);
     const gf = this.groupFloat(layer);
@@ -253,7 +297,7 @@ export class Compositor {
       return;
     }
 
-    // The layer's own pixels as they show right now, in a buffer. (A step for layer effects would go after this.)
+    // The layer's own pixels as they show right now, in a buffer. (Layers with effects come through drawRasterFx.)
     const b = scratchCanvas('comp-layer', r.w, r.h);
     const tctx = b.ctx;
     tctx.clearRect(0, 0, r.w, r.h);
@@ -337,6 +381,27 @@ export class Compositor {
   }
 
   /**
+   * A pixel or type layer with effects: its pixels (with live edits and mask) drawn by themselves into a buffer that
+   * reaches past them, the effects made from what shows, and the lot put onto t at `alpha` with operation `op`.
+   */
+  private drawRasterFx(t: Target, layer: RasterLayer, R: Rect, alpha: number, op: GlobalCompositeOperation, fx: LayerEffects) {
+    const m = effectReach(fx);
+    // a layer being moved or transformed can show anywhere
+    const anywhere = this.liveFor(layer)?.kind === 'float' || !!this.groupFloat(layer);
+    const O = anywhere ? R : intersect(R, inflate(layer.bounds(), m));
+    if (!O) return;
+    const S = inflate(O, m);
+    const B = this.take(S);
+    try {
+      this.drawRaster(B, layer, S, 1, 'source-over', false);
+      this.applyFx(B, S, fx, 'all');
+      blit(t, B, O, alpha, op);
+    } finally {
+      this.give();
+    }
+  }
+
+  /**
    * A group's or adjustment layer's mask (document-sized, at 0,0) as it shows right now, a stroke, a preview or
    * a group transform in progress included. null when it has no mask switched on.
    */
@@ -395,20 +460,37 @@ export class Compositor {
    */
   private drawGroup(t: Target, g: GroupLayer, R: Rect) {
     const list = this.kids?.get(g) ?? [];
-    if (g.blend === 'pass-through') {
+    // (with effects, a Pass Through group is put together on its own, like Normal, to make them from)
+    if (g.blend === 'pass-through' && !this.fxOf(g)) {
       if (g.opacity >= 1 && !(g.mask && g.mask.enabled)) this.drawList(t, list, R);
       // its opacity and mask fade between what was below before and after its layers went on
       else this.mixed(t, R, g.opacity, g, () => this.drawList(t, list, R));
       return;
     }
-    const G = this.take(R);
+    const G = this.groupBuffer(g, R);
     try {
-      this.drawGroupContents(G, g, R);
-      // (A step for effects on the group's own pixels would go here, before it blends.)
       blit(t, G, R, g.opacity, blendOp(g.blend));
     } finally {
       this.give();
     }
+  }
+
+  /**
+   * A group's layers put together on their own, with its mask and effects, in a buffer covering R (and, with effects,
+   * as far past it as they reach). Hand it back with give().
+   */
+  private groupBuffer(g: GroupLayer, R: Rect): Target {
+    const fx = this.fxOf(g);
+    const S = fx ? inflate(R, effectReach(fx)) : R;
+    const G = this.take(S);
+    try {
+      this.drawGroupContents(G, g, S);
+      if (fx) this.applyFx(G, S, fx, 'all');
+    } catch (err) {
+      this.give();
+      throw err;
+    }
+    return G;
   }
 
   /** A group's layers put together on their own into the empty buffer G, with the group's mask. */
@@ -477,13 +559,19 @@ export class Compositor {
       else drawClipped();
       return;
     }
-    const T = this.take(R);
+    // the base's effects draw with it, made from its own pixels: what's clipped onto it keeps to those, not to them
+    const fx = baseIn ? this.fxOf(base) : null;
+    const S = fx ? inflate(R, effectReach(fx)) : R;
+    const T = this.take(S);
     try {
       // the base by itself: its pixels, mask and cel opacity, before its own opacity and blend mode
-      if (isGroup(base)) this.drawGroupContents(T, base, R);
-      else this.drawRaster(T, base, R, base.celOpacity, 'source-over');
+      if (isGroup(base)) this.drawGroupContents(T, base, S);
+      else this.drawRaster(T, base, S, base.celOpacity, 'source-over', false);
       if (baseIn) {
-        for (const l of clipped) this.drawAtop(T, l, R);
+        // its color overlay goes on its own pixels, under the clipped layers; the shadow, glow and outline around the lot
+        if (fx) this.applyFx(T, S, fx, 'overlay');
+        for (const l of clipped) this.drawAtop(T, l, S);
+        if (fx) this.applyFx(T, S, fx, 'around');
         blit(t, T, R, base.opacity, blendOp(base.blend));
       } else {
         // The base is left out of this render (a reference layer in an export, or not an onion skin's kind of
@@ -524,9 +612,8 @@ export class Compositor {
   /** Draws a pixel layer, or a group put together on its own, with its opacity and composite operation `op`. */
   private drawFlat(t: Target, l: RasterLayer | GroupLayer, R: Rect, op: GlobalCompositeOperation) {
     if (isRaster(l)) return this.drawRaster(t, l, R, l.opacity * l.celOpacity, op);
-    const G = this.take(R);
+    const G = this.groupBuffer(l, R);
     try {
-      this.drawGroupContents(G, l, R);
       blit(t, G, R, l.opacity, op);
     } finally {
       this.give();

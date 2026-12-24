@@ -194,3 +194,29 @@
   border: 1px solid var(--c-line-dark);
   border-width: 1px 0;
 }
+
+/* ---------- 0.8.0: layer effects ---------- */
+
+/* the "fx" badge on a layer with effects: a click opens them */
+.lr-fx {
+  padding: 0 3px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-family: var(--font-caps);
+  font-size: 9px;
+  font-style: italic;
+  line-height: 13px;
+  color: var(--c-text-dim);
+  box-shadow: var(--sunken);
+  cursor: pointer;
+}
+
+.lr-fx:hover {
+  color: var(--c-text);
+  background: var(--c-bg4);
+}
+
+/* each effect's on/off box heads its settings */
+.fx-dialog .fx-head {
+  margin-top: 6px;
+}

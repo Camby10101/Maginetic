@@ -2,6 +2,7 @@ import { createCanvas, type Ctx } from './canvas';
 import type { RGB } from './color';
 import { uid } from './events';
 import { contains, union, type Rect } from './geom';
+import { cloneEffects, type LayerEffects } from './effects';
 import type { Tilemap } from './tilemap';
 
 export type BlendMode =
@@ -154,6 +155,8 @@ export abstract class LayerBase {
    * base) has pixels. With no such layer it draws as usual.
    */
   clip = false;
+  /** Live effects (outline, drop shadow, glow, color overlay) drawn from the layer's pixels; null: none. Not on adjustment layers. */
+  effects: LayerEffects | null = null;
   abstract readonly kind: LayerKind;
 
   constructor(name: string) {
@@ -295,10 +298,11 @@ export interface LayerProps {
   alphaLocked?: boolean;
   reference?: boolean;
   clip?: boolean;
+  effects?: LayerEffects | null;
 }
 
 export function getProps(l: Layer): LayerProps {
-  const p: LayerProps = { name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend, reference: l.reference, clip: l.clip };
+  const p: LayerProps = { name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend, reference: l.reference, clip: l.clip, effects: l.effects ? cloneEffects(l.effects) : null };
   if (isRaster(l)) p.alphaLocked = l.alphaLocked;
   return p;
 }
@@ -312,6 +316,7 @@ export function setProps(l: Layer, p: Partial<LayerProps>) {
   if (p.alphaLocked !== undefined && isRaster(l)) l.alphaLocked = p.alphaLocked;
   if (p.reference !== undefined) l.reference = p.reference;
   if (p.clip !== undefined) l.clip = p.clip;
+  if (p.effects !== undefined) l.effects = p.effects ? cloneEffects(p.effects) : null;
 }
 
 /**

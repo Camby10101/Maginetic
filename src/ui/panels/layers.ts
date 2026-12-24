@@ -8,7 +8,9 @@ import { dropLayer, setCollapsed, toggleClip, visibleClipped } from '../../core/
 import { ancestorsOf, childIndex, childrenOf, clipBase, depthOf, descendantsOf, hasTree, isInside, isShown, siblingAbove, siblingBelow, visibleRows } from '../../core/groups';
 import { BLEND_MODES, GROUP_BLEND_MODES, isGroup, isRaster, maskOrigin, type BlendMode, type GroupLayer, type Layer } from '../../core/layer';
 import { OpError, selectionFromLayer, toggleMask } from '../../core/ops';
+import { anyEffect } from '../../core/effects';
 import { editAdjustmentLayer } from '../dialogs/adjust';
+import { layerEffectsDialog } from '../dialogs/effects';
 import type { PanelContent } from '../dock';
 import { cssVar, drag, h, reveal } from '../dom';
 import { toast } from '../feedback';
@@ -147,6 +149,7 @@ export class LayersPanel implements PanelContent {
       { class: 'layers-foot' },
       iconButton('mask', 'Add layer mask (from the selection if there is one)', () => void runCommand('layer.mask.auto')),
       adjBtn,
+      iconButton('fx', 'Layer effects: outline, drop shadow, glow, color overlay', () => void runCommand('layer.effects')),
       h('span', { class: 'grow' }),
       iconButton('merge', 'Merge down', () => void runCommand('layer.mergeDown'), 'Mod+E'),
       iconButton('duplicate', 'Duplicate layer', () => void runCommand('layer.duplicate')),
@@ -368,6 +371,15 @@ export class LayersPanel implements PanelContent {
     if (isRaster(l) && l.alphaLocked) flags.append(icon('alpha'));
     if (l.reference) flags.append(h('span', { class: 'lr-ref', dataset: { tip: 'Reference layer', tipSub: 'Shows while you draw, never exports' } }, 'Ref'));
     if (l.locked) flags.append(icon('lock'));
+    if (anyEffect(l.effects) && l.kind !== 'adjustment') {
+      const fx = h('button', { class: 'lr-fx', type: 'button', tabIndex: -1, dataset: { tip: 'Layer effects', tipSub: 'Click to change them' } }, 'fx');
+      fx.addEventListener('pointerdown', (e) => e.stopPropagation());
+      fx.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void layerEffectsDialog(l);
+      });
+      flags.append(fx);
+    }
     const meta: string[] = [];
     // a group's own blend mode is Pass Through; anything else is worth showing
     if (l.blend !== (group ? 'pass-through' : 'normal')) meta.push((group ? GROUP_BLEND_MODES : BLEND_MODES).find((b) => b.id === l.blend)?.label ?? l.blend);
@@ -634,6 +646,7 @@ export class LayersPanel implements PanelContent {
       { sep: true },
     ];
     if (l.kind === 'adjustment') items.push(item('layer.editAdjustment'), { sep: true });
+    else items.push(item('layer.effects'), { sep: true });
     items.push(item('layer.group'));
     if (group) items.push(item('layer.ungroup'));
     items.push(l.clip ? item('layer.unclip') : item('layer.clip'), { sep: true });

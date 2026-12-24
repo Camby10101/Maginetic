@@ -6,6 +6,7 @@ import { ADJ_DEFS } from '../core/adjust';
 import { canvasToBlob, cloneCanvas, createCanvas } from '../core/canvas';
 import { Doc, flattenToCanvas, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc';
 import { uid } from '../core/events';
+import { anyEffect, effectsFromJSON, type LayerEffects } from '../core/effects';
 import { normalizeTree } from '../core/groups';
 import {
   AdjustmentLayer,
@@ -141,6 +142,8 @@ interface MgnLayer {
   clip?: boolean;
   /** A group folded shut in the Layers panel and the timeline (0.8). */
   collapsed?: boolean;
+  /** Live layer effects: outline, drop shadow, glow and color overlay (0.8); missing: none. */
+  effects?: LayerEffects;
 }
 
 interface MgnDoc {
@@ -210,6 +213,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
     if (l.reference) e.reference = true;
     if (l.parent) e.parent = doc.layers.indexOf(l.parent);
     if (l.clip) e.clip = true;
+    if (anyEffect(l.effects) && l.kind !== 'adjustment') e.effects = l.effects;
     let mask = l.mask;
     if (isRaster(l)) {
       const c0 = l.animated ? (l.cels.get(doc.frames[0].id) ?? celOf(l)) : celOf(l);
@@ -384,6 +388,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     if (layer.blend === 'pass-through' && !isGroup(layer)) layer.blend = 'normal';
     layer.reference = e.reference === true;
     layer.clip = e.clip === true;
+    layer.effects = layer.kind === 'adjustment' ? null : effectsFromJSON(e.effects);
     doc.layers.push(layer);
     doc.layerCounter++;
   }

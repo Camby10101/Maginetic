@@ -50,6 +50,7 @@ import { IMAGE_FILTER, isElectron, platform } from '../platform';
 import { TransformTool } from '../tools/transform';
 import { Dialog, promptDialog, row } from '../ui/dialog';
 import { adjustDestructive, adjustNow, autoLevelsSpec, editAdjustmentLayer, newAdjustmentLayer } from '../ui/dialogs/adjust';
+import { layerEffectsDialog } from '../ui/dialogs/effects';
 import { canvasSizeDialog, imageSizeDialog, newDocumentDialog, newFromTemplateDialog, rotateDialog } from '../ui/dialogs/document';
 import { fillDialog, modifySelection, strokeDialog } from '../ui/dialogs/edit';
 import { exportDialog, quickExportPNG } from '../ui/dialogs/export';
@@ -470,6 +471,7 @@ export function registerCommands() {
     { id: 'layer.newGroup', label: 'New Group', icon: 'folder-add', enabled: hasDoc, run: op((d) => newGroup(d)) },
     { id: 'layer.group', label: 'Group Layers', key: 'Mod+G', icon: 'folder', enabled: hasLayer, run: op((d) => groupLayers(d)) },
     { id: 'layer.ungroup', label: 'Ungroup Layers', key: 'Mod+Shift+G', enabled: groupActive, run: op((d) => ungroupLayers(d)) },
+    { id: 'layer.effects', label: 'Layer Effects…', icon: 'fx', enabled: () => hasLayer() && !isAdjustment(), run: () => layerEffectsDialog() },
     { id: 'layer.clip', label: 'Create Clipping Mask', icon: 'clip', enabled: canClip, run: layerOp((d, l) => createClippingMask(d, l)) },
     { id: 'layer.unclip', label: 'Release Clipping Mask', icon: 'clip', enabled: () => !!app.doc?.active?.clip, run: layerOp((d, l) => releaseClippingMask(d, l)) },
     {
@@ -1057,6 +1059,7 @@ export const MENUS: MenuDef[] = [
         item('layer.delete', { label: groupActive() ? 'Delete Group' : 'Delete Layer' }),
         item('layer.properties'),
         item('layer.editAdjustment', { hidden: !isAdjustment() }),
+        item('layer.effects'),
         sep,
         {
           label: 'Layer Mask',
