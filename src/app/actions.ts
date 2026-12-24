@@ -471,7 +471,7 @@ export function registerCommands() {
     { id: 'layer.newGroup', label: 'New Group', icon: 'folder-add', enabled: hasDoc, run: op((d) => newGroup(d)) },
     { id: 'layer.group', label: 'Group Layers', key: 'Mod+G', icon: 'folder', enabled: hasLayer, run: op((d) => groupLayers(d)) },
     { id: 'layer.ungroup', label: 'Ungroup Layers', key: 'Mod+Shift+G', enabled: groupActive, run: op((d) => ungroupLayers(d)) },
-    { id: 'layer.effects', label: 'Layer Effects…', icon: 'fx', enabled: () => hasLayer() && !isAdjustment(), run: () => layerEffectsDialog() },
+    { id: 'layer.effects', label: 'Layer Effectsâ€¦', icon: 'fx', enabled: () => hasLayer() && !isAdjustment(), run: () => layerEffectsDialog() },
     { id: 'layer.clip', label: 'Create Clipping Mask', icon: 'clip', enabled: canClip, run: layerOp((d, l) => createClippingMask(d, l)) },
     { id: 'layer.unclip', label: 'Release Clipping Mask', icon: 'clip', enabled: () => !!app.doc?.active?.clip, run: layerOp((d, l) => releaseClippingMask(d, l)) },
     {

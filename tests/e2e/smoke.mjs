@@ -62,10 +62,13 @@
 //      a hidden, a faded and a locked group, Pass Through against Normal with a Multiply layer, clipping by Alt+click
 //      and a clipped adjustment layer, nested and empty groups, a group's pixels as a selection, the Move tool on a
 //      group over two frames, folding in the Layers panel and the timeline, and .mgn, Aseprite and PSD round trips.
+//   21. Layer effects: an outline shown live from Layer › Layer Effects… (one undo step, the fx badge), Cancel taking a
+//      drop shadow away, a pencil stroke getting its outline as it lands, PNG, sprite sheet and GIF exports with the
+//      effects, a .mgn round trip, a duplicate keeping them, Merge Down baking them in, and a glow on a group.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
-// `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides` or `... groups` runs one scenario.
+// `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides`, `... groups` or `... effects` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7812,6 +7815,239 @@ async function groups() {
   }
 }
 
+async function effects() {
+  console.log('\neffects');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  /** An item of the open menus, by its whole label. */
+  const menuItem = (name) => page.locator('.menu .menu-item', { has: page.locator('.mi-label', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) }).first();
+  /** Clicks a menu of the menu bar, then each item in turn (a submenu opens on its click). */
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  const setTool = (id) => page.evaluate((id) => window.__maginetic.setTool(id), id);
+  const activeName = () => page.evaluate(() => window.__maginetic.doc.active?.name ?? null);
+  const idOf = (name) => page.evaluate((n) => window.__maginetic.doc.layers.find((l) => l.name === n)?.id ?? 'none', name);
+  const row = async (name) => page.locator(`.layers-panel .layer-row[data-id="${await idOf(name)}"]`);
+  const pick = async (name) => {
+    await (await row(name)).locator('.lr-name').click();
+    await until(page, async () => (await activeName()) === name);
+  };
+  /** A layer's effects as saved (null: none). */
+  const fxOf = (name) => page.evaluate((n) => JSON.stringify(window.__maginetic.doc.layers.find((l) => l.name === n)?.effects ?? null), name);
+  /** The picture's colour at (x, y) on the current frame, as exports make it. */
+  const pixelAt = (x, y) =>
+    page.evaluate(([x, y]) => {
+      const d = window.__maginetic.doc;
+      return Array.from(d.renderFrame(d.frameIndex).getContext('2d').getImageData(x, y, 1, 1).data.slice(0, 3));
+    }, [x, y]);
+  /** The canvas view's colour at (x, y): the document's own compositor, which redraws only what changed. */
+  const viewAt = (x, y) =>
+    page.evaluate(([x, y]) => {
+      const d = window.__maginetic.doc;
+      d.compositor.render();
+      return Array.from(d.compositor.canvas.getContext('2d').getImageData(x, y, 1, 1).data.slice(0, 3));
+    }, [x, y]);
+  const near = (a, b, t = 3) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= t);
+  const shows = async (x, y, want) => !!(await until(page, async () => near(await pixelAt(x, y), want)));
+  /** A file's picture at (x, y), decoded by the app's browser (a GIF's first frame). */
+  const fileAt = (bytes, x, y) =>
+    page.evaluate(async ([b64, x, y]) => {
+      const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const img = await createImageBitmap(new Blob([bin]));
+      const c = new OffscreenCanvas(img.width, img.height);
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      return Array.from(g.getImageData(x, y, 1, 1).data.slice(0, 4));
+    }, [bytes.toString('base64'), x, y]);
+  const fill = (name, color, x, y, w, h) =>
+    page.evaluate(([name, color, x, y, w, h]) => {
+      const d = window.__maginetic.doc;
+      const l = d.layers.find((q) => q.name === name);
+      l.ctx.fillStyle = color;
+      l.ctx.fillRect(x - l.x, y - l.y, w, h);
+      l.touch();
+      d.structureChanged();
+    }, [name, color, x, y, w, h]);
+  const saveAs = async (file) => {
+    await answerSave(app, file);
+    await page.keyboard.press('Control+Shift+s');
+    const bytes = await waitForFile(page, file);
+    await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+    return bytes;
+  };
+  const closeDoc = async () => {
+    await page.keyboard.press('Control+w');
+    await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+  };
+  const openFile = async (file) => {
+    await answerOpen(app, file);
+    await page.keyboard.press('Control+o');
+    await until(page, async () => (await docInfo(page))?.name === path.basename(file));
+  };
+  /** Opens the Layer Effects dialog from the Layer menu. */
+  const openFx = async () => {
+    await menu('Layer', 'Layer Effects…');
+    await page.waitForSelector('.fx-dialog');
+  };
+  /** Ticks or unticks an effect's box in the dialog. */
+  const tick = (label) => page.locator('.fx-dialog .fx-head .check', { hasText: label }).click();
+  const BACK = [64, 128, 192];
+  const RED = [200, 60, 60];
+  const BLACK = [0, 0, 0];
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page));
+    await page.keyboard.press('Control+Shift+n');
+    await until(page, async () => (await docInfo(page))?.layers.length === 2);
+    await page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      ['Back', 'Art'].forEach((n, i) => (d.layers[i].name = n));
+    });
+    await fill('Back', '#4080c0', 0, 0, 32, 32);
+    await fill('Art', '#c83c3c', 10, 10, 8, 8);
+    check(near(await pixelAt(12, 12), RED) && near(await pixelAt(9, 12), BACK), 'set up: a red square over a blue layer');
+
+    await part('the Layer Effects dialog', async () => {
+      await pick('Art');
+      const n = await steps();
+      await openFx();
+      await tick('Outline');
+      const live = await shows(9, 12, BLACK);
+      check(live && (await steps()) === n, 'ticking Outline shows a black outline on the canvas at once, before OK, with no undo step yet');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.fx-dialog', { state: 'detached' });
+      const badge = await until(page, async () => (await (await row('Art')).locator('.lr-fx').count()) === 1);
+      check((await steps()) === n + 1 && badge && (await shows(9, 12, BLACK)) && near(await pixelAt(8, 12), BACK), 'OK makes one undo step, the row gets an fx badge, and the outline is 1 px wide');
+      check(near(await pixelAt(9, 9), BLACK), 'square corners fill the diagonal');
+      await page.keyboard.press('Control+z');
+      const undone = await shows(9, 12, BACK);
+      const noBadge = await until(page, async () => (await (await row('Art')).locator('.lr-fx').count()) === 0);
+      await page.keyboard.press('Control+Shift+z');
+      check(undone && noBadge && (await shows(9, 12, BLACK)), 'Ctrl+Z takes the outline and badge away, Ctrl+Shift+Z puts them back');
+    });
+
+    await part('Cancel puts back what was there', async () => {
+      const n = await steps();
+      await (await row('Art')).locator('.lr-fx').click();
+      await page.waitForSelector('.fx-dialog');
+      await tick('Drop Shadow');
+      // 75% black over the blue, 2 px down and right, past the outline
+      const shadow = await shows(19, 19, BACK.map((v) => Math.round(v * 0.25)));
+      await dialogButton('Cancel').click();
+      await page.waitForSelector('.fx-dialog', { state: 'detached' });
+      check(shadow && (await shows(19, 19, BACK)) && (await steps()) === n && (await shows(9, 12, BLACK)), 'the fx badge opens the dialog; a drop shadow shows live, and Cancel takes it away without an undo step');
+    });
+
+    await part('painting keeps the effects up to date', async () => {
+      await setTool('pencil');
+      await page.evaluate(() => window.__maginetic.setFg({ r: 200, g: 60, b: 60 }));
+      const n = await steps();
+      await strokeDoc(page, 24, 4, 28, 4);
+      await until(page, async () => (await steps()) > n);
+      const ok = await until(page, async () => near(await viewAt(26, 3), BLACK) && near(await viewAt(26, 5), BLACK) && near(await viewAt(26, 4), RED));
+      check(!!ok, `a pencil stroke gets its outline on the canvas as it lands (${await viewAt(26, 3)})`);
+      await page.keyboard.press('Control+z');
+      check(!!(await until(page, async () => near(await viewAt(26, 3), BACK))), 'and loses it on undo');
+    });
+
+    await part('exports include the effects', async () => {
+      const png = path.join(profile, 'fx.png');
+      await answerSave(app, png);
+      await page.keyboard.press('Control+Alt+Shift+w');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Export…').click();
+      const p = await waitForFile(page, png);
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const a = p ? await fileAt(p, 9, 12) : [];
+      check(near(a.slice(0, 3), BLACK) && a[3] === 255, `the PNG has the outline (${a})`);
+      const sheet = path.join(profile, 'fx-sheet.png');
+      await answerSave(app, sheet);
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Export…').click();
+      const s = await waitForFile(page, sheet);
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const b = s ? await fileAt(s, 9, 12) : [];
+      check(near(b.slice(0, 3), BLACK), `the sprite sheet has the outline (${b})`);
+      const gif = path.join(profile, 'fx.gif');
+      await answerSave(app, gif);
+      await page.keyboard.press('Control+Alt+g');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Export…').click();
+      const g = await waitForFile(page, gif);
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const c = g ? await fileAt(g, 9, 12) : [];
+      check(near(c.slice(0, 3), BLACK, 8), `the GIF has the outline (${c})`);
+    });
+
+    await part('a .mgn round trip', async () => {
+      const before = await fxOf('Art');
+      const file = path.join(profile, 'fx.mgn');
+      await saveAs(file);
+      await closeDoc();
+      await openFile(file);
+      check((await fxOf('Art')) === before && (await shows(9, 12, BLACK)), `the .mgn keeps the layer's effects (${await fxOf('Art')})`);
+    });
+
+    await part('duplicating and merging', async () => {
+      await pick('Art');
+      await page.keyboard.press('Control+j');
+      await until(page, async () => (await docInfo(page))?.layers.length === 3);
+      const copy = (await docInfo(page)).layers[2];
+      check((await fxOf(copy)) === (await fxOf('Art')), `the duplicate "${copy}" has the effects too`);
+      const before = await pixelAt(9, 12);
+      await page.keyboard.press('Control+e');
+      await until(page, async () => (await docInfo(page))?.layers.length === 2);
+      const baked = await page.evaluate(() => {
+        const l = window.__maginetic.doc.layers.find((q) => q.name === 'Art');
+        const px = l.ctx.getImageData(9 - l.x, 12 - l.y, 1, 1).data;
+        return Array.from(px);
+      });
+      check((await fxOf('Art')) === 'null' && near(baked, [0, 0, 0, 255]) && near(await pixelAt(9, 12), before), `Merge Down bakes the outline into the pixels and the picture stays the same (${baked})`);
+      await page.keyboard.press('Control+z');
+      check(!!(await until(page, async () => (await docInfo(page))?.layers.length === 3)) && (await fxOf('Art')) !== 'null', 'and Ctrl+Z puts the layers and their effects back');
+    });
+
+    await part('effects on a group', async () => {
+      await pick('Back');
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        d.layers = d.layers.filter((l) => l.name === 'Back' || l.name === 'Art');
+        d.layers.find((l) => l.name === 'Art').effects = null;
+        d.structureChanged();
+      });
+      await pick('Art');
+      await page.keyboard.press('Control+g');
+      await until(page, async () => (await activeName()) === 'Group 1');
+      await openFx();
+      await tick('Glow');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.fx-dialog', { state: 'detached' });
+      const fx = JSON.parse(await fxOf('Group 1'));
+      const glow = await pixelAt(9, 12);
+      check(fx?.glow?.on && !near(glow, BACK) && near(await pixelAt(2, 2), BACK), `a Pass Through group gets a glow around its layers (${glow})`);
+    });
+  } catch (err) {
+    check(false, `effects stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -7832,6 +8068,7 @@ if (!only || only === 'autotile') await autotile();
 if (!only || only === 'palette') await palette();
 if (!only || only === 'guides') await guides();
 if (!only || only === 'groups') await groups();
+if (!only || only === 'effects') await effects();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');
