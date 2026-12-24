@@ -6,6 +6,7 @@ import type { MenuItem } from '../ui/menu';
 import { app } from './app';
 import { item, type Command } from './commands';
 import { canRepeatExports } from './reexport';
+import { exportSvgDialog } from './svg';
 
 export function exportCommands(): Command[] {
   const hasDoc = () => !!app.doc;
@@ -16,6 +17,13 @@ export function exportCommands(): Command[] {
       icon: 'export-parts',
       enabled: hasDoc,
       run: () => app.doc && exportPartsDialog(app.doc),
+    },
+    {
+      id: 'file.exportSvg',
+      label: 'Export as SVG…',
+      icon: 'export',
+      enabled: hasDoc,
+      run: () => app.doc && exportSvgDialog(app.doc),
     },
     {
       id: 'file.repeatedExports',
@@ -37,6 +45,7 @@ export function exportItems(): MenuItem[] {
     item('anim.exportSheet'),
     item('anim.exportFrames'),
     item('anim.exportGif'),
+    item('file.exportSvg'),
     item('pixel.exportTiled'),
     item('pixel.exportFont'),
     sep,
