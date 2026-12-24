@@ -437,7 +437,7 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
       const c = comp;
       const grab = (f: number) => {
         const canvas = doc.withFrame(f, () => renderAlone(c, l));
-        return grabCel(bakedCel({ canvas, x: 0, y: 0, mask: null, kind: 'raster', text: null, opacity: 1 }, shapes, f), warnings);
+        return grabCel(cutCel({ canvas, x: 0, y: 0, mask: null, kind: 'raster', text: null, opacity: 1 }, shapes, f), warnings);
       };
       if (doc.frames.length > 1 && !shapes.length && !shownInside(doc, l).some((x) => x.animated)) {
         const g = grab(doc.frameIndex);
