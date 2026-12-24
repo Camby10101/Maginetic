@@ -177,6 +177,9 @@ export function newDocumentFromSelection(merged = false) {
   const nd = docFromImage(`${stripExt(doc.name) || 'Untitled'} selection`, g.canvas);
   nd.ppi = doc.ppi;
   if (doc.palette) nd.palette = [...doc.palette];
+  // the new document keeps the colour mode (its pixels are put in its colours once it shows)
+  nd.colorMode = doc.colorMode;
+  nd.transparentIndex = doc.transparentIndex;
   nd.isNew = true;
   nd.markUnsaved();
   app.addDoc(nd);

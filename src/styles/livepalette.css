@@ -1,0 +1,16 @@
+/* The Swatches panel's selected swatches (Select Used / Unused Colors) and, in Indexed Color, the background color's swatch. */
+.swatch.selected {
+  position: relative;
+  z-index: 1;
+  box-shadow: inset 0 0 0 1px var(--c-bg0), inset 0 0 0 2px var(--c-text);
+}
+
+.swatch.current-bg {
+  position: relative;
+  z-index: 1;
+  outline: 1px dashed var(--c-accent);
+}
+
+.swatch.current.current-bg {
+  outline-style: solid;
+}

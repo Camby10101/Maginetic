@@ -48,10 +48,14 @@
 //   17. Autotile: terrains made from drawn pieces (grass on dirt) as 47- and 16-tile sets, checked pixel for pixel, odd
 //      and non-square tiles too; the Terrain Brush (strokes, erasing, Shift-click lines, the map's edges, a selection,
 //      frames, undo); Godot TileSet and Tiled exports with the terrain; .mgn and Aseprite saves.
+//   18. Palette: Live Palette recoloring two layers on two frames (a shared, hidden and locked layer and a tilemap's
+//      tiles too, a reference layer left alone) as one undo step; Indexed Color with duplicate colors merged and other
+//      colors dithered or added, painting and a blur kept to the palette, the document palette's edits (Select Used and
+//      Unused Colors, Remove Unused Colors), PNG-8, GIF, Aseprite and .mgn files keeping the palette; and Grayscale.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
-// `... wheel`, `... keys` or `... autotile` runs one scenario.
+// `... wheel`, `... keys`, `... autotile` or `... palette` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6118,6 +6122,549 @@ async function autotile() {
   }
 }
 
+// ---------- 14. live palette and colour modes ----------
+
+/** The colours of a PNG's palette ('#rrggbb') and its tRNS alphas. */
+function pngPalette(bytes) {
+  const out = { colors: [], alphas: [] };
+  for (let o = 8; bytes && o + 8 <= bytes.length; ) {
+    const len = bytes.readUInt32BE(o);
+    const type = bytes.subarray(o + 4, o + 8).toString();
+    const data = bytes.subarray(o + 8, o + 8 + len);
+    if (type === 'PLTE') for (let i = 0; i + 2 < data.length; i += 3) out.colors.push(`#${[data[i], data[i + 1], data[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`);
+    if (type === 'tRNS') out.alphas = [...data];
+    o += 12 + len;
+  }
+  return out;
+}
+
+/** A GIF's global colour table ('#rrggbb') and the transparent index of its first frame (-1: none). */
+function gifPalette(bytes) {
+  if (!bytes || bytes.subarray(0, 6).toString() !== 'GIF89a') return null;
+  const packed = bytes[10];
+  const n = packed & 0x80 ? 2 << (packed & 7) : 0;
+  const colors = [];
+  for (let i = 0; i < n; i++) colors.push(`#${[bytes[13 + i * 3], bytes[14 + i * 3], bytes[15 + i * 3]].map((v) => v.toString(16).padStart(2, '0')).join('')}`);
+  const gce = bytes.indexOf(Buffer.from([0x21, 0xf9, 0x04]), 13 + n * 3);
+  return { colors, transparent: gce >= 0 && bytes[gce + 3] & 1 ? bytes[gce + 6] : -1 };
+}
+
+/** An Aseprite file's color depth, transparent index and first palette chunk ('#rrggbbaa'). */
+function asePalette(bytes) {
+  if (!bytes || bytes.readUInt16LE(4) !== 0xa5e0) return null;
+  const out = { depth: bytes.readUInt16LE(12), transparent: bytes[28], colors: [] };
+  const frameEnd = 128 + bytes.readUInt32LE(128);
+  for (let o = 128 + 16; o + 6 <= frameEnd; ) {
+    const size = bytes.readUInt32LE(o);
+    const type = bytes.readUInt16LE(o + 4);
+    if (type === 0x2019) {
+      const n = bytes.readUInt32LE(o + 6);
+      let p = o + 6 + 20;
+      for (let i = 0; i < n; i++) {
+        const flags = bytes.readUInt16LE(p);
+        out.colors.push(`#${[bytes[p + 2], bytes[p + 3], bytes[p + 4], bytes[p + 5]].map((v) => v.toString(16).padStart(2, '0')).join('')}`);
+        p += 6;
+        if (flags & 1) p += 2 + bytes.readUInt16LE(p);
+      }
+      break;
+    }
+    if (size < 6) break;
+    o += size;
+  }
+  return out;
+}
+
+async function palette() {
+  console.log('\npalette');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu').count()); i++) await page.keyboard.press('Escape');
+  };
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  /** An item of the open menus, by its whole label. */
+  const menuItem = (name) => page.locator('.menu .menu-item', { has: page.locator('.mi-label', { hasText: new RegExp(`^${esc(name)}$`) }) });
+  /** Clicks a menu of the menu bar, then each item in turn (a submenu opens on its click). */
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  /** The dropdown of a dialog row, by the row's label. */
+  const rowDropdown = (label) => page.locator('.dialog .form-row', { has: page.locator(':scope > label', { hasText: new RegExp(`^${esc(label)}$`) }) }).locator('.dropdown');
+  const swatches = () => page.locator('.swatches-panel .swatch');
+  const swatch = (hex) => page.locator(`.swatches-panel .swatch[data-tip="${hex.toUpperCase()}"]`);
+  const showSwatches = () => page.locator('.panel-tab', { hasText: 'Swatches' }).click();
+  const paletteMenu = async (name) => {
+    await page.locator('.swatches-panel [aria-label="Palette options"]').click();
+    await menuItem(name).click();
+  };
+  /** Right-clicks a swatch and picks an item of its menu. */
+  const swatchMenu = async (hex, name) => {
+    await showSwatches();
+    await swatch(hex).first().click({ button: 'right' });
+    await menuItem(name).click();
+  };
+  /** Swatch › Edit Color…, typing a hex code; `during` runs while the picker is open. */
+  const editSwatch = async (hex, to, during) => {
+    await swatchMenu(hex, 'Edit Color…');
+    await page.waitForSelector('.color-dialog');
+    await page.locator('.color-dialog .cp-hex').fill(to.replace('#', ''));
+    await page.locator('.color-dialog .cp-hex').press('Enter');
+    const seen = during ? await during() : null;
+    await dialogButton('OK').click();
+    await page.waitForSelector('.dialog', { state: 'detached' });
+    return seen;
+  };
+  const toastSeen = async (text) => !!(await until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0, 3000));
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  const lastStep = () => page.evaluate(() => { const h = window.__maginetic.doc.history; return h.entries[h.index - 1]?.label ?? ''; });
+  const mode = () => page.evaluate(() => { const d = window.__maginetic.doc; return d && { mode: d.colorMode, palette: d.palette && [...d.palette], transparent: d.transparentIndex, name: d.name, frames: d.frames.length }; });
+  const settingsNow = () => page.evaluate(() => JSON.parse(localStorage.getItem('maginetic.settings') || '{}'));
+  /** Paints a rectangle on a layer of the current frame, as one step. */
+  const paint = (name, hex, x, y, w, h) =>
+    page.evaluate(([name, hex, x, y, w, h]) => {
+      const d = window.__maginetic.doc;
+      const l = d.layers.find((k) => k.name === name);
+      const tx = d.beginPixels(l, 'layer', { x, y, w, h }, 'Test paint');
+      l.ctx.fillStyle = hex;
+      l.ctx.fillRect(x - l.x, y - l.y, w, h);
+      tx.commit();
+    }, [name, hex, x, y, w, h]);
+  /** The colour of a layer's pixel, on a frame (the current one by default): '' when clear, '/a' after it when not solid. */
+  const hexAt = (name, x, y, frame = null) =>
+    page.evaluate(([name, x, y, frame]) => {
+      const d = window.__maginetic.doc;
+      const read = () => {
+        const l = d.layers.find((k) => k.name === name);
+        if (!l || x < l.x || y < l.y || x >= l.x + l.canvas.width || y >= l.y + l.canvas.height) return '';
+        const p = l.canvas.getContext('2d').getImageData(x - l.x, y - l.y, 1, 1).data;
+        return p[3] ? `#${[p[0], p[1], p[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}${p[3] === 255 ? '' : `/${p[3]}`}` : '';
+      };
+      return frame === null ? read() : d.withFrame(frame, read);
+    }, [name, x, y, frame]);
+  /** Every colour of the document's pixels (layers on every frame, reference layers aside), and how many are partly clear. */
+  const allColors = (only = null) =>
+    page.evaluate((only) => {
+      const d = window.__maginetic.doc;
+      const colors = {};
+      let partial = 0;
+      d.frames.forEach((_, i) =>
+        d.withFrame(i, () => {
+          for (const l of d.layers) {
+            if (!l.ctx || l.reference || (only && l.name !== only) || (!l.animated && i > 0)) continue;
+            const p = l.canvas.getContext('2d').getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+            for (let k = 0; k < p.length; k += 4) {
+              if (!p[k + 3]) continue;
+              if (p[k + 3] !== 255) partial++;
+              const c = `#${[p[k], p[k + 1], p[k + 2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+              colors[c] = (colors[c] ?? 0) + 1;
+            }
+          }
+        }),
+      );
+      return { colors, partial };
+    }, only);
+  /** A hash of each frame as it exports (reference layers left out). */
+  const pictures = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      return d.frames.map((_, i) => {
+        const c = d.renderFrame(i);
+        const p = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let h = 0;
+        for (let k = 0; k < p.length; k++) h = (h * 31 + p[k]) | 0;
+        return h;
+      });
+    });
+  /** The colours of a tilemap layer's tiles. */
+  const tileColors = (name) =>
+    page.evaluate((name) => {
+      const l = window.__maginetic.doc.layers.find((k) => k.name === name);
+      const out = new Set();
+      for (const t of l?.tilemap?.tiles ?? []) for (let k = 0; k < t.length; k += 4) if (t[k + 3]) out.add(`#${[t[k], t[k + 1], t[k + 2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`);
+      return [...out].sort();
+    }, name);
+  const colorsIn = (all, palette) => Object.keys(all.colors).every((c) => palette.includes(c));
+  /** Whether an element has a class (a whole one: 'on' isn't the end of 'icon'). */
+  const hasClass = async (loc, c) => ((await loc.getAttribute('class')) ?? '').split(/\s+/).includes(c);
+  const fgHex = () => page.evaluate(() => { const c = window.__maginetic.fg; return `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`; });
+  const bgHex = () => page.evaluate(() => { const c = window.__maginetic.bg; return `#${[c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`; });
+  const status = () => page.locator('.statusbar').innerText();
+  const SWATCHES = ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff', '#808080'];
+  try {
+    // My Swatches hold a known palette (the init script runs before the app on reload)
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.addInitScript((list) => {
+      const key = 'maginetic.settings';
+      const s = JSON.parse(localStorage.getItem(key) || '{}');
+      if (!s.paletteTestSeeded) Object.assign(s, { swatches: list, palette: 'custom', rampRows: false, paletteTestSeeded: true });
+      localStorage.setItem(key, JSON.stringify(s));
+    }, SWATCHES);
+    await page.reload();
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page));
+
+    await part('an animation to recolor', async () => {
+      await page.evaluate(() => (window.__maginetic.doc.layers[0].name = 'Body'));
+      await paint('Body', '#ff0000', 2, 2, 6, 6);
+      await paint('Body', '#0000ff', 10, 2, 6, 6);
+      await page.keyboard.press('Control+Shift+n');
+      await until(page, async () => (await docInfo(page)).layers.length === 2);
+      await page.evaluate(() => (window.__maginetic.doc.activeRaster.name = 'Arm'));
+      await paint('Arm', '#ff0000', 2, 10, 6, 3);
+      await page.keyboard.press('Alt+n');
+      await until(page, async () => (await mode()).frames === 2);
+      await paint('Arm', '#ff0000', 20, 20, 4, 4);
+      await paint('Body', '#00ff00', 20, 2, 4, 4);
+      // a shared layer, hidden and locked; a reference layer; the arm a tilemap layer
+      for (const name of ['Shadow', 'Sketch']) {
+        const n = (await docInfo(page)).layers.length;
+        await page.keyboard.press('Control+Shift+n');
+        await until(page, async () => (await docInfo(page)).layers.length === n + 1);
+        await page.evaluate((name) => (window.__maginetic.doc.activeRaster.name = name), name);
+        await paint(name, '#ff0000', name === 'Shadow' ? 26 : 0, name === 'Shadow' ? 26 : 28, 4, 4);
+      }
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const by = (n) => d.layers.find((l) => l.name === n);
+        d.setLayerAnimated(by('Shadow'), false);
+        d.updateProps(by('Shadow'), { visible: false, locked: true }, 'Hide and Lock');
+        d.updateProps(by('Sketch'), { reference: true }, 'Make Reference Layer');
+        d.setActive(by('Arm').id);
+      });
+      await menu('Layer', 'Convert to Tilemap');
+      const tiles = await until(page, async () => (await tileColors('Arm')).includes('#ff0000'));
+      const info = await mode();
+      check(info.frames === 2 && (await hexAt('Arm', 3, 11, 0)) === '#ff0000' && (await hexAt('Arm', 21, 21, 1)) === '#ff0000' && !!tiles, `an animation of 2 frames with red on two layers, a shared hidden and locked layer, a reference layer and a tilemap layer (${(await docInfo(page)).layers.join(', ')})`);
+    });
+
+    await part('Live Palette', async () => {
+      await showSwatches();
+      const toggle = page.locator('.swatches-panel [aria-label="Live Palette"]');
+      const tip = await toggle.getAttribute('data-tip-sub');
+      await toggle.click();
+      const on = await until(page, async () => (await settingsNow()).livePalette === true);
+      check(!!on && /every layer, frame and tile/.test(tip ?? '') && /Masks and reference layers are left alone/.test(tip ?? ''), 'the Swatches panel has a Live Palette toggle, kept in the settings, whose tooltip says what it does and leaves alone');
+      const before = await steps();
+      const preview = await editSwatch('#ff0000', '#ff8800', () => until(page, async () => (await hexAt('Body', 3, 3)) === '#ff8800' && (await hexAt('Arm', 3, 11)) === '#ff8800'));
+      check(!!preview, 'the canvas shows the new color while the picker is open');
+      const all = await allColors();
+      check(
+        (await hexAt('Body', 3, 3, 0)) === '#ff8800' && (await hexAt('Arm', 3, 11, 0)) === '#ff8800' && (await hexAt('Arm', 21, 21, 1)) === '#ff8800' && (await hexAt('Arm', 3, 11, 1)) === '#ff8800' && (await hexAt('Shadow', 27, 27)) === '#ff8800' && !all.colors['#ff0000'],
+        `changing a swatch recolors its pixels on every layer and frame, the hidden, locked and shared layer too (${JSON.stringify(all.colors)})`,
+      );
+      check((await hexAt('Sketch', 1, 29)) === '#ff0000', 'but not the reference layer');
+      check(same(await tileColors('Arm'), ['#ff8800']), `and the tilemap layer's tiles (${(await tileColors('Arm')).join(' ')})`);
+      check((await swatch('#ff8800').count()) === 1 && (await swatch('#ff0000').count()) === 0, 'the swatch has the new color');
+      check((await steps()) === before + 1 && (await lastStep()) === 'Edit Swatch Color', `as one undo step (${await lastStep()})`);
+      await page.keyboard.press('Control+z');
+      const back = await until(page, async () => (await hexAt('Arm', 21, 21, 1)) === '#ff0000' && (await swatch('#ff0000').count()) === 1);
+      const allBack = await allColors();
+      check(!!back && !allBack.colors['#ff8800'] && (await hexAt('Shadow', 27, 27)) === '#ff0000' && same(await tileColors('Arm'), ['#ff0000']) && (await swatch('#ff8800').count()) === 0, 'one undo puts back every pixel, the tiles and the swatch');
+      await page.keyboard.press('Control+Shift+z');
+      check(!!(await until(page, async () => (await hexAt('Body', 3, 3, 0)) === '#ff8800' && (await swatch('#ff8800').count()) === 1)), 'and redo does it again');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await swatch('#ff0000').count()) === 1);
+      // with Live Palette off (from the Command Palette this time), a swatch changes alone
+      await page.keyboard.press('Control+Shift+p');
+      await page.locator('.cmdp-input').fill('Live Palette');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.cmdp-layer', { state: 'detached' });
+      const off = await until(page, async () => (await settingsNow()).livePalette === false && !(await hasClass(toggle, 'on')));
+      check(!!off, 'Live Palette in the Command Palette turns it off too, and the toggle shows it');
+      await editSwatch('#0000ff', '#0000aa');
+      check((await swatch('#0000aa').count()) === 1 && (await hexAt('Body', 11, 3)) === '#0000ff', 'with Live Palette off, changing a swatch leaves the pixels alone');
+      await editSwatch('#0000aa', '#0000ff');
+    });
+
+    await part('Indexed Color', async () => {
+      // the file's own palette, with red twice; and a block of a color it lacks
+      await page.evaluate(() => (window.__maginetic.doc.palette = ['#000000', '#ffffff', '#ff0000', '#ff0000', '#00ff00', '#0000ff', '#808080']));
+      await page.evaluate(() => window.__maginetic.doc.gotoFrame(0));
+      await paint('Body', '#123456', 2, 16, 8, 8);
+      await menu('Image', 'Mode', 'Indexed Color…');
+      await page.waitForSelector('.dialog');
+      await rowDropdown('Palette').click();
+      await menuItem('This file’s palette (7 colors)').click();
+      const merge = page.locator('.dialog label.check', { hasText: 'Merge duplicate colors' });
+      const offered = (await merge.count()) === 1 && (await hasClass(merge, 'on'));
+      const text = await page.locator('.dialog').innerText();
+      check(offered, 'converting to Indexed Color offers to merge the palette’s duplicate colors');
+      check(/1 color of the image is not in the palette/.test(text) && (await rowDropdown('Other colors').innerText()).includes('Map them to the nearest'), 'and to map the colors it lacks to the nearest ones');
+      await rowDropdown('Dither').click();
+      await menuItem('Ordered (Bayer)').click();
+      await dialogButton('Convert').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const m = await until(page, async () => { const x = await mode(); return x.mode === 'indexed' && x; });
+      const merged = ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff', '#808080'];
+      check(!!m && same(m.palette, merged), `Image › Mode › Indexed Color… converts the document, with the duplicates merged (${m?.palette?.join(' ')})`);
+      const all = await allColors();
+      const block = await allColors('Body');
+      check(colorsIn(all, merged) && all.partial === 0, `every pixel of every layer and frame is a palette color, solid or clear (${Object.keys(all.colors).join(' ')})`);
+      const dithered = new Set();
+      for (let y = 16; y < 24; y++) for (let x = 2; x < 10; x++) dithered.add(await hexAt('Body', x, y));
+      check(dithered.size >= 2 && [...dithered].every((c) => merged.includes(c)), `the color the palette lacks is dithered from palette colors (${[...dithered].join(' ')})`);
+      check((await hexAt('Sketch', 1, 29, 1)) === '#ff0000' && block.partial === 0, 'reference layers are left alone');
+      await showSwatches();
+      const shown = await page.locator('.swatches-panel .sw-head .dropdown').first().innerText();
+      check(shown.includes('Document Palette') && (await swatches().count()) === 6, `the Swatches panel shows the document's palette (${shown.trim()}, ${await swatches().count()} swatches)`);
+      check((await status()).includes('Indexed (6)'), 'the status bar says the document is in Indexed Color');
+      const live = page.locator('.swatches-panel [aria-label="Live Palette"]');
+      check((await live.isDisabled()) && (await hasClass(live, 'on')), 'Live Palette is always on for it');
+      await page.keyboard.press('Control+z');
+      const rgb = await until(page, async () => (await mode()).mode === 'rgb');
+      check(!!rgb && (await hexAt('Body', 3, 17)) === '#123456', 'one undo puts RGB Color and every pixel back');
+      // again, adding the color the palette lacks
+      await menu('Image', 'Mode', 'Indexed Color…');
+      await page.waitForSelector('.dialog');
+      await rowDropdown('Palette').click();
+      await menuItem('This file’s palette (7 colors)').click();
+      await rowDropdown('Other colors').click();
+      await menuItem('Add them to the palette (room for 250)').click();
+      await rowDropdown('Dither').click();
+      await menuItem('None').click();
+      await dialogButton('Convert').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const added = await until(page, async () => { const x = await mode(); return x.mode === 'indexed' && x; });
+      check(added && same(added.palette, [...merged, '#123456']) && (await hexAt('Body', 3, 17)) === '#123456', `or adds the colors it lacks to the palette (${added?.palette?.join(' ')})`);
+      check(SWATCHES.includes(await fgHex()) || added.palette.includes(await fgHex()), `the foreground color is a palette color (${await fgHex()})`);
+    });
+
+    await part('painting keeps to the palette', async () => {
+      const pal = (await mode()).palette;
+      await page.evaluate(() => { const d = window.__maginetic.doc; d.setActive(d.layers.find((l) => l.name === 'Body').id); });
+      // a color off the palette turns into its nearest
+      await page.evaluate(() => window.__maginetic.setFg({ r: 250, g: 10, b: 20 }));
+      check((await until(page, async () => (await fgHex()) === '#ff0000')) && (await hasClass(swatch('#ff0000'), 'current')), 'the foreground color snaps to the nearest palette color, its swatch marked');
+      await page.evaluate(() => window.__maginetic.setBg({ r: 120, g: 120, b: 130 }));
+      check((await until(page, async () => (await bgHex()) === '#808080')) && (await hasClass(swatch('#808080'), 'current-bg')), 'and so does the background color');
+      // the status bar gives the palette index under the pointer
+      const box = await page.locator('.viewport').boundingBox();
+      const at = await page.evaluate(() => window.__maginetic.view.toScreen(3.5, 11.5));
+      await page.mouse.move(box.x + at.x, box.y + at.y);
+      const said = await until(page, async () => /Index 2/.test(await status()));
+      check(!!said, `the status bar shows the palette index under the pointer (${(await status()).replace(/\s+/g, ' ')})`);
+      await page.keyboard.press('b');
+      await until(page, () => page.evaluate(() => window.__maginetic.tool.id === 'brush'));
+      await page.evaluate(() => Object.assign(window.__maginetic.tool.opts, { size: 7, hardness: 0, opacity: 60 }));
+      const before = (await allColors('Body')).colors['#ff0000'] ?? 0;
+      await strokeDoc(page, 4, 27, 28, 27);
+      const after = await allColors('Body');
+      check((after.colors['#ff0000'] ?? 0) > before && colorsIn(after, pal) && after.partial === 0, `a soft brush at 60% paints only palette colors, solid (${JSON.stringify(after.colors)})`);
+      await page.keyboard.press('Control+a');
+      await menu('Filter', 'Blur', 'Gaussian Blur…');
+      await page.waitForSelector('.filter-dialog');
+      const n = await steps();
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      // (the filter lands a moment after its dialog closes)
+      await until(page, async () => (await steps()) > n, 10000);
+      const blurred = await allColors('Body');
+      await page.keyboard.press('Control+d');
+      check(colorsIn(blurred, pal) && blurred.partial === 0 && JSON.stringify(blurred.colors) !== JSON.stringify(after.colors), `a blur on a selection leaves only palette colors (${JSON.stringify(blurred.colors)})`);
+      await page.evaluate(() => Object.assign(window.__maginetic.tool.opts, { size: 24, hardness: 80, opacity: 100 }));
+    });
+
+    await part('exports keep the palette', async () => {
+      const pal = (await mode()).palette;
+      const png = path.join(profile, 'indexed.png');
+      await answerSave(app, png);
+      await page.keyboard.press('Control+Alt+Shift+w');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog').getByRole('radio', { name: 'PNG-8', exact: true }).click();
+      const hint = await page.locator('.dialog').innerText();
+      await dialogButton('Export…').click();
+      const p = pngPalette(await waitForFile(page, png));
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      check(hint.includes(`document's ${pal.length}-color palette`) && same(p.colors.slice(0, pal.length), pal) && p.colors.length === pal.length + 1 && p.alphas[pal.length] === 0, `PNG-8 writes the palette in its order, unused colors too, then a clear entry (${p.colors.join(' ')}; alpha ${p.alphas.join(' ')})`);
+      const gif = path.join(profile, 'indexed.gif');
+      await answerSave(app, gif);
+      await page.keyboard.press('Control+Alt+g');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog .opt-group button', { hasText: /^GIF$/ }).click();
+      await dialogButton('Export…').click();
+      const g = gifPalette(await waitForFile(page, gif));
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      check(g && same(g.colors.slice(0, pal.length), pal) && g.transparent === pal.length, `the GIF's color table is the palette, in its order (${g?.colors.slice(0, pal.length + 1).join(' ')}; transparent ${g?.transparent})`);
+      const sheet = path.join(profile, 'indexed-sheet.png');
+      await answerSave(app, sheet);
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      const ticked = await hasClass(page.locator('.dialog .check', { hasText: 'Indexed PNG with the document' }), 'on');
+      await dialogButton('Export…').click();
+      const s = pngPalette(await waitForFile(page, sheet));
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      check(ticked && same(s.colors.slice(0, pal.length), pal) && s.alphas[pal.length] === 0, `Export Sprite Sheet writes an indexed PNG with the palette, in its order (${s.colors.join(' ')})`);
+      const pictures0 = await pictures();
+      const ase = path.join(profile, 'indexed.aseprite');
+      await answerSave(app, ase);
+      await page.keyboard.press('Control+Shift+s');
+      const a = asePalette(await waitForFile(page, ase));
+      check(a?.depth === 8 && same(a.colors.slice(0, pal.length).map((c) => c.slice(0, 7)), pal) && a.transparent === pal.length && a.colors[pal.length] === '#00000000', `the Aseprite file is in Indexed Color with the palette in its order (${a?.depth} bpp, ${a?.colors.join(' ')}, transparent ${a?.transparent})`);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, ase);
+      await page.keyboard.press('Control+o');
+      const back = await until(page, async () => { const x = await mode(); return x?.name === 'indexed.aseprite' && x; });
+      check(back && back.mode === 'indexed' && same(back.palette, pal) && same(await pictures(), pictures0), `and opens again in Indexed Color with its palette and pixels (${back?.mode}, ${back?.palette?.length} colors)`);
+      const mgn = path.join(profile, 'indexed.mgn');
+      await answerSave(app, mgn);
+      await page.keyboard.press('Control+Shift+s');
+      await waitForFile(page, mgn);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false && window.__maginetic.doc?.name === 'indexed.mgn');
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, mgn);
+      await page.keyboard.press('Control+o');
+      const again = await until(page, async () => { const x = await mode(); return x?.name === 'indexed.mgn' && x; });
+      check(again && again.mode === 'indexed' && same(again.palette, pal) && same(await pictures(), pictures0), `a .mgn keeps Indexed Color and the palette (${again?.mode}, ${again?.palette?.length} colors)`);
+    });
+
+    await part('editing the document palette', async () => {
+      await showSwatches();
+      const before = await steps();
+      await page.evaluate(() => window.__maginetic.doc.gotoFrame(1));
+      await editSwatch('#00ff00', '#44aa44');
+      const pal = (await mode()).palette;
+      check(pal[3] === '#44aa44' && (await hexAt('Body', 21, 3, 1)) === '#44aa44' && (await steps()) === before + 1, `editing a swatch of Indexed Color recolors its pixels on every frame, in one step (${pal.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      check(!!(await until(page, async () => (await mode()).palette[3] === '#00ff00' && (await hexAt('Body', 21, 3, 1)) === '#00ff00')), 'one undo puts the swatch and its pixels back');
+      // the + picks a color to add (the foreground color is always one of the palette's), here red a second time
+      await page.locator('.swatches-panel [aria-label="Add a color to the document’s palette"]').click();
+      await page.waitForSelector('.color-dialog');
+      await page.locator('.color-dialog .cp-hex').fill('ff0000');
+      await page.locator('.color-dialog .cp-hex').press('Enter');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const eight = await until(page, async () => { const x = (await mode()).palette; return x.length === 8 && x; });
+      check(eight && eight[7] === '#ff0000' && (await lastStep()) === 'Add Swatch', `the Swatches panel's + adds a color picked for the document's palette (${eight?.join(' ')})`);
+      // two swatches with one color: both change, and it says so
+      await editSwatch('#ff0000', '#ee2222');
+      const two = (await mode()).palette;
+      check(two[2] === '#ee2222' && two[7] === '#ee2222' && (await toastSeen('2 swatches had this color')), `a swatch sharing its color with another changes with it, and the app says so (${two.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await mode()).palette.length === 7);
+      // deleting a used swatch asks what its pixels become
+      const blues = (await allColors()).colors['#0000ff'];
+      await swatchMenu('#0000ff', 'Delete Swatch');
+      await page.waitForSelector('.dialog');
+      const asks = (await page.locator('.dialog').innerText()).includes('Turn them into');
+      await rowDropdown('Turn them into').click();
+      await menuItem('Transparent').click();
+      await dialogButton('Delete').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const gone = await mode();
+      check(asks && blues > 0 && !gone.palette.includes('#0000ff') && !(await allColors()).colors['#0000ff'], `deleting a used swatch asks what its ${blues} pixels turn into: clear here (${gone.palette.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await mode()).palette.includes('#0000ff'));
+      check((await allColors()).colors['#0000ff'] === blues, 'and undo brings them back');
+      // used and unused colors
+      const used = Object.keys((await allColors()).colors);
+      const palNow = (await mode()).palette;
+      await paletteMenu('Select Used Colors');
+      const selUsed = await page.locator('.swatches-panel .swatch.selected').count();
+      await paletteMenu('Select Unused Colors');
+      const selUnused = await page.locator('.swatches-panel .swatch.selected').count();
+      check(selUsed === palNow.filter((c) => used.includes(c)).length && selUnused === palNow.length - selUsed && selUnused > 0, `Select Used Colors and Select Unused Colors select the swatches (${selUsed} used, ${selUnused} unused)`);
+      const pics = await pictures();
+      const n0 = await steps();
+      await paletteMenu('Remove Unused Colors');
+      const removed = await until(page, async () => (await mode()).palette.length === selUsed);
+      check(!!removed && same(await pictures(), pics) && (await steps()) === n0 + 1, `Remove Unused Colors keeps the used ones and the picture, in one step (${(await mode()).palette.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      check(!!(await until(page, async () => same((await mode()).palette, palNow))), 'and undo puts them back');
+      await paletteMenu('Sort by Brightness');
+      const sorted = await until(page, async () => { const x = (await mode()).palette; return !same(x, palNow) && x; });
+      check(sorted && same([...sorted].sort(), [...palNow].sort()) && same(await pictures(), pics), `sorting the palette moves the colors, not the picture (${sorted?.join(' ')})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => same((await mode()).palette, palNow));
+      // another palette picked in the Swatches panel: each pixel keeps its place in it, as in Aseprite
+      // (followed on a colored pixel of the body: black keeps its place's color in PICO-8 too)
+      const spot = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        return d.withFrame(0, () => {
+          const l = d.layers.find((k) => k.name === 'Body');
+          const w = l.canvas.width;
+          const p = l.canvas.getContext('2d').getImageData(0, 0, w, l.canvas.height).data;
+          for (let i = 0; i < p.length; i += 4) if (p[i + 3] && p[i] + p[i + 1] + p[i + 2]) return { x: l.x + ((i / 4) % w), y: l.y + Math.floor(i / 4 / w) };
+          return { x: -1, y: -1 };
+        });
+      });
+      const was = await hexAt('Body', spot.x, spot.y, 0);
+      await page.locator('.swatches-panel .sw-head .dropdown').first().click();
+      await menuItem('PICO-8').click();
+      await page.waitForSelector('.dialog');
+      const keeps = (await rowDropdown('The pixels').innerText()).includes('Keep their places');
+      await dialogButton('Use Palette').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const swapped = await until(page, async () => { const x = (await mode()).palette; return x.length === 16 && x; });
+      const k = palNow.indexOf(was);
+      const now = await hexAt('Body', spot.x, spot.y, 0);
+      check(keeps && swapped && k >= 0 && now === swapped[k] && now !== was, `picking another palette for it keeps each pixel's place, as in Aseprite (${was} at ${k}: ${now})`);
+      await page.keyboard.press('Control+z');
+      check(!!(await until(page, async () => same((await mode()).palette, palNow) && (await hexAt('Body', spot.x, spot.y, 0)) === was)), 'and undo puts the palette and the pixels back');
+    });
+
+    await part('Grayscale', async () => {
+      const reference = await hexAt('Sketch', 1, 29);
+      await menu('Image', 'Mode', 'Grayscale');
+      await until(page, async () => (await mode()).mode === 'grayscale');
+      const all = await allColors();
+      const grey = (c) => c.slice(1, 3) === c.slice(3, 5) && c.slice(3, 5) === c.slice(5, 7);
+      check(Object.keys(all.colors).every(grey) && (await hexAt('Arm', 3, 11, 1)) === '#363636', `Image › Mode › Grayscale turns every pixel into its gray (${Object.keys(all.colors).join(' ')})`);
+      check((await hexAt('Sketch', 1, 29)) === reference, 'but not the reference layer');
+      check(grey(await fgHex()) && grey(await bgHex()) && (await status()).includes('Grayscale'), `the foreground and background colors are grays (${await fgHex()}, ${await bgHex()})`);
+      await page.evaluate(() => window.__maginetic.setFg({ r: 0, g: 0, b: 255 }));
+      check((await until(page, async () => (await fgHex()) === '#121212')), 'a color picked becomes its gray');
+      await paint('Body', '#00ff00', 26, 10, 3, 3);
+      check((await hexAt('Body', 27, 11)) === '#b6b6b6', `and so does what is painted (${await hexAt('Body', 27, 11)})`);
+      const pics = await pictures();
+      const ase = path.join(profile, 'gray.aseprite');
+      await answerSave(app, ase);
+      await page.keyboard.press('Control+Shift+s');
+      const a = asePalette(await waitForFile(page, ase));
+      check(a?.depth === 16, `the Aseprite file is in Grayscale (${a?.depth} bpp)`);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, ase);
+      await page.keyboard.press('Control+o');
+      const back = await until(page, async () => { const x = await mode(); return x?.name === 'gray.aseprite' && x; });
+      check(back?.mode === 'grayscale' && same(await pictures(), pics), `and opens again in Grayscale (${back?.mode})`);
+      const mgn = path.join(profile, 'gray.mgn');
+      await answerSave(app, mgn);
+      await page.keyboard.press('Control+Shift+s');
+      await waitForFile(page, mgn);
+      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false && window.__maginetic.doc?.name === 'gray.mgn');
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, mgn);
+      await page.keyboard.press('Control+o');
+      const again = await until(page, async () => { const x = await mode(); return x?.name === 'gray.mgn' && x; });
+      check(again?.mode === 'grayscale', `a .mgn keeps Grayscale (${again?.mode})`);
+      await menu('Image', 'Mode', 'RGB Color');
+      await until(page, async () => (await mode()).mode === 'rgb');
+      await page.evaluate(() => window.__maginetic.setFg({ r: 0, g: 0, b: 255 }));
+      await paint('Body', '#00ff00', 26, 10, 3, 3);
+      check((await fgHex()) === '#0000ff' && (await hexAt('Body', 27, 11)) === '#00ff00', 'RGB Color frees the colors again');
+    });
+  } catch (err) {
+    check(false, `palette stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -6135,6 +6682,7 @@ if (!only || only === 'light') await lightPreview();
 if (!only || only === 'wheel') await colorWheel();
 if (!only || only === 'keys') await keymap();
 if (!only || only === 'autotile') await autotile();
+if (!only || only === 'palette') await palette();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

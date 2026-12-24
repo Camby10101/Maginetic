@@ -4,6 +4,7 @@ import { canvasMenu, MENUS, shellHooks } from '../app/actions';
 import type { App } from '../app/app';
 import { closeDoc, openFile, openPath, pendingRecovery } from '../app/files';
 import { placeImage } from '../app/clipboard';
+import { modeLabel, paletteIndexAt } from '../app/colormode';
 import { saveSettings, settings } from '../app/settings';
 import { runCommand } from '../app/commands';
 import { decodeImage } from '../io/formats';
@@ -328,9 +329,11 @@ class StatusBar {
     app.events.on('view', () => this.update());
     app.events.on('doc', () => this.update());
     app.onDoc('resize', () => this.update());
+    // (the colour mode, and an Indexed Color palette's size, change with history)
+    app.onDoc('history', () => this.update());
     app.onDoc('selection', () => this.updateSel());
     app.events.on('cursor', (p) => {
-      this.pos.textContent = p ? `X ${Math.floor(p.x)}  Y ${Math.floor(p.y)}` : '';
+      this.pos.textContent = p ? `X ${Math.floor(p.x)}  Y ${Math.floor(p.y)}${this.indexAt(p)}` : '';
       this.pos.classList.toggle('hidden', !p);
     });
     app.events.on('status', (t) => this.message(t));
@@ -366,7 +369,16 @@ class StatusBar {
     this.zoom.disabled = !d;
     if (document.activeElement !== this.zoom) this.zoom.value = d ? fmtZoom(this.app.view.zoom) : '';
     this.size.textContent = d ? `${d.width} × ${d.height} px` : 'No document';
+    const mode = d ? modeLabel(d) : '';
+    if (mode) this.size.textContent += ` · ${mode}`;
     this.updateSel();
+  }
+
+  /** In Indexed Color, the palette place of the colour under the pointer. */
+  private indexAt(p: { x: number; y: number }): string {
+    const d = this.app.doc;
+    const i = d ? paletteIndexAt(d, p.x, p.y) : null;
+    return i === null ? '' : i < 0 ? '  Clear' : `  Index ${i}`;
   }
 
   private updateSel() {

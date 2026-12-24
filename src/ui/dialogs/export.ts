@@ -3,6 +3,7 @@ import { app } from '../../app/app';
 import { saveSettings, settings } from '../../app/settings';
 import { parseHex, toHex } from '../../core/color';
 import type { Doc } from '../../core/doc';
+import { indexedExport } from '../../core/indexsync';
 import type { Dither } from '../../core/palette';
 import { encodeExport, EXPORT_EXT, type ExportOptions } from '../../io/formats';
 import { isElectron, platform, stripExt } from '../../platform';
@@ -100,7 +101,10 @@ export async function exportDialog() {
       });
       rows.push(row('Matte', b));
     }
-    if (o.format === 'png8') {
+    if (o.format === 'png8' && indexedExport(doc)) {
+      // Indexed Color: the document's palette, exactly
+      rows.push(h('div', { class: 'form-hint' }, `Saved with the document's ${doc.palette!.length}-color palette, every color in its place, as it is in Indexed Color.`));
+    } else if (o.format === 'png8') {
       const colors = new Dropdown<number>([2, 4, 8, 16, 32, 64, 128, 256].map((n) => ({ value: n, label: n === 256 ? '256 (max)' : String(n) })), o.colors, (v) => (o.colors = v), 110);
       const dither = new Dropdown<Dither>(
         [

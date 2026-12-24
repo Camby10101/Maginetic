@@ -70,6 +70,8 @@ import { defineBrushesFromGrid, defineBrushesFromTiles, defineBrushFromFrames, e
 import { copy, cut, newDocumentFromSelection, paste, pasteNewDocument, placeImage } from './clipboard';
 import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
 import { colorPickerItems, colorWheelCommands } from './colorwheel';
+import { colorModeCommands, colorModeItems } from './colormode';
+import { livePaletteCommands } from './livepalette';
 import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
@@ -832,6 +834,7 @@ export function registerCommands() {
   list.push(...colorWheelCommands(() => shellHooks.showPanel('color')));
   list.push(...canvasCommands());
   list.push(...terrainCommands(() => shellHooks.showPanel('tileset')));
+  list.push(...colorModeCommands(), ...livePaletteCommands(app));
 
   defineCommands(list);
 }
@@ -971,6 +974,7 @@ export const MENUS: MenuDef[] = [
     id: 'image',
     label: 'Image',
     items: () => [
+      { label: 'Mode', icon: 'palette', submenu: () => colorModeItems() },
       { label: 'Adjustments', icon: 'adjust', submenu: () => [...adjItems('image.adj'), sep, item('image.desaturate')] },
       item('image.autoTone'),
       item('image.autoContrast'),

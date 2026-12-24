@@ -1,5 +1,7 @@
 // Animated GIF encoder: one shared palette, transparency, per-frame delays and looping.
 import { medianCut, quantize, type Dither } from '../core/palette';
+import { packRGB } from '../core/color';
+import { indexPixels, planIndexed } from '../core/indexed';
 
 export interface GifFrame {
   /** RGBA pixels, width x height. */
@@ -15,10 +17,28 @@ export interface GifOptions {
   dither?: Dither;
   /** Alpha below this is transparent. */
   alphaThreshold?: number;
+  /**
+   * A palette to write exactly as the colour table (Indexed Color): every colour in its place, colours not in it
+   * mapped to the nearest, and clear pixels at a place of their own (see planIndexed). `hint`: the transparent index
+   * to use when no solid pixel needs it.
+   */
+  palette?: { colors: string[]; hint?: number | null };
+}
+
+/** Indexes frames with a palette exactly (GifOptions.palette); null when it has no room for transparency. */
+function paletteFrames(frames: GifFrame[], w: number, h: number, p: NonNullable<GifOptions['palette']>) {
+  const images = frames.map((f) => ({ width: w, height: h, data: f.data }));
+  const plan = planIndexed(p.colors, images, { hint: p.hint });
+  if (!plan) return null;
+  let bits = 1;
+  while (1 << bits < Math.max(2, plan.colors.length)) bits++;
+  return { palette: plan.colors.map(packRGB), tIndex: plan.transparent, bits, indexed: images.map((img) => indexPixels(img, plan)) };
 }
 
 /** Builds a palette (at most 255 colours plus a transparent slot) and indexes every frame with it. */
 function indexFrames(frames: GifFrame[], w: number, h: number, o: GifOptions) {
+  const own = o.palette && paletteFrames(frames, w, h, o.palette);
+  if (own) return own;
   const at = o.alphaThreshold ?? 128;
   const colors = new Map<number, number>();
   let transparent = false;

@@ -33,6 +33,8 @@ import {
 } from './layer';
 import { Selection, type SelSnapshot } from './selection';
 import { settleTilemaps } from './tilesync';
+import type { ColorMode } from './indexed';
+import { settlePalette } from './indexsync';
 
 /** A stroke being painted: dabs accumulate in `buffer` (doc coords) and are previewed live. */
 export interface StrokeLive {
@@ -165,6 +167,10 @@ export interface DocState {
   frameIndex: number;
   tags: Tag[];
   slices: Slice[];
+  /** The colour mode and the palette (see indexed.ts). */
+  palette: string[] | null;
+  colorMode: ColorMode;
+  transparentIndex: number | null;
 }
 
 /** A deep copy of slices, so history states never share keys with the document. */
@@ -216,13 +222,23 @@ export class Doc {
   filePath: string | null = null;
   /** Resolution in pixels per inch (metadata only). */
   ppi = 72;
-  /** The palette the opened file carried (Aseprite), saved back with the document. */
+  /**
+   * The palette the opened file carried (Aseprite), saved back with the document; in Indexed Color, the palette every
+   * pixel keeps to, place for place. Replaced, never changed in place (history states share it).
+   */
   palette: string[] | null = null;
   /**
    * The Light Preview panel's lights and settings, saved with the document (never exported). Null until they are first
    * changed: until then the panel shows the default lighting (app/lighting.ts lightingOf).
    */
   lighting: Lighting | null = null;
+  /**
+   * RGB Color; Grayscale, every pixel a grey; or Indexed Color, every pixel one of the palette's colours, solid or
+   * clear (see indexed.ts).
+   */
+  colorMode: ColorMode = 'rgb';
+  /** The palette place that stood for clear pixels in the indexed file the document came from, kept for saving it back. */
+  transparentIndex: number | null = null;
   /** View state. `timeline` overrides whether the timeline shows (undefined: automatic). */
   view: { zoom: number; panX: number; panY: number; initialized: boolean; timeline?: boolean; tilePreview?: boolean } = { zoom: 1, panX: 0, panY: 0, initialized: false };
   layerCounter = 0;
@@ -266,7 +282,11 @@ export class Doc {
       const i = this.frames.findIndex((f) => f.id === id);
       if (i >= 0) this.gotoFrame(i);
     };
-    this.history.settle = (e, merged) => settleTilemaps(this, e, merged);
+    this.history.settle = (e, merged) => {
+      // pixels go onto the palette first (Indexed Color), so the tiles are worked out from what stays
+      settlePalette(this, e);
+      settleTilemaps(this, e, merged);
+    };
     this.compositor = new Compositor(this);
   }
 
@@ -1100,6 +1120,9 @@ export class Doc {
       frameIndex: this.frameIndex,
       tags: this.tags.map((t) => ({ ...t })),
       slices: cloneSlices(this.slices),
+      palette: this.palette,
+      colorMode: this.colorMode,
+      transparentIndex: this.transparentIndex,
       layers: this.layers.map((layer) => {
         const s: LayerSnapshot = {
           layer,
@@ -1136,6 +1159,9 @@ export class Doc {
     this.frameIndex = s.frameIndex;
     this.tags = s.tags.map((t) => ({ ...t }));
     this.slices = cloneSlices(s.slices);
+    this.palette = s.palette;
+    this.colorMode = s.colorMode;
+    this.transparentIndex = s.transparentIndex;
     this.loaded = this.frames[this.frameIndex].id;
     this.stampAll++;
     this.layers = s.layers.map((ls) => {

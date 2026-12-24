@@ -45,6 +45,11 @@ export interface Settings {
   ramps: Record<string, Ramp[]>;
   /** The Swatches panel shows the palette's ramps as rows (otherwise one grid in palette order). */
   rampRows: boolean;
+  /**
+   * Live Palette (the Swatches panel's toggle): changing a swatch of My Swatches to another color recolors the active
+   * document's pixels of the old color, on every layer and frame. Always on for an Indexed Color document's palette.
+   */
+  livePalette: boolean;
   fg: string;
   bg: string;
   tool: string;
@@ -120,6 +125,7 @@ export const DEFAULT_SETTINGS: Settings = {
   palette: 'default',
   ramps: {},
   rampRows: true,
+  livePalette: false,
   fg: '#000000',
   bg: '#ffffff',
   tool: 'brush',
@@ -219,8 +225,23 @@ export function addRecent(path: string, name: string) {
   saveSettings();
 }
 
+/** The palette of the active document when it is in Indexed Color, which it then paints with (see app/colormode.ts). */
+let docPalette: () => string[] | null = () => null;
+
+export function setDocPaletteSource(fn: () => string[] | null) {
+  docPalette = fn;
+}
+
+/** The id of the palette the Swatches panel shows: settings.palette, or 'document' for an Indexed Color document's own. */
+export function currentPaletteKey(): string {
+  return docPalette() ? 'document' : settings.palette;
+}
+
 /** Colours of the palette selected in the Swatches panel (pencil shading, Reduce Colors, Palette Swap). */
 export function currentSwatches(): string[] {
+  // an Indexed Color document paints with its own palette
+  const own = docPalette();
+  if (own) return own;
   if (settings.palette === 'custom') return settings.swatches;
   return paletteById(settings.palette)?.colors ?? settings.swatches;
 }

@@ -4,7 +4,7 @@
 // Swatches). Documents don't carry ramps: a file's palette gets its ramps found again when it is used.
 import { parseHex, toHex, type RGB } from '../core/color';
 import { detectRamps, RampLookup, rampName, toOklab, type Ramp } from '../core/ramp';
-import { currentSwatches, saveSettings, settings } from './settings';
+import { currentPaletteKey, currentSwatches, saveSettings, settings } from './settings';
 
 const norm = (c: string) => {
   const rgb = parseHex(c);
@@ -54,7 +54,7 @@ let cache: { sig: string; ramps: Ramp[]; lookup: RampLookup | null } | null = nu
 
 /** The ramps of the palette shown in the Swatches panel, darkest colour first. */
 export function currentRamps(): Ramp[] {
-  const key = settings.palette;
+  const key = currentPaletteKey();
   const colors = currentSwatches();
   const sig = `${key}|${colors.join(',')}|${JSON.stringify(settings.ramps?.[key] ?? null)}`;
   if (cache?.sig !== sig) cache = { sig, ramps: rampsFor(key, colors), lookup: null };
@@ -69,7 +69,7 @@ export function currentRampLookup(): RampLookup {
 }
 
 /** Whether the user has arranged this palette's ramps by hand (otherwise they are found automatically). */
-export function rampsArranged(key = settings.palette): boolean {
+export function rampsArranged(key = currentPaletteKey()): boolean {
   return !!stored(key);
 }
 

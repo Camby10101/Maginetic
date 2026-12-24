@@ -12,7 +12,8 @@ import type { Img } from '../../core/pixelscale';
 import { zipSync } from 'fflate';
 import { encodeAPNG } from '../../io/apng';
 import { encodeGIF } from '../../io/gif';
-import { decodeImage, encodePNG } from '../../io/formats';
+import { decodeImage, encodeDocPalettePNG, encodePNG } from '../../io/formats';
+import { indexedExport } from '../../core/indexsync';
 import { godotSpriteFrames } from '../../io/gamedata';
 import {
   drawSheet,
@@ -204,6 +205,8 @@ const LAYOUTS: { value: SheetLayout; label: string; tip: string }[] = [
 ];
 
 const MAX_SIDE = 16384;
+/** Sheets of Indexed Color documents are written with the document's palette (unticked: as RGBA), for this session. */
+let sheetIndexed = true;
 const MAX_AREA = 120_000_000;
 
 const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
@@ -383,6 +386,10 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       '',
       checkbox('Normal map sheet for 2D lights (_n.png)', o.normals, (v) => ((o.normals = v), build()), 'A second sheet with the same layout, holding each frame’s normal map (bevelled from its edges), for lit sprites in Godot, Unity and others.').el,
     ),
+    // Indexed Color: the sheet can keep the document's palette exactly
+    d.colorMode === 'indexed' && d.palette?.length
+      ? row('', checkbox(`Indexed PNG with the document’s palette (${d.palette.length} colors)`, sheetIndexed, (v) => (sheetIndexed = v), 'Writes the sheet as an 8-bit palette PNG whose palette is the document’s, every color in its place, for engines and shaders that swap palettes.').el)
+      : null,
     preview.el,
     info,
     rowsInfo,
@@ -406,7 +413,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   if (!target) return;
   document.body.classList.add('busy');
   try {
-    const png = await encodePNG(sheet);
+    const png = (sheetIndexed && encodeDocPalettePNG(d, sheet)) || (await encodePNG(sheet));
     await platform.writeTo(target, png);
     let note = '';
     if (o.normals) {
@@ -654,7 +661,7 @@ export async function gifDialog(d: Doc) {
     });
     const bytes = apng
       ? encodeAPNG(pixels.map((f) => ({ rgba: f.data, delay: f.delay })), w, hh, { loop: o.loop ? 0 : 1 })
-      : encodeGIF(pixels, w, hh, { loop: o.loop ? 0 : -1 });
+      : encodeGIF(pixels, w, hh, { loop: o.loop ? 0 : -1, palette: indexedExport(d) });
     await platform.writeTo(target, bytes);
     toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${fmtBytes(bytes.length)})`, 'ok', 4500);
   } catch (err) {
