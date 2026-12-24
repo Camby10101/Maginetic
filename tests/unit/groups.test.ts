@@ -44,6 +44,7 @@ import {
 } from '../../src/core/groups';
 import { AdjustmentLayer, GroupLayer, type Layer } from '../../src/core/layer';
 import { OpError } from '../../src/core/ops';
+import { readAseprite, writeAseprite, type AseWriteInput } from '../../src/io/aseprite';
 
 // ---------- building layer lists ----------
 
@@ -414,5 +415,39 @@ describe('group and clipping operations', () => {
     expect(tree(doc.layers)).toBe('a<- e<-');
     doc.history.undo();
     expect(tree(doc.layers)).toBe(before);
+  });
+});
+
+// ---------- Aseprite files ----------
+
+describe('groups in Aseprite files', () => {
+  const input = (groupsSeparate: boolean): AseWriteInput => ({
+    width: 2,
+    height: 2,
+    frames: [{ duration: 100 }],
+    layers: [
+      { name: 'Back', visible: true, opacity: 255, blend: 0 },
+      { name: 'G', visible: true, opacity: 128, blend: 1, group: true, collapsed: true, childLevel: 0 },
+      { name: 'In', visible: true, opacity: 255, blend: 0, childLevel: 1 },
+    ],
+    cels: [],
+    tags: [],
+    groupsSeparate,
+  });
+
+  it('writes a group before its layers, them a level deeper, folded shut, and reads it back', () => {
+    const file = readAseprite(writeAseprite(input(true)));
+    expect(file.groupsSeparate).toBe(true);
+    expect(file.layers.map((l) => [l.name, l.type, l.childLevel, !!l.collapsed, l.blend, l.opacity])).toEqual([
+      ['Back', 0, 0, false, 0, 255],
+      ['G', 1, 0, true, 1, 128],
+      ['In', 0, 1, false, 0, 255],
+    ]);
+  });
+
+  it('leaves header flag 2 off for groups that only gather layers (Pass Through), so their blend mode and opacity are not read', () => {
+    const file = readAseprite(writeAseprite(input(false)));
+    expect(file.groupsSeparate).toBeUndefined();
+    expect([file.layers[1].blend, file.layers[1].opacity]).toEqual([0, 255]);
   });
 });
