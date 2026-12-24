@@ -364,7 +364,8 @@ export function decorate(img: FxImage, fx: LayerEffects, opts: FxOptions = {}) {
         if (sy < 0 || sy >= h) continue;
         for (let x = 0; x < w; x++) {
           const sx = x - dx;
-          if (sx < 0 || sx >= w) continue;
+          // (under an opaque pixel of the layer it can't show)
+          if (sx < 0 || sx >= w || src[(y * w + x) * 4 + 3] === 255) continue;
           const j = sy * w + sx;
           const a = grown ? (grown[j] ? 255 : 0) : src[j * 4 + 3];
           if (a) over(out, (y * w + x) * 4, c, hardA(a * op));
@@ -380,6 +381,7 @@ export function decorate(img: FxImage, fx: LayerEffects, opts: FxOptions = {}) {
     if (op > 0) {
       const dist = distanceTo(shape, w, h, size);
       for (let i = 0; i < dist.length; i++) {
+        if (src[i * 4 + 3] === 255) continue;
         const f = glowFalloff(dist[i], size);
         if (f > 0) over(out, i * 4, c, hardA(f * op * 255));
       }

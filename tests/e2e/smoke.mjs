@@ -65,7 +65,7 @@
 //   21. Layer effects: an outline shown live from Layer › Layer Effects… (one undo step, the fx badge), Cancel taking a
 //      drop shadow away, a pencil stroke getting its outline as it lands, PNG, sprite sheet and GIF exports with the
 //      effects, .mgn and PSD round trips, an Aseprite file with them in its pixels, a duplicate keeping them, Merge
-//      Down baking them in, and a glow on a group.
+//      Down baking them in, a glow on a group, and Grayscale keeping them gray and hard-edged.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
@@ -8075,6 +8075,18 @@ async function effects() {
       const fx = JSON.parse(await fxOf('Group 1'));
       const glow = await pixelAt(9, 12);
       check(fx?.glow?.on && !near(glow, BACK) && near(await pixelAt(2, 2), BACK), `a Pass Through group gets a glow around its layers (${glow})`);
+    });
+
+    await part('Grayscale keeps effects gray and hard', async () => {
+      await menu('Image', 'Mode', 'Grayscale');
+      await until(page, async () => (await page.evaluate(() => window.__maginetic.doc.colorMode)) === 'grayscale');
+      const grey = (c) => c[0] === c[1] && c[1] === c[2];
+      const ring = [];
+      for (let x = 2; x < 10; x++) ring.push(await pixelAt(x, 12));
+      const back = await pixelAt(1, 1);
+      // the glow draws solid or not at all: each pixel is the background's gray or the glow's
+      const kinds = new Set(ring.filter((c) => !near(c, back, 0) && !near(c, ring[ring.length - 1], 0)).map(String));
+      check(ring.every(grey) && kinds.size <= 1, `the glow is gray and has no in-between steps (${ring.map((c) => c[0]).join(' ')})`);
     });
   } catch (err) {
     check(false, `effects stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
