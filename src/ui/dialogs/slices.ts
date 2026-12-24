@@ -6,6 +6,7 @@ import { saveSettings, settings } from '../../app/settings';
 import { cloneSlices, type Doc } from '../../core/doc';
 import { uid } from '../../core/events';
 import type { Rect } from '../../core/geom';
+import { isShown } from '../../core/groups';
 import { isRaster, type RasterLayer } from '../../core/layer';
 import { frameBoxes, steadyLayers } from '../../core/ops';
 import {
@@ -50,7 +51,7 @@ const SWATCHES = ['#e0565b', '#f28c3a', '#f7e26b', '#5fcf80', '#4fa3e0', '#9a6bd
 function startBox(d: Doc): { box: Rect; from: string } {
   const sel = d.selection.active ? d.selection.bounds : null;
   if (sel && sel.w > 0 && sel.h > 0) return { box: { ...sel }, from: 'the selection' };
-  const layers = d.layers.filter((l): l is RasterLayer => isRaster(l) && l.visible && !l.reference);
+  const layers = d.layers.filter((l): l is RasterLayer => isRaster(l) && isShown(l) && !l.reference);
   // What this frame has of its own comes first: a background or a ground shadow that is the same on every frame is
   // rarely part of a hitbox, whether it is one shared picture or drawn again on each frame. The rest count only when
   // nothing else is drawn here.

@@ -57,7 +57,7 @@ export async function stampAcrossFrames(job: FrameStampJob): Promise<boolean> {
   if (!t) return false;
   const layer = t.layer;
   if (!isRaster(layer)) {
-    toast('Stamping across frames needs a pixel layer: adjustment layers are the same on every frame.');
+    toast(`Stamping across frames needs a pixel layer: ${layer.kind === 'group' ? "a group's mask is" : 'adjustment layers are'} the same on every frame.`);
     return false;
   }
   if (t.which === 'layer' && layer.alphaLocked && job.mode === 'erase') {

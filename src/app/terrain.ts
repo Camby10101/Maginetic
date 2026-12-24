@@ -31,7 +31,7 @@ let last: { name: string; kind: TerrainKind; from: From } = { name: 'Terrain', k
 function piecesWhy(d: Doc): string | null {
   const l = d.active;
   if (!l) return 'select the layer the pieces are drawn on first.';
-  if (!isRaster(l)) return 'adjustment layers have no pixels to make tiles from: select the layer the pieces are drawn on.';
+  if (!isRaster(l)) return `${l.kind === 'group' ? 'groups' : 'adjustment layers'} have no pixels to make tiles from: select the layer the pieces are drawn on.`;
   return null;
 }
 

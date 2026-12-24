@@ -29,6 +29,8 @@ export interface AseLayer {
   opacity: number;
   /** A tilemap layer's tileset (its id). */
   tileset?: number;
+  /** A group folded shut in Aseprite's timeline (layer flag 32). */
+  collapsed?: boolean;
 }
 
 export interface AseCel {
@@ -126,6 +128,11 @@ export interface AseFile {
   grid: { x: number; y: number; w: number; h: number } | null;
   /** Things that could not be carried over, as short user-facing sentences (e.g. "Tilemap layers were left out."). De-duplicated. */
   warnings: string[];
+  /**
+   * Header flag 2: groups have a blend mode and opacity of their own and are put together on their own first. Without
+   * it, Aseprite's groups only gather layers (Maginetic's Pass Through).
+   */
+  groupsSeparate?: boolean;
 }
 
 // ---------- the format ----------
@@ -144,6 +151,7 @@ const GROUP_BLEND_VALID = 2;
 const VISIBLE = 1;
 const EDITABLE = 2;
 const BACKGROUND = 8;
+const COLLAPSED = 32;
 const REFERENCE = 64;
 const GROUP_LAYER = 1;
 const TILEMAP_LAYER = 2;
@@ -480,6 +488,7 @@ class Parser {
       blend: own && known ? blend : 0,
       opacity: own && this.flags & LAYER_OPACITY_VALID ? opacity : 255,
       ...(tileset !== undefined ? { tileset } : {}),
+      ...(type === GROUP_LAYER && flags & COLLAPSED ? { collapsed: true } : {}),
     });
   }
 
@@ -694,6 +703,7 @@ class Parser {
       transparentIndex: head.transparentIndex,
       grid: head.grid,
       warnings: [...this.warnings],
+      ...(this.flags & GROUP_BLEND_VALID ? { groupsSeparate: true } : {}),
     };
   }
 
@@ -889,6 +899,12 @@ export interface AseWriteLayer {
   locked?: boolean;
   /** A tilemap layer using this tileset (an index into AseWriteInput.tilesets). Its cels give tiles, not pixels. */
   tileset?: number;
+  /** A group: the layers after it with a child level one deeper are its own. */
+  group?: boolean;
+  /** How deep in groups the layer sits (0: the top level). */
+  childLevel?: number;
+  /** A group folded shut. */
+  collapsed?: boolean;
 }
 
 export interface AseWriteCel {
@@ -910,8 +926,10 @@ export interface AseWriteInput {
   width: number;
   height: number;
   frames: { duration: number }[];
-  /** Bottom to top, at child level 0: image layers, and tilemap layers where a tileset is given. */
+  /** Bottom to top: image layers, tilemap layers where a tileset is given, and groups, each before its own layers. */
   layers: AseWriteLayer[];
+  /** Header flag 2: the groups' blend modes and opacity count, and groups are put together on their own first. */
+  groupsSeparate?: boolean;
   cels: AseWriteCel[];
   /** `repeat` is how many times the tag plays (0 or missing: forever). */
   tags: { name: string; from: number; to: number; direction: AseDirection; color: string; repeat?: number }[];
@@ -1078,7 +1096,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
   out.u16(width);
   out.u16(height);
   out.u16(indexed ? 8 : input.grayscale ? 16 : 32); // Indexed Color, Grayscale or RGBA
-  out.u32(LAYER_OPACITY_VALID);
+  out.u32(LAYER_OPACITY_VALID | (input.groupsSeparate ? GROUP_BLEND_VALID : 0));
   out.u16(durations[0]); // speed: deprecated, the first frame's duration for old readers
   out.zeros(8);
   out.u8(indexed?.transparent ?? 0); // transparent index (indexed files only)
@@ -1161,15 +1179,15 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
       });
       for (const l of layers) {
         chunk(LAYER_CHUNK, () => {
-          out.u16((l.visible ? VISIBLE : 0) | (l.locked ? 0 : EDITABLE) | (l.reference ? REFERENCE : 0));
-          out.u16(l.tileset !== undefined ? TILEMAP_LAYER : 0); // image or tilemap layer
-          out.u16(0); // child level
+          out.u16((l.visible ? VISIBLE : 0) | (l.locked ? 0 : EDITABLE) | (l.reference ? REFERENCE : 0) | (l.group && l.collapsed ? COLLAPSED : 0));
+          out.u16(l.group ? GROUP_LAYER : l.tileset !== undefined ? TILEMAP_LAYER : 0); // image, group or tilemap layer
+          out.u16(clampInt(l.childLevel ?? 0, 0, 0xffff)); // child level
           out.zeros(4); // default width and height (ignored)
           out.u16(isIndex(l.blend, ASE_BLEND_MODES.length) ? l.blend : 0);
           out.u8(toByte(l.opacity));
           out.zeros(3);
           out.str(l.name);
-          if (l.tileset !== undefined) out.u32(l.tileset);
+          if (l.tileset !== undefined && !l.group) out.u32(l.tileset);
         });
       }
       if (tags.length) {

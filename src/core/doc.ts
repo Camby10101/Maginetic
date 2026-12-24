@@ -4,6 +4,7 @@ import { Compositor } from './compositor';
 import { Emitter, uid } from './events';
 import { intersect, type Mat, type Rect } from './geom';
 import type { Lighting } from './lighting';
+import { blockRange, placeAbove } from './groups';
 import { mirrorSliceFrames, remapSlices, slicesAfterDelete, slicesAfterInsert, type Slice } from './slices';
 import type { Guide } from './guides';
 import {
@@ -27,6 +28,7 @@ import {
   setProps,
   type AdjustmentSpec,
   type Cel,
+  type GroupLayer,
   type Layer,
   type LayerMask,
   type LayerProps,
@@ -82,7 +84,15 @@ export interface FloatLive {
   result?: { canvas: HTMLCanvasElement; x: number; y: number; mask?: HTMLCanvasElement | null } | null;
 }
 
-export type LiveEdit = StrokeLive | ReplaceLive | FloatLive;
+/** A group being moved or transformed: every layer inside it, and the masks, draw through `matrix` (doc to doc coords). */
+export interface GroupFloatLive {
+  kind: 'group-float';
+  layer: GroupLayer;
+  matrix: Mat;
+  smooth: boolean;
+}
+
+export type LiveEdit = StrokeLive | ReplaceLive | FloatLive | GroupFloatLive;
 
 export interface DocEvents extends Record<string, unknown> {
   layers: void;
@@ -147,6 +157,7 @@ export function tagsAfterDelete(tags: Tag[], i: number): Tag[] {
 interface LayerSnapshot {
   layer: Layer;
   props: LayerProps;
+  parent: GroupLayer | null;
   mask: LayerMask | null;
   maskEnabled: boolean;
   canvas?: HTMLCanvasElement;
@@ -347,7 +358,7 @@ export class Doc {
     this.activeId = id;
     const l = this.active;
     if (!l || !l.mask) this.editMask = false;
-    if (l && l.kind === 'adjustment') this.editMask = !!l.mask;
+    if (l && (l.kind === 'adjustment' || l.kind === 'group')) this.editMask = !!l.mask;
     this.events.emit('active', undefined);
     this.events.emit('layers', undefined);
   }
@@ -385,6 +396,7 @@ export class Doc {
     for (const l of this.layers) {
       sig += `|${l.id}${l.visible ? 'v' : 'h'}${l.opacity}${l.blend}${l.mask?.enabled ? 'm' : ''}`;
       sig += isRaster(l) && l.animated ? 'a' : l.version;
+      if (l.parent || l.clip) sig += `${l.clip ? 'c' : ''}^${l.parent?.id ?? ''}`;
     }
     if (sig !== this.stampSig) {
       this.stampSig = sig;
@@ -911,7 +923,7 @@ export class Doc {
         },
       };
     }
-    if (!isRaster(layer)) throw new Error('Adjustment layers have no pixels');
+    if (!isRaster(layer)) throw new Error(layer.kind === 'group' ? 'Groups have no pixels' : 'Adjustment layers have no pixels');
     return {
       ctx: () => layer.ctx,
       origin: () => ({ x: layer.x, y: layer.y }),
@@ -949,11 +961,21 @@ export class Doc {
     this.history.push(new FnEntry(label, undo, redo, bytes, icon));
   }
 
+  /**
+   * Adds a layer at flat index `index`, in the group the caller gave it (layer.parent). Without an index it goes
+   * where Photoshop puts new layers: just above the active one, in its group, or at the top of an open group.
+   */
   addLayer(layer: Layer, index?: number, label = 'New Layer') {
     const prevActive = this.activeId;
-    const at = index ?? (this.active ? this.indexOf(this.active) + 1 : this.layers.length);
+    let at = index;
+    if (at === undefined) {
+      const place = placeAbove(this.layers, this.active);
+      at = place.index;
+      layer.parent = place.parent;
+      layer.clip = place.clip;
+    }
     const apply = () => {
-      this.layers.splice(at, 0, layer);
+      this.layers.splice(at!, 0, layer);
       this.activeId = layer.id;
       this.structureChanged();
       this.events.emit('active', undefined);
@@ -973,13 +995,15 @@ export class Doc {
     );
   }
 
+  /** Deletes a layer; a group goes with everything inside it. */
   removeLayer(layer: Layer, label = 'Delete Layer') {
-    const idx = this.indexOf(layer);
+    const { from: idx, to } = blockRange(this.layers, layer);
     if (idx < 0) return;
+    const block = this.layers.slice(idx, to + 1);
     const prevActive = this.activeId;
     const apply = () => {
-      this.layers.splice(idx, 1);
-      if (this.activeId === layer.id) {
+      this.layers.splice(idx, block.length);
+      if (block.some((l) => l.id === this.activeId)) {
         const next = this.layers[idx - 1] ?? this.layers[idx] ?? null;
         this.activeId = next ? next.id : null;
       }
@@ -990,7 +1014,7 @@ export class Doc {
     this.record(
       label,
       () => {
-        this.layers.splice(idx, 0, layer);
+        this.layers.splice(idx, 0, ...block);
         this.activeId = prevActive;
         this.structureChanged();
         this.events.emit('active', undefined);
@@ -1012,6 +1036,32 @@ export class Doc {
     };
     move(from, to);
     this.record(label, () => move(to, from), () => move(from, to), 0, 'layers');
+  }
+
+  /**
+   * Changes which layers there are, their order, their groups or their clipping as one undoable step. fn may add
+   * and remove layers and set `parent` and `clip`, but must leave pixels alone. Not tied to a frame.
+   */
+  rearrange(label: string, fn: () => void, icon = 'layers', bytes = 0) {
+    const take = () => ({ layers: [...this.layers], parents: this.layers.map((l) => l.parent), clips: this.layers.map((l) => l.clip), active: this.activeId });
+    const put = (s: ReturnType<typeof take>) => {
+      this.layers = [...s.layers];
+      s.layers.forEach((l, i) => {
+        l.parent = s.parents[i];
+        l.clip = s.clips[i];
+      });
+      this.activeId = s.active;
+      this.structureChanged();
+      this.events.emit('active', undefined);
+    };
+    const before = take();
+    fn();
+    const after = take();
+    this.structureChanged();
+    this.events.emit('active', undefined);
+    const entry = new FnEntry(label, () => put(before), () => put(after), bytes, icon);
+    entry.frame = null;
+    this.history.push(entry);
   }
 
   /** Changes layer properties. Calls with the same mergeKey fold into one history step. */
@@ -1135,6 +1185,7 @@ export class Doc {
         const s: LayerSnapshot = {
           layer,
           props: getProps(layer),
+          parent: layer.parent,
           mask: layer.mask,
           maskEnabled: layer.mask?.enabled ?? false,
         };
@@ -1147,7 +1198,7 @@ export class Doc {
           s.animated = layer.animated;
           s.cels = [...layer.cels].map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]);
           s.celOpacity = layer.celOpacity;
-        } else {
+        } else if (layer.kind === 'adjustment') {
           s.adj = JSON.parse(JSON.stringify(layer.adj));
         }
         return s;
@@ -1176,6 +1227,7 @@ export class Doc {
     this.layers = s.layers.map((ls) => {
       const l = ls.layer;
       setProps(l, ls.props);
+      l.parent = ls.parent;
       l.mask = ls.mask;
       if (l.mask) l.mask.enabled = ls.maskEnabled;
       if (isRaster(l)) {
@@ -1185,7 +1237,7 @@ export class Doc {
         l.animated = ls.animated ?? true;
         l.cels = new Map((ls.cels ?? []).map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]));
         l.celOpacity = ls.celOpacity ?? 1;
-      } else if (ls.adj) {
+      } else if (ls.adj && l.kind === 'adjustment') {
         l.adj = JSON.parse(JSON.stringify(ls.adj));
         l.touch();
       }

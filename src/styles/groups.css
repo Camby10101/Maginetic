@@ -1,0 +1,196 @@
+/* ---------- 0.8.0: layer groups and clipping masks ---------- */
+
+/* Layers panel: a group's fold triangle, or the same room on other rows, indented one step per group around it */
+.lr-fold,
+.lr-lead,
+.lr-clip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 24px;
+  overflow: visible;
+}
+
+.lr-fold {
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--c-icon);
+  cursor: pointer;
+}
+
+.lr-fold:hover {
+  background: var(--c-bg4);
+  border-color: var(--c-line-dark);
+}
+
+/* a clipped layer's ↳ mark, between the fold room and its thumbnail */
+.lr-clip {
+  margin-right: -2px;
+  --ic-main: var(--c-text-dim);
+}
+
+/* the base of a clipping mask: its name underlined, as in Photoshop */
+.lr-name.lr-base {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.lr-thumb.group {
+  --ic-main: var(--c-icon);
+  --ic-acc: var(--c-accent);
+}
+
+/* inside a hidden group: it doesn't show either */
+.layer-row.in-hidden .lr-thumb,
+.layer-row.in-hidden .lr-mask,
+.layer-row.in-hidden .lr-text,
+.layer-row.in-hidden .lr-eye {
+  opacity: 0.5;
+}
+
+/* a folded group that holds the selected layer */
+.layer-row.holds-active {
+  box-shadow: inset 3px 0 0 var(--c-accent-lo);
+}
+
+/* dropping into a group: its row lights up instead of a line */
+.layer-row.drop-into {
+  background: var(--c-select);
+  box-shadow: inset 0 0 0 2px var(--c-accent);
+}
+
+.layer-drop[hidden] {
+  display: none;
+}
+
+/* Alt over the line between two layers: a click there clips the upper one */
+.layer-list.clip-edge,
+.layer-list.clip-edge .layer-row {
+  cursor: alias;
+}
+
+/* Timeline: the layers' names beside the frames, their cels under the frames (the two scroll up and down together) */
+.tl-main {
+  display: flex;
+  align-items: flex-start;
+  max-height: 172px;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.tl-main > .tl-strip {
+  flex: 1;
+  min-width: 0;
+}
+
+.tl-side {
+  flex: none;
+  width: 116px;
+  padding-bottom: 3px;
+  border-right: 1px solid var(--c-line-dark);
+}
+
+.tl-corner {
+  display: flex;
+  align-items: flex-end;
+  padding: 0 6px 3px;
+  color: var(--c-text-faint);
+  font-family: var(--font-caps);
+  font-size: 9px;
+  letter-spacing: 0.4px;
+}
+
+.tl-lname {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 16px;
+  padding: 0 4px 0 2px;
+  overflow: hidden;
+  color: var(--c-text-dim);
+  font-size: 10px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  --ic-main: var(--c-text-dim);
+  --ic-acc: var(--c-text-dim);
+}
+
+.tl-lname:hover {
+  background: var(--c-bg2);
+}
+
+.tl-lname.active {
+  background: var(--c-select);
+  color: var(--c-text);
+  box-shadow: inset 2px 0 0 var(--c-accent);
+}
+
+.tl-lname.holds-active {
+  box-shadow: inset 2px 0 0 var(--c-accent-lo);
+}
+
+.tl-lname.off .tl-lname-text {
+  opacity: 0.5;
+}
+
+.tl-lname-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tl-fold,
+.tl-lead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.tl-lead {
+  cursor: inherit;
+}
+
+.tl-fold:hover {
+  background: var(--c-bg4);
+}
+
+.tl-lrows {
+  padding-bottom: 3px;
+}
+
+.tl-lrow {
+  display: flex;
+  align-items: flex-start;
+  height: 16px;
+  padding-top: 2px;
+}
+
+/* the old single cel row's spacing doesn't apply to these rows */
+.tl-lrows .tl-celrow {
+  margin-top: 0;
+}
+
+.tl-lrow.off .tl-cel {
+  opacity: 0.55;
+}
+
+/* a group has no cels: a thin bar across the frames instead */
+.tl-gbar {
+  height: 4px;
+  margin-top: 4px;
+  background: color-mix(in srgb, var(--c-accent) 25%, var(--c-bg2));
+  border: 1px solid var(--c-line-dark);
+  border-width: 1px 0;
+}

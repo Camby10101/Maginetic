@@ -5,12 +5,12 @@ import { item, runCommand } from '../app/commands';
 import { saveSettings, settings } from '../app/settings';
 import { checkerPattern } from '../core/canvas';
 import type { Doc, Tag } from '../core/doc';
-import { isRaster } from '../core/layer';
 import { frameDurationDialog, onionDialog, spriteSheetDialog, tagDialog } from './dialogs/animation';
 import { mirrorTagDialog } from './dialogs/character';
 import { cssVar, drag, h } from './dom';
 import { icon } from './icons';
 import { contextMenu, type MenuItem } from './menu';
+import { TimelineLayers } from './timeline-layers';
 import { iconButton, toggleButton } from './widgets';
 
 /** Width of one frame cell, gap included. */
@@ -38,9 +38,8 @@ export class Timeline {
   private track: HTMLDivElement;
   private tagRow: HTMLDivElement;
   private cellRow: HTMLDivElement;
-  /** The active layer's cels, under the frames. */
-  private celRow: HTMLDivElement;
-  private celSig = '';
+  /** Every layer's cels, under the frames, with the names beside them. */
+  private layers: TimelineLayers;
   private info: HTMLSpanElement;
   private playBtn: HTMLButtonElement;
   private onion: ReturnType<typeof toggleButton>;
@@ -101,9 +100,12 @@ export class Timeline {
     );
     this.tagRow = h('div', { class: 'tl-tags' });
     this.cellRow = h('div', { class: 'tl-cells' });
-    this.celRow = h('div', { class: 'tl-celrow' });
-    this.track = h('div', { class: 'tl-track' }, this.tagRow, this.cellRow, this.celRow);
+    this.track = h('div', { class: 'tl-track' }, this.tagRow, this.cellRow);
     this.strip = h('div', { class: 'tl-strip' }, this.track);
+    // the layers: their cels under the frames, their names beside them, lined up again as the tags come and go
+    this.layers = new TimelineLayers(app, this.strip, CELL, () => this.updateCurrent());
+    this.track.append(this.layers.rows);
+    new ResizeObserver(() => this.layers.align()).observe(this.tagRow);
     // the mouse wheel scrolls sideways
     this.strip.addEventListener('wheel', (e) => {
       if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.ctrlKey) {
@@ -116,7 +118,7 @@ export class Timeline {
       if ((e.target as HTMLElement).closest('.tl-cell, .tl-tag, .tl-cel')) return;
       contextMenu(e, [item('anim.newFrame'), item('anim.newEmptyFrame'), { sep: true }, item('anim.importSheet')]);
     });
-    this.el = h('div', { class: 'timeline hidden' }, head, this.strip);
+    this.el = h('div', { class: 'timeline hidden' }, head, h('div', { class: 'tl-main' }, this.layers.side, this.strip));
 
     const all = () => this.queueRender();
     // at once, so a new document is fitted to the space left under the timeline
@@ -191,53 +193,11 @@ export class Timeline {
     this.queueThumbs(0);
   }
 
-  /**
-   * The active layer's cel on each frame, as a chip under it: a see-through cel shows its opacity,
-   * and double-clicking a chip opens Cel Properties. A layer with one image for every frame shows one long chip.
-   */
+  /** Every layer's row: a cel chip under each frame (see TimelineLayers), groups as folders. */
   private renderCels(force = false) {
     const d = this.app.doc;
     if (!d || !this.shown || d !== this.builtFor) return;
-    const l = isRaster(d.active) ? d.active : null;
-    const linked = !!l && (!l.animated || d.frames.length === 1);
-    const values = l ? d.frames.map((_, i) => d.celOpacityAt(l, i)) : [];
-    const sig = l ? `${l.id}|${l.name}|${linked}|${values.join(',')}` : '';
-    if (!force && sig === this.celSig) return;
-    this.celSig = sig;
-    this.celRow.classList.toggle('empty', !l);
-    if (!l) {
-      this.celRow.replaceChildren();
-      return;
-    }
-    const chips = values.map((v, i) => {
-      const pct = Math.round(v * 100);
-      const tip = linked ? `"${l.name}" shows one image on every frame, at ${pct}% opacity` : `"${l.name}" on frame ${i + 1}: ${pct}% opacity`;
-      const chip = h('div', { class: `tl-cel${linked ? ' linked' : ''}${v < 1 ? ' faded' : ''}`, dataset: { i: String(i), tip, tipSub: 'Double-click: Cel Properties' } }, v < 1 ? `${pct}%` : '');
-      chip.style.setProperty('--cel', String(v));
-      chip.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0) return;
-        // inside a run of selected frames the run stays, so Cel Properties changes them all
-        const sel = selectedFrames(d);
-        if (e.shiftKey) selectFrames(d, sel.includes(d.frameIndex) ? (d.frameIndex === sel[0] ? sel[0] : sel[sel.length - 1]) : d.frameIndex, i);
-        else if (!sel.includes(i)) selectFrames(d, i, i);
-        goFrame(i);
-        this.updateCurrent();
-      });
-      chip.addEventListener('dblclick', (e) => {
-        e.stopPropagation();
-        void runCommand('anim.celProps');
-      });
-      chip.addEventListener('contextmenu', (e) => {
-        if (!selectedFrames(d).includes(i)) {
-          selectFrames(d, i, i);
-          goFrame(i);
-        }
-        contextMenu(e, [item('anim.celProps')]);
-      });
-      return chip;
-    });
-    chips[d.frameIndex]?.classList.add('current');
-    this.celRow.replaceChildren(...chips);
+    this.layers.render(d, force);
   }
 
   private cell(d: Doc, i: number): HTMLElement {
@@ -349,8 +309,7 @@ export class Timeline {
       c.classList.toggle('current', i === d.frameIndex);
       c.classList.toggle('sel', sel.size > 1 && sel.has(i));
     }
-    const chips = this.celRow.children;
-    for (let i = 0; i < chips.length; i++) chips[i].classList.toggle('current', i === d.frameIndex);
+    this.layers.markCurrent(d.frameIndex);
     const f = d.frame;
     const tag = d.tagAt();
     const fps = 1000 / f.duration;

@@ -4,25 +4,49 @@ import { item, runCommand } from '../../app/commands';
 import { ADJ_DEFS, ADJ_ORDER } from '../../core/adjust';
 import { checkerPattern } from '../../core/canvas';
 import type { Doc } from '../../core/doc';
-import { BLEND_MODES, isRaster, maskOrigin, type BlendMode, type Layer } from '../../core/layer';
-import { toggleMask } from '../../core/ops';
+import { dropLayer, setCollapsed, toggleClip, visibleClipped } from '../../core/groupops';
+import { ancestorsOf, childIndex, childrenOf, clipBase, depthOf, descendantsOf, hasTree, isInside, isShown, siblingAbove, siblingBelow, visibleRows } from '../../core/groups';
+import { BLEND_MODES, GROUP_BLEND_MODES, isGroup, isRaster, maskOrigin, type BlendMode, type GroupLayer, type Layer } from '../../core/layer';
+import { OpError, selectionFromLayer, toggleMask } from '../../core/ops';
 import { editAdjustmentLayer } from '../dialogs/adjust';
 import type { PanelContent } from '../dock';
 import { cssVar, drag, h, reveal } from '../dom';
+import { toast } from '../feedback';
 import { icon } from '../icons';
 import { contextMenu, openMenu, type MenuItem } from '../menu';
 import { Dropdown, iconButton, numberControl } from '../widgets';
 import { tilemapItems } from '../../app/tilemaps';
 import { tilemapBadge } from './tileset';
+import '../../styles/groups.css';
 
 const TW = 36;
 const TH = 28;
+/** How far each level of groups indents the layers in it, in pixels. */
+const INDENT = 14;
+/** Where a row's indent starts: its padding, the eye and the gap after it. */
+const LEAD = 33;
+/** How near the line between two rows Alt+click clips (or releases) the upper layer, in pixels. */
+const EDGE = 5;
+
+const LAYER_BLENDS = BLEND_MODES.map((m) => ({ value: m.id, label: m.label, sep: m.sepBefore }));
+const GROUP_BLENDS = GROUP_BLEND_MODES.map((m) => ({ value: m.id, label: m.label, sep: m.sepBefore }));
 
 interface ThumbCache {
   version: number;
   w: number;
   h: number;
   canvas: HTMLCanvasElement;
+}
+
+/** Where a layer dragged in the list lands: child position `pos` of `parent`, counted with the layer (dropLayer's way). */
+interface Drop {
+  parent: GroupLayer | null;
+  pos: number;
+  /** The group row it goes into (at the top), highlighted in place of a line. */
+  into?: HTMLElement;
+  /** The line: its height on screen, and where it starts in the list (indented to the level it drops at). */
+  y: number;
+  x: number;
 }
 
 /** A layer shown alone with Alt+click, per document, and the layers that were visible before (shown again after). */
@@ -42,11 +66,21 @@ function keepSoloWithHistory(doc: Doc, before: SoloRecord | undefined) {
   (entry.riders ??= []).push({ undo: () => put(before), redo: () => put(after), bytes: 0 });
 }
 
+/**
+ * What showing a layer alone leaves alone: the layer with the groups around it (which must show for it to), and
+ * what's inside it when it's a group (which keeps its own visibility).
+ */
+function soloParts(doc: Doc, l: Layer) {
+  return { keep: new Set<Layer>([l, ...ancestorsOf(l)]), inner: new Set(descendantsOf(doc.layers, l)) };
+}
+
 export class LayersPanel implements PanelContent {
   el: HTMLDivElement;
   tools: HTMLElement[];
   private list: HTMLDivElement;
   private blend: Dropdown<BlendMode>;
+  /** Whether the blend list holds a group's modes (Pass Through first) right now. */
+  private groupBlends = false;
   private opacity: ReturnType<typeof numberControl>;
   private lockBtn: HTMLButtonElement;
   private alphaBtn: HTMLButtonElement;
@@ -59,7 +93,7 @@ export class LayersPanel implements PanelContent {
 
   constructor(private app: App) {
     this.blend = new Dropdown<BlendMode>(
-      BLEND_MODES.map((m) => ({ value: m.id, label: m.label, sep: m.sepBefore })),
+      LAYER_BLENDS,
       'normal',
       (v) => {
         const l = this.layer();
@@ -94,8 +128,15 @@ export class LayersPanel implements PanelContent {
     const locks = h('div', { class: 'layers-locks' }, h('span', { class: 'opt-label' }, 'Lock'), this.lockBtn, this.alphaBtn);
     this.list = h('div', { class: 'layer-list', tabIndex: -1 });
     this.list.addEventListener('contextmenu', (e) => {
-      if (e.target === this.list) contextMenu(e, [item('layer.new'), item('layer.mergeVisible'), item('image.flatten')]);
+      if (e.target === this.list) contextMenu(e, [item('layer.new'), item('layer.newGroup'), item('layer.mergeVisible'), item('image.flatten')]);
     });
+    // with Alt held over the line between two layers, the pointer shows that a click there clips the upper one
+    this.list.addEventListener('pointermove', (e) => {
+      const doc = this.doc();
+      const pair = e.altKey && doc ? this.edgePair(doc, e) : null;
+      this.list.classList.toggle('clip-edge', !!pair && siblingBelow(doc!.layers, pair.upper) === pair.lower);
+    });
+    this.list.addEventListener('pointerleave', () => this.list.classList.remove('clip-edge'));
 
     const adjBtn = iconButton('adjust', 'New adjustment layer', (e) => {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -109,6 +150,7 @@ export class LayersPanel implements PanelContent {
       h('span', { class: 'grow' }),
       iconButton('merge', 'Merge down', () => void runCommand('layer.mergeDown'), 'Mod+E'),
       iconButton('duplicate', 'Duplicate layer', () => void runCommand('layer.duplicate')),
+      iconButton('folder-add', 'New group', () => void runCommand('layer.newGroup')),
       iconButton('plus', 'New layer', () => void runCommand('layer.new'), 'Mod+Shift+N'),
       iconButton('trash', 'Delete layer', () => void runCommand('layer.delete')),
     );
@@ -247,6 +289,11 @@ export class LayersPanel implements PanelContent {
     const l = this.layer();
     const on = !!(doc && l);
     this.el.classList.toggle('disabled', !doc);
+    // a group's blend modes start with Pass Through
+    if (isGroup(l) !== this.groupBlends) {
+      this.groupBlends = isGroup(l);
+      this.blend.setChoices(this.groupBlends ? GROUP_BLENDS : LAYER_BLENDS);
+    }
     this.blend.set(l?.blend ?? 'normal');
     this.opacity.set(Math.round((l?.opacity ?? 1) * 100));
     this.lockBtn.classList.toggle('on', !!l?.locked);
@@ -262,27 +309,28 @@ export class LayersPanel implements PanelContent {
     const ids = new Set(doc.layers.map((x) => x.id));
     for (const k of this.thumbs.keys()) if (!ids.has(k)) this.thumbs.delete(k);
     for (const k of this.maskThumbs.keys()) if (!ids.has(k)) this.maskThumbs.delete(k);
-    const rows: HTMLElement[] = [];
-    for (let i = doc.layers.length - 1; i >= 0; i--) rows.push(this.row(doc, doc.layers[i], i));
-    this.list.replaceChildren(...rows);
-    reveal(this.list.querySelector('.layer-row.active'));
+    // top to bottom, leaving out what's inside closed groups; documents without groups or clipping keep plain rows
+    const tree = hasTree(doc.layers);
+    this.list.replaceChildren(...visibleRows(doc.layers).map((x) => this.row(doc, x, tree)));
+    reveal(this.list.querySelector('.layer-row.active, .layer-row.holds-active'));
   }
 
-  private row(doc: Doc, l: Layer, index: number): HTMLElement {
+  private row(doc: Doc, l: Layer, tree: boolean): HTMLElement {
     const active = doc.activeId === l.id;
+    const group = isGroup(l);
     const eye = h('button', { class: `lr-eye${l.visible ? '' : ' off'}`, type: 'button', tabIndex: -1, dataset: { tip: l.visible ? 'Hide layer' : 'Show layer', tipSub: 'Alt+click: show only this layer (again: show the others)' } }, icon(l.visible ? 'eye' : 'eye-off'));
     eye.addEventListener('click', (e) => {
       e.stopPropagation();
       if (e.altKey) this.solo(doc, l);
       else doc.updateProps(l, { visible: !l.visible }, l.visible ? 'Hide Layer' : 'Show Layer');
     });
-    const thumb = h('div', { class: `lr-thumb${active && !doc.editMask ? ' target' : ''}` });
+    const thumb = h('div', { class: `lr-thumb${active && !doc.editMask ? ' target' : ''}${group ? ' group' : ''}` });
     if (isRaster(l)) thumb.appendChild(this.thumb(doc, l));
-    else thumb.append(icon('adjust'));
+    else thumb.append(icon(group ? 'folder' : 'adjust'));
     // clicks on the thumbnail and mask are handled in onRowDown: the row captures the pointer
     thumb.addEventListener('dblclick', (e) => {
       e.stopPropagation();
-      if (!isRaster(l)) void editAdjustmentLayer(l);
+      if (l.kind === 'adjustment') void editAdjustmentLayer(l);
     });
     let maskEl: HTMLElement | null = null;
     if (l.mask) {
@@ -291,7 +339,19 @@ export class LayersPanel implements PanelContent {
         dataset: { tip: 'Layer mask', tipSub: 'Click to paint on the mask · Shift+click to turn it off/on' },
       }, this.maskThumb(doc, l));
     }
-    const name = h('div', { class: 'lr-name' }, l.name);
+    // with groups about, every row gets a lead (a group's fold triangle), indented one step per group it's in,
+    // and a clipped layer a ↳ mark on top
+    let lead: HTMLElement | null = null;
+    let clipMark: HTMLElement | null = null;
+    if (tree) {
+      lead = group ? this.fold(doc, l) : h('span', { class: 'lr-lead' });
+      lead.style.marginLeft = `${depthOf(l) * INDENT}px`;
+      const base = clipBase(doc.layers, l);
+      if (base) clipMark = h('span', { class: 'lr-clip', dataset: { tip: `Clipped to "${base.name}"`, tipSub: 'Alt+click the line under it to release it' } }, icon('clip'));
+    }
+    // a clipping mask's base has its name underlined, as in Photoshop
+    const isBase = tree && !l.clip && !!siblingAbove(doc.layers, l)?.clip;
+    const name = h('div', { class: `lr-name${isBase ? ' lr-base' : ''}` }, l.name);
     name.addEventListener('dblclick', (e) => {
       e.stopPropagation();
       this.rename(doc, l, name);
@@ -309,21 +369,41 @@ export class LayersPanel implements PanelContent {
     if (l.reference) flags.append(h('span', { class: 'lr-ref', dataset: { tip: 'Reference layer', tipSub: 'Shows while you draw, never exports' } }, 'Ref'));
     if (l.locked) flags.append(icon('lock'));
     const meta: string[] = [];
-    if (l.blend !== 'normal') meta.push(BLEND_MODES.find((b) => b.id === l.blend)?.label ?? l.blend);
+    // a group's own blend mode is Pass Through; anything else is worth showing
+    if (l.blend !== (group ? 'pass-through' : 'normal')) meta.push((group ? GROUP_BLEND_MODES : BLEND_MODES).find((b) => b.id === l.blend)?.label ?? l.blend);
     if (l.opacity < 1) meta.push(`${Math.round(l.opacity * 100)}%`);
     if (isRaster(l) && l.celOpacity < 1) meta.push(`Cel ${Math.round(l.celOpacity * 100)}%`);
     const nameBox = h('div', { class: 'lr-text' }, name, meta.length ? h('div', { class: 'lr-meta' }, meta.join(' · ')) : null);
-    const row = h('div', { class: `layer-row${active ? ' active' : ''}${l.visible ? '' : ' hidden-layer'}`, dataset: { id: l.id } }, eye, thumb, maskEl, nameBox, flags);
-    row.addEventListener('pointerdown', (e) => this.onRowDown(e, doc, l, index, row));
+    const cls = ['layer-row'];
+    if (active) cls.push('active');
+    if (!l.visible) cls.push('hidden-layer');
+    // a group around it is hidden: it doesn't show either
+    else if (!isShown(l)) cls.push('in-hidden');
+    if (group) cls.push('group-row');
+    // the selected layer is folded away inside this group
+    if (!active && group && l.collapsed && doc.active && isInside(doc.active, l)) cls.push('holds-active');
+    const row = h('div', { class: cls.join(' '), dataset: { id: l.id } }, eye, lead, clipMark, thumb, maskEl, nameBox, flags);
+    row.addEventListener('pointerdown', (e) => this.onRowDown(e, doc, l, row));
     row.addEventListener('contextmenu', (e) => {
       this.activate(doc, l, doc.editMask && !!l.mask);
-      contextMenu(e, this.rowMenu(l));
+      contextMenu(e, this.rowMenu(doc, l));
     });
     row.addEventListener('dblclick', () => {
-      if (!isRaster(l)) void editAdjustmentLayer(l);
+      if (l.kind === 'adjustment') void editAdjustmentLayer(l);
       else this.rename(doc, l, name);
     });
     return row;
+  }
+
+  /** A group's disclosure triangle: shows or hides the layers in it (the group stays selected or not as it was). */
+  private fold(doc: Doc, g: GroupLayer): HTMLElement {
+    const b = h('button', { class: 'lr-fold', type: 'button', tabIndex: -1, dataset: { tip: g.collapsed ? 'Expand group' : 'Collapse group' } }, icon(g.collapsed ? 'chevron-right' : 'chevron-down'));
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setCollapsed(doc, g, !g.collapsed);
+    });
+    b.addEventListener('dblclick', (e) => e.stopPropagation());
+    return b;
   }
 
   private activate(doc: Doc, l: Layer, mask: boolean) {
@@ -339,18 +419,21 @@ export class LayersPanel implements PanelContent {
   /**
    * Alt+click on an eye, as in Photoshop: shows only this layer, and Alt+click on it again shows the layers that were
    * visible before. From one layer shown alone to another, the first state is kept. With no other layer visible to begin
-   * with, it shows them all.
+   * with, it shows them all. The groups around the layer show with it, and a group's own layers keep their visibility.
    */
   private solo(doc: Doc, l: Layer) {
-    const others = doc.layers.filter((x) => x !== l);
+    const { keep, inner } = soloParts(doc, l);
+    const others = doc.layers.filter((x) => !keep.has(x) && !inner.has(x));
     const anyOther = others.some((x) => x.visible);
     // what Alt+click recorded holds while the layer it showed alone is still the only one shown
     const rec = soloed.get(doc);
-    const alone = rec && !doc.layers.some((x) => x.visible !== (x.id === rec.id)) ? rec : null;
+    const recLayer = rec ? doc.layerById(rec.id) : null;
+    const recParts = recLayer ? soloParts(doc, recLayer) : null;
+    const alone = rec && recParts && doc.layers.every((x) => recParts.inner.has(x) || x.visible === recParts.keep.has(x)) ? rec : null;
     if (alone?.id === l.id) {
       soloed.delete(doc);
       doc.structural('Show Other Layers', () => {
-        for (const x of others) x.visible = alone.visible.has(x.id);
+        for (const x of doc.layers) if (x !== l && !inner.has(x)) x.visible = alone.visible.has(x.id);
       }, 'eye');
       keepSoloWithHistory(doc, rec);
       return;
@@ -368,7 +451,7 @@ export class LayersPanel implements PanelContent {
     soloed.set(doc, { id: l.id, visible: alone?.visible ?? new Set(doc.layers.filter((x) => x.visible).map((x) => x.id)) });
     doc.structural('Show Only This Layer', () => {
       for (const x of others) x.visible = false;
-      l.visible = true;
+      for (const x of keep) x.visible = true;
     }, 'eye');
     keepSoloWithHistory(doc, rec);
   }
@@ -398,20 +481,106 @@ export class LayersPanel implements PanelContent {
     input.addEventListener('pointerdown', (e) => e.stopPropagation());
   }
 
-  private onRowDown(e: PointerEvent, doc: Doc, l: Layer, index: number, row: HTMLElement) {
+  /** The two layers whose rows meet within EDGE pixels of the pointer, the upper one first. */
+  private edgePair(doc: Doc, e: MouseEvent): { upper: Layer; lower: Layer } | null {
+    const rows = [...this.list.querySelectorAll<HTMLElement>('.layer-row')];
+    for (let i = 0; i + 1 < rows.length; i++) {
+      if (Math.abs(e.clientY - rows[i].getBoundingClientRect().bottom) > EDGE) continue;
+      const upper = doc.layerById(rows[i].dataset.id ?? null);
+      const lower = doc.layerById(rows[i + 1].dataset.id ?? null);
+      return upper && lower ? { upper, lower } : null;
+    }
+    return null;
+  }
+
+  /** Alt+click on the line between two layers, as in Photoshop: clips the upper one onto the lower, or releases it. */
+  private clipAt(doc: Doc, { upper, lower }: { upper: Layer; lower: Layer }) {
+    this.app.finishTool();
+    if (siblingBelow(doc.layers, upper) !== lower) {
+      toast('A layer clips onto the layer right below it in the same group.');
+      return;
+    }
+    try {
+      toggleClip(doc, upper);
+    } catch (err) {
+      if (err instanceof OpError) toast(err.message);
+      else throw err;
+    }
+  }
+
+  /** Ctrl+click on a thumbnail, as in Photoshop: selects the layer's pixels (a group's: all of theirs), or its mask's. */
+  private loadSelection(doc: Doc, l: Layer, mask: boolean) {
+    this.app.finishTool();
+    try {
+      selectionFromLayer(doc, l, mask);
+    } catch (err) {
+      if (err instanceof OpError) toast(err.message);
+      else throw err;
+    }
+  }
+
+  /**
+   * Where the dragged layer `l` would land with the pointer at `ev`: on the line between two rows, at one of the
+   * levels of groups that line runs between (picked by how far right the pointer is), or into a group when over the
+   * middle of its row. null when that's inside the dragged group itself.
+   */
+  private dropAt(doc: Doc, l: Layer, ev: PointerEvent): Drop | null {
+    const rows = [...this.list.querySelectorAll<HTMLElement>('.layer-row')];
+    const layerOf = (r: HTMLElement) => doc.layerById(r.dataset.id ?? null);
+    const inDragged = (g: Layer | null) => !!g && (g === l || isInside(g, l));
+    let gap = rows.length;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i].getBoundingClientRect();
+      if (ev.clientY >= r.bottom) continue;
+      const g = layerOf(rows[i]);
+      // a group's row: the middle half drops into it, the quarters above and below on the lines
+      const band = isGroup(g) ? r.height / 4 : r.height / 2;
+      if (isGroup(g) && ev.clientY >= r.top + band && ev.clientY < r.bottom - band) {
+        return inDragged(g) ? null : { parent: g, pos: childrenOf(doc.layers, g).length, into: rows[i], y: 0, x: 0 };
+      }
+      gap = ev.clientY < r.top + band ? i : i + 1;
+      break;
+    }
+    if (!rows.length) return null;
+    const above = gap > 0 ? layerOf(rows[gap - 1]) : null;
+    const below = gap < rows.length ? layerOf(rows[gap]) : null;
+    const y = gap < rows.length ? rows[gap].getBoundingClientRect().top : rows[rows.length - 1].getBoundingClientRect().bottom;
+    const at = (level: number) => (level > 0 ? LEAD + level * INDENT : 0);
+    if (!above) return { parent: null, pos: childrenOf(doc.layers, null).length, y, x: 0 };
+    // right under an open group's own row: the top of the group
+    if (isGroup(above) && !above.collapsed && below?.parent === above) {
+      return inDragged(above) ? null : { parent: above, pos: childrenOf(doc.layers, above).length, y, x: at(depthOf(above) + 1) };
+    }
+    const deep = depthOf(above);
+    const level = Math.max(below ? depthOf(below) : 0, Math.min(deep, Math.floor((ev.clientX - this.list.getBoundingClientRect().left - LEAD) / INDENT)));
+    // just below the row above, or below the group it's in at that level
+    let x: Layer = above;
+    for (let d = deep; d > level && x.parent; d--) x = x.parent;
+    if (inDragged(x.parent)) return null;
+    return { parent: x.parent, pos: childIndex(doc.layers, x), y, x: at(level) };
+  }
+
+  private onRowDown(e: PointerEvent, doc: Doc, l: Layer, row: HTMLElement) {
     if (e.button !== 0 || this.renaming) return;
-    if ((e.target as HTMLElement).closest('.lr-eye, input')) return;
+    const downOn = e.target as HTMLElement;
+    if (downOn.closest('.lr-eye, .lr-fold, input')) return;
+    if (e.altKey) {
+      const pair = this.edgePair(doc, e);
+      if (pair) {
+        e.preventDefault();
+        this.clipAt(doc, pair);
+        return;
+      }
+    }
     const startY = e.clientY;
     let dragging = false;
-    let target = -1;
-    const n = doc.layers.length;
-    const fromDisplay = n - 1 - index;
+    let drop: Drop | null = null;
+    let into: HTMLElement | null = null;
     const marker = h('div', { class: 'layer-drop' });
-    const rowsNow = () => [...this.list.querySelectorAll<HTMLElement>('.layer-row')];
-    const downOn = e.target as HTMLElement;
     const onMask = !!downOn.closest('.lr-mask');
     const onThumb = !onMask && !!downOn.closest('.lr-thumb');
     const shift = e.shiftKey;
+    const mod = e.ctrlKey || e.metaKey;
     if (!onMask && !onThumb) this.activate(doc, l, doc.editMask && !!l.mask);
     drag(
       e,
@@ -422,51 +591,52 @@ export class LayersPanel implements PanelContent {
           this.list.appendChild(marker);
         }
         if (!dragging) return;
-        const rows = rowsNow();
-        const lr = this.list.getBoundingClientRect();
-        let p = rows.length;
-        for (let i = 0; i < rows.length; i++) {
-          const r = rows[i].getBoundingClientRect();
-          if (ev.clientY < r.top + r.height / 2) {
-            p = i;
-            break;
-          }
+        drop = this.dropAt(doc, l, ev);
+        if (into !== (drop?.into ?? null)) {
+          into?.classList.remove('drop-into');
+          into = drop?.into ?? null;
+          into?.classList.add('drop-into');
         }
-        target = p;
-        const ref = rows[Math.min(p, rows.length - 1)].getBoundingClientRect();
-        const y = p < rows.length ? ref.top : ref.bottom;
-        marker.style.top = `${Math.round(y - lr.top + this.list.scrollTop - 1)}px`;
+        const lr = this.list.getBoundingClientRect();
+        marker.hidden = !drop || !!drop.into;
+        if (drop && !drop.into) {
+          marker.style.top = `${Math.round(drop.y - lr.top + this.list.scrollTop - 1)}px`;
+          marker.style.left = `${drop.x}px`;
+        }
         // scroll while dragging near the edges
         if (ev.clientY < lr.top + 16) this.list.scrollTop -= 8;
         else if (ev.clientY > lr.bottom - 16) this.list.scrollTop += 8;
       },
       () => {
         marker.remove();
+        into?.classList.remove('drop-into');
         row.classList.remove('dragging');
         if (!dragging) {
           // a plain click: the thumbnail targets the layer, the mask targets the mask
-          if (onMask && shift) toggleMask(doc, l);
+          if (mod && (onThumb || onMask)) this.loadSelection(doc, l, onMask);
+          else if (onMask && shift) toggleMask(doc, l);
           else if (onMask) this.activate(doc, l, true);
           else if (onThumb) this.activate(doc, l, false);
           return;
         }
-        if (target < 0) return;
-        const finalDisplay = target > fromDisplay ? target - 1 : target;
-        const to = n - 1 - finalDisplay;
-        if (to !== index) doc.moveLayer(l, to);
+        if (drop) dropLayer(doc, l, drop.parent, drop.pos);
       },
     );
   }
 
-  private rowMenu(l: Layer): MenuItem[] {
+  private rowMenu(doc: Doc, l: Layer): MenuItem[] {
     const raster = isRaster(l);
+    const group = isGroup(l);
     const items: MenuItem[] = [
       item('layer.properties', { label: 'Rename…' }),
-      item('layer.duplicate'),
-      item('layer.delete'),
+      item('layer.duplicate', group ? { label: 'Duplicate Group' } : {}),
+      item('layer.delete', group ? { label: 'Delete Group' } : {}),
       { sep: true },
     ];
-    if (!raster) items.push(item('layer.editAdjustment'), { sep: true });
+    if (l.kind === 'adjustment') items.push(item('layer.editAdjustment'), { sep: true });
+    items.push(item('layer.group'));
+    if (group) items.push(item('layer.ungroup'));
+    items.push(l.clip ? item('layer.unclip') : item('layer.clip'), { sep: true });
     if (l.mask) {
       items.push(
         item('layer.mask.toggle', { label: l.mask.enabled ? 'Disable Layer Mask' : 'Enable Layer Mask' }),
@@ -485,7 +655,8 @@ export class LayersPanel implements PanelContent {
     if (raster && l.kind === 'text') items.push(item('layer.rasterize'));
     if (raster) items.push(item('anim.shared'), item('layer.reference'));
     if (raster) items.push(...tilemapItems());
-    items.push({ sep: true }, item('layer.mergeDown'), item('layer.mergeVisible'), item('image.flatten'));
+    const merge = group ? 'Merge Group' : visibleClipped(doc, l).length ? 'Merge Clipping Mask' : 'Merge Down';
+    items.push({ sep: true }, item('layer.mergeDown', { label: merge }), item('layer.mergeVisible'), item('image.flatten'));
     return items;
   }
 }

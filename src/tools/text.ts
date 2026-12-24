@@ -5,6 +5,7 @@ import { saveSettings, toolOptions } from '../app/settings';
 import { createCanvas } from '../core/canvas';
 import { parseHex, toHex } from '../core/color';
 import type { Doc } from '../core/doc';
+import { isShown, lockedBy, placeAbove } from '../core/groups';
 import { FnEntry } from '../core/history';
 import { isRaster, RasterLayer, type LayerMask, type TextStyle } from '../core/layer';
 import { ensureFont, fontString, FONTS, layerTextAnchor, layoutText, renderText } from '../core/text';
@@ -152,10 +153,10 @@ export class TextTool extends Tool {
     // edit an existing type layer under the pointer
     for (let i = doc.layers.length - 1; i >= 0; i--) {
       const l = doc.layers[i];
-      if (!isRaster(l) || l.kind !== 'text' || !l.text || !l.visible) continue;
+      if (!isRaster(l) || l.kind !== 'text' || !l.text || !isShown(l)) continue;
       const b = l.bounds();
       if (p.x >= b.x && p.y >= b.y && p.x < b.x + b.w && p.y < b.y + b.h) {
-        if (l.locked) return;
+        if (lockedBy(l)) return;
         doc.setActive(l.id);
         this.startEdit(doc, l, false);
         return;
@@ -168,7 +169,11 @@ export class TextTool extends Tool {
     const anchorY = p.y - (style.size * style.lineHeight) / 2;
     const r = renderText(style, p.x, anchorY);
     layer.setCanvas(r.canvas, r.x, r.y, null);
-    const at = doc.active ? doc.indexOf(doc.active) + 1 : doc.layers.length;
+    // just above the active layer, as a new layer goes (into an open group, inside a clipping mask)
+    const place = placeAbove(doc.layers, doc.active);
+    layer.parent = place.parent;
+    layer.clip = place.clip;
+    const at = place.index;
     doc.layers.splice(at, 0, layer);
     doc.activeId = layer.id;
     doc.editMask = false;

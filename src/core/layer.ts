@@ -21,7 +21,9 @@ export type BlendMode =
   | 'hue'
   | 'saturation'
   | 'color'
-  | 'luminosity';
+  | 'luminosity'
+  /** Groups only: the layers inside blend with everything below, as if there were no group. */
+  | 'pass-through';
 
 export const BLEND_MODES: { id: BlendMode; label: string; sepBefore?: boolean }[] = [
   { id: 'normal', label: 'Normal' },
@@ -43,12 +45,19 @@ export const BLEND_MODES: { id: BlendMode; label: string; sepBefore?: boolean }[
   { id: 'luminosity', label: 'Luminosity' },
 ];
 
+/** A group's blend modes: Pass Through first, as in Photoshop, then the layers' own. */
+export const GROUP_BLEND_MODES: { id: BlendMode; label: string; sepBefore?: boolean }[] = [
+  { id: 'pass-through', label: 'Pass Through' },
+  { ...BLEND_MODES[0], sepBefore: true },
+  ...BLEND_MODES.slice(1),
+];
+
 export const BLEND_INDEX: Record<BlendMode, number> = Object.fromEntries(
   BLEND_MODES.map((m, i) => [m.id, i]),
 ) as Record<BlendMode, number>;
 
 export function blendOp(m: BlendMode): GlobalCompositeOperation {
-  if (m === 'normal') return 'source-over';
+  if (m === 'normal' || m === 'pass-through') return 'source-over';
   if (m === 'add') return 'lighter';
   return m;
 }
@@ -118,7 +127,7 @@ export function cloneMask(m: LayerMask): LayerMask {
   return { canvas, ctx, enabled: m.enabled };
 }
 
-export type LayerKind = 'raster' | 'text' | 'adjustment';
+export type LayerKind = 'raster' | 'text' | 'adjustment' | 'group';
 
 export abstract class LayerBase {
   id = uid('L');
@@ -135,6 +144,16 @@ export abstract class LayerBase {
   reference = false;
   /** Bumped whenever pixels change, so thumbnails know to refresh. */
   version = 0;
+  /**
+   * The group the layer sits in (null: the top level). A group's layers, at any depth, sit together directly
+   * below the group's own entry in Doc.layers, as in a Photoshop file; see groups.ts.
+   */
+  parent: GroupLayer | null = null;
+  /**
+   * A clipping mask: the layer shows only where the nearest unclipped layer below it in the same group (its
+   * base) has pixels. With no such layer it draws as usual.
+   */
+  clip = false;
   abstract readonly kind: LayerKind;
 
   constructor(name: string) {
@@ -244,9 +263,27 @@ export class AdjustmentLayer extends LayerBase {
   }
 }
 
-export type Layer = RasterLayer | AdjustmentLayer;
+/**
+ * A folder of layers that move, hide, fade, blend and mask together. It has no pixels of its own: its layers are the
+ * entries below it in Doc.layers whose parent chain reaches it. Pass Through (the default) lets them blend with what
+ * is under the group; any other mode, Normal included, puts them together on their own first.
+ */
+export class GroupLayer extends LayerBase {
+  readonly kind = 'group' as const;
+  /** Folded shut in the Layers panel and the timeline. A view setting: kept in files, not an undo step. */
+  collapsed = false;
 
-export const isRaster = (l: Layer | null | undefined): l is RasterLayer => !!l && l.kind !== 'adjustment';
+  constructor(name: string) {
+    super(name);
+    this.blend = 'pass-through';
+  }
+}
+
+export type Layer = RasterLayer | AdjustmentLayer | GroupLayer;
+
+export const isRaster = (l: Layer | null | undefined): l is RasterLayer => !!l && (l.kind === 'raster' || l.kind === 'text');
+
+export const isGroup = (l: Layer | null | undefined): l is GroupLayer => !!l && l.kind === 'group';
 
 /** Copies the editable properties of a layer, for history and duplication. */
 export interface LayerProps {
@@ -257,10 +294,11 @@ export interface LayerProps {
   blend: BlendMode;
   alphaLocked?: boolean;
   reference?: boolean;
+  clip?: boolean;
 }
 
 export function getProps(l: Layer): LayerProps {
-  const p: LayerProps = { name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend, reference: l.reference };
+  const p: LayerProps = { name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend, reference: l.reference, clip: l.clip };
   if (isRaster(l)) p.alphaLocked = l.alphaLocked;
   return p;
 }
@@ -273,13 +311,27 @@ export function setProps(l: Layer, p: Partial<LayerProps>) {
   if (p.blend !== undefined) l.blend = p.blend;
   if (p.alphaLocked !== undefined && isRaster(l)) l.alphaLocked = p.alphaLocked;
   if (p.reference !== undefined) l.reference = p.reference;
+  if (p.clip !== undefined) l.clip = p.clip;
 }
 
+/**
+ * A copy of the layer, in the same group. A group's copy comes out empty: groups.ts copies the layers inside
+ * (duplicateBlock).
+ */
 export function duplicateLayer(l: Layer): Layer {
+  if (l.kind === 'group') {
+    const d = new GroupLayer(`${l.name} copy`);
+    setProps(d, { ...getProps(l), name: `${l.name} copy` });
+    if (l.mask) d.mask = cloneMask(l.mask);
+    d.collapsed = l.collapsed;
+    d.parent = l.parent;
+    return d;
+  }
   if (l.kind === 'adjustment') {
     const d = new AdjustmentLayer(`${l.name} copy`, JSON.parse(JSON.stringify(l.adj)));
     setProps(d, { ...getProps(l), name: `${l.name} copy` });
     if (l.mask) d.mask = cloneMask(l.mask);
+    d.parent = l.parent;
     return d;
   }
   const d = new RasterLayer(`${l.name} copy`, l.canvas.width, l.canvas.height, l.x, l.y);
@@ -295,6 +347,7 @@ export function duplicateLayer(l: Layer): Layer {
   for (const [id, c] of l.cels) d.cels.set(id, c.canvas === l.canvas ? celOf(d) : cloneCel(c));
   // tilemaps never change in place, so the copy can share its tiles
   d.tilemap = l.tilemap;
+  d.parent = l.parent;
   return d;
 }
 

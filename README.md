@@ -9,6 +9,8 @@ A photo editor for Windows with a neat pixel-styled interface. It covers the Pho
 **Editing**
 - Layers with opacity, 17 blend modes, locks and drag-to-reorder.
 - Layer masks: paint, invert, disable, apply, or make one from a selection.
+- **Layer groups** (**Layer → New Group**, or `Ctrl+G` to put a layer in one): folders in the Layers panel and the timeline that hide, fade, blend, mask, move and transform together. Drag layers into and out of them; `Ctrl+Shift+G` ungroups. As in Photoshop a group is **Pass Through** at first, so the layers inside blend with everything under it as if there were no group; any other blend mode, Normal included, puts the group together on its own first. **Merge Group** (`Ctrl+E` on a group) makes it one layer that looks the same.
+- **Clipping masks**: `Alt`+click the line between two layers (or **Layer → Create Clipping Mask**) and the upper one shows only where the layer under it has pixels: shading that stays inside a sprite, or an adjustment layer that changes just that layer. Groups and clipping masks are kept in `.mgn` and PSD files; Aseprite files keep the groups, with clipping applied to the pixels.
 - **Alt+click** a layer's eye to see that layer alone, adjustment layers included, and Alt+click it again to bring the others back as they were, as in Photoshop.
 - Non-destructive adjustment layers: Brightness/Contrast, Levels, Curves, Exposure, Vibrance, Hue/Saturation, Color Balance, Black & White, Photo Filter, Channel Mixer, Invert, Posterize, Threshold and Gradient Map. Each can also be applied directly from the Image menu.
 - Live histogram, Auto Tone and Auto Contrast.
@@ -90,6 +92,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - **Align Frames** lines a sprite up across frames, by default by its feet and middle, against the first frame or the canvas, so it stops jittering. Layers drawn the same on every frame, such as a ground shadow, stay where they are.
 - Onion skin shows the frames before and after, tinted red and blue, behind what you draw.
 - Layers can have their own pixels on each frame, or show the same pixels on every frame (**Layer → Same on All Frames**), which suits backgrounds.
+- The timeline lists the layers beside the frames, as Aseprite does, with each layer's cels under the frames; groups are folders that fold away the layers in them.
 - **Cel opacity** (**Animation → Cel Properties…**, or double-click a cel in the timeline) fades a layer on the chosen frames, on top of the layer's own opacity, as in Aseprite. The timeline shows it under the frames. The Animation Preview, onion skin, sprite sheets and GIF and PNG animations use it, and `.mgn` and Aseprite files keep it.
 - Filters and adjustments can be applied to a layer on every frame at once.
 - **Export Sprite Sheet** lays the frames out in a row, a column, a grid, one row per tag, or **packed** close together: trimmed to what is drawn, with repeated frames stored once and edges extruded, so a game that smooths the sheet doesn't pick up colours from the next frame. Any whole-number scale, with spacing and borders. A data file comes with it: JSON in the Aseprite format, or a Godot SpriteFrames resource (see **Game art**).

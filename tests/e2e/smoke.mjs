@@ -58,10 +58,14 @@
 //      Transform's skew by a Ctrl-dragged side and by the Skew fields with Pixel art (clean), distort and perspective
 //      by corners, and Edit › Transform › Perspective, on a selection, a masked layer, another frame, a 2 x 2 canvas
 //      and a 3000 x 2000 photo.
+//   20. Groups: Ctrl+G, a layer dragged into a group and stepped out and back with Bring Forward and Send Backward,
+//      a hidden, a faded and a locked group, Pass Through against Normal with a Multiply layer, clipping by Alt+click
+//      and a clipped adjustment layer, nested and empty groups, a group's pixels as a selection, the Move tool on a
+//      group over two frames, folding in the Layers panel and the timeline, and .mgn, Aseprite and PSD round trips.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
-// `... wheel`, `... keys`, `... autotile`, `... palette` or `... guides` runs one scenario.
+// `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides` or `... groups` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7360,6 +7364,454 @@ async function palette() {
   }
 }
 
+// ---------- 14. groups ----------
+
+async function groups() {
+  console.log('\ngroups');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  /** An item of the open menus, by its whole label. */
+  const menuItem = (name) => page.locator('.menu .menu-item', { has: page.locator('.mi-label', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) }).first();
+  /** Clicks a menu of the menu bar, then each item in turn (a submenu opens on its click). */
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  const setTool = (id) => page.evaluate((id) => window.__maginetic.setTool(id), id);
+  const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
+  const activeName = () => page.evaluate(() => window.__maginetic.doc.active?.name ?? null);
+  const frameIndex = () => page.evaluate(() => window.__maginetic.doc.frameIndex);
+  const toasted = async (text) => !!(await until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0, 3000));
+  /** The layers bottom to top as "name<its group" ("-" at the top level), "^" marking a clipped one. */
+  const tree = () => page.evaluate(() => window.__maginetic.doc.layers.map((l) => `${l.name}<${l.parent?.name ?? '-'}${l.clip ? '^' : ''}`).join(' '));
+  /** Waits (up to 5 s) for the layers to be as `want` says. */
+  const becomes = async (want) => !!(await until(page, async () => (await tree()) === want));
+  /** What a file has to keep of the layers: kind, name, group, clipping, blend mode, and a group's opacity and fold. */
+  const structure = () =>
+    page.evaluate(() =>
+      window.__maginetic.doc.layers
+        .map((l) => `${l.kind} ${l.name}<${l.parent?.name ?? '-'}${l.clip ? '^' : ''} ${l.blend}${l.kind === 'group' ? ` ${l.opacity} ${l.collapsed ? 'shut' : 'open'}` : ''}`)
+        .join(', '),
+    );
+  /** The picture's colour at (x, y) on the current frame. */
+  const pixelAt = (x, y) =>
+    page.evaluate(([x, y]) => {
+      const d = window.__maginetic.doc;
+      return Array.from(d.renderFrame(d.frameIndex).getContext('2d').getImageData(x, y, 1, 1).data.slice(0, 3));
+    }, [x, y]);
+  const near = (a, b, t = 2) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= t);
+  /** Waits (up to 5 s) for the picture to show a colour at (x, y). */
+  const shows = async (x, y, want) => !!(await until(page, async () => near(await pixelAt(x, y), want)));
+  /** Every frame's picture, for pixelDiff. */
+  const pictures = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      return d.frames.map((_, i) => {
+        const c = d.renderFrame(i);
+        return { w: c.width, h: c.height, px: Array.from(c.getContext('2d').getImageData(0, 0, c.width, c.height).data) };
+      });
+    });
+  const idOf = (name) => page.evaluate((n) => window.__maginetic.doc.layers.find((l) => l.name === n)?.id ?? 'none', name);
+  /** A layer's row in the Layers panel, and its name in the timeline. */
+  const row = async (name) => page.locator(`.layers-panel .layer-row[data-id="${await idOf(name)}"]`);
+  const tlName = async (name) => page.locator(`.timeline .tl-lname[data-id="${await idOf(name)}"]`);
+  const rowCount = () => page.locator('.layers-panel .layer-row').count();
+  const tlCount = () => page.locator('.timeline .tl-lname').count();
+  /** How far a row in the Layers panel is indented for the groups its layer is in. */
+  const indentOf = async (name) => {
+    const lead = (await row(name)).locator('.lr-lead, .lr-fold').first();
+    return (await lead.count()) ? lead.evaluate((e) => e.style.marginLeft) : null;
+  };
+  /** Picks a layer by clicking its row in the Layers panel. */
+  const pick = async (name) => {
+    await (await row(name)).locator('.lr-name').click();
+    await until(page, async () => (await activeName()) === name);
+  };
+  /** Fills a rectangle of a pixel layer straight onto its pixels (setting up, so no undo step). */
+  const fill = (name, color, x, y, w, h) =>
+    page.evaluate(([name, color, x, y, w, h]) => {
+      const d = window.__maginetic.doc;
+      const l = d.layers.find((q) => q.name === name);
+      l.ctx.fillStyle = color;
+      l.ctx.fillRect(x - l.x, y - l.y, w, h);
+      l.touch();
+      d.structureChanged();
+    }, [name, color, x, y, w, h]);
+  /** A layer's opaque pixels on this frame, and where it lies. */
+  const opaque = (name) =>
+    page.evaluate((n) => {
+      const l = window.__maginetic.doc.layers.find((q) => q.name === n);
+      const px = l.ctx.getImageData(0, 0, l.canvas.width, l.canvas.height).data;
+      let k = 0;
+      for (let i = 3; i < px.length; i += 4) if (px[i]) k++;
+      return k;
+    }, name);
+  const where = (name) =>
+    page.evaluate((n) => {
+      const l = window.__maginetic.doc.layers.find((q) => q.name === n);
+      return [l.x, l.y];
+    }, name);
+  const saveAs = async (file) => {
+    await answerSave(app, file);
+    await page.keyboard.press('Control+Shift+s');
+    const bytes = await waitForFile(page, file);
+    await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+    return bytes;
+  };
+  const closeDoc = async () => {
+    await page.keyboard.press('Control+w');
+    await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+  };
+  const openFile = async (file) => {
+    await answerOpen(app, file);
+    await page.keyboard.press('Control+o');
+    await until(page, async () => (await docInfo(page))?.name === path.basename(file));
+  };
+  const deleteLayer = async (name) => {
+    await pick(name);
+    await page.locator('.layers-foot').getByRole('button', { name: 'Delete layer', exact: true }).click();
+    await until(page, async () => !(await tree()).split(' ').some((x) => x.startsWith(`${name}<`)));
+  };
+  const BACK = [64, 128, 192];
+  const RED = [200, 60, 60];
+  const GREY = [128, 128, 128];
+  const GREEN = [60, 160, 60];
+  // the grey multiplied over BACK
+  const MUL = [32, 64, 96];
+  const inv = (c) => c.map((v) => 255 - v);
+  const mix = (a, b) => a.map((v, i) => (v + b[i]) / 2);
+  const inGroup = 'Back<- Red<Group 1 Shade<Group 1 Group 1<-';
+  const nested = 'Back<- Red<Group 1 Clip<Group 1^ Invert 1<Group 1^ Shade<Group 2 Group 2<Group 1 Group 1<-';
+  const withEmpty = 'Back<- Group 3<- Red<Group 1 Clip<Group 1^ Invert 1<Group 1^ Shade<Group 2 Group 2<Group 1 Group 1<-';
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page));
+    // Back (blue all over), Red (a square) and Shade (a grey strip set to Multiply), bottom to top
+    await page.keyboard.press('Control+Shift+n');
+    await page.keyboard.press('Control+Shift+n');
+    await until(page, async () => (await docInfo(page))?.layers.length === 3);
+    await page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      ['Back', 'Red', 'Shade'].forEach((n, i) => (d.layers[i].name = n));
+      d.layers[2].blend = 'multiply';
+    });
+    await fill('Back', '#4080c0', 0, 0, 32, 32);
+    await fill('Red', '#c83c3c', 4, 4, 10, 10);
+    await fill('Shade', '#808080', 16, 4, 12, 24);
+    check(near(await pixelAt(8, 8), RED) && near(await pixelAt(20, 20), MUL), 'set up: a red square and a grey Multiply strip over a blue layer');
+
+    await part('Group Layers', async () => {
+      await pick('Red');
+      await page.keyboard.press('Control+g');
+      const grouped = await becomes('Back<- Red<Group 1 Group 1<- Shade<-');
+      check(grouped && (await activeName()) === 'Group 1', `Ctrl+G puts the selected layer into a new group, which is then selected (${await tree()})`);
+      const fold = await until(page, async () => (await (await row('Group 1')).locator('.lr-fold').count()) === 1);
+      check(fold && (await indentOf('Red')) === '14px' && (await indentOf('Group 1')) === '0px', 'the Layers panel shows the group with a fold, and the layer in it indented');
+      check(near(await pixelAt(8, 8), RED) && near(await pixelAt(20, 20), MUL), 'the picture stays the same');
+      await page.keyboard.press('Control+z');
+      const undone = await becomes('Back<- Red<- Shade<-');
+      await page.keyboard.press('Control+Shift+z');
+      check(undone && (await becomes('Back<- Red<Group 1 Group 1<- Shade<-')), 'Ctrl+Z takes the layer out and the group away, Ctrl+Shift+Z groups it again');
+    });
+
+    await part('dragging a layer into the group', async () => {
+      const from = await (await row('Shade')).locator('.lr-name').boundingBox();
+      const onto = await (await row('Group 1')).boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(from.x + from.width / 2, onto.y + onto.height / 2, { steps: 8 });
+      const lit = await page.locator('.layers-panel .layer-row.drop-into').count();
+      await page.mouse.up();
+      check((await becomes(inGroup)) && lit === 1, `dragging Shade onto the group's row puts it in the group, at the top (${await tree()})`);
+      check(near(await pixelAt(20, 20), MUL), 'in a Pass Through group it still multiplies the blue layer below the group');
+      await page.keyboard.press('Control+z');
+      const undone = await becomes('Back<- Red<Group 1 Group 1<- Shade<-');
+      await page.keyboard.press('Control+Shift+z');
+      check(undone && (await becomes(inGroup)), 'undo and redo take it out and put it back');
+      await page.keyboard.press('Control+BracketRight');
+      const out = await becomes('Back<- Red<Group 1 Group 1<- Shade<-');
+      await page.keyboard.press('Control+BracketLeft');
+      check(out && (await becomes(inGroup)), 'Bring Forward (Ctrl+]) takes the top layer of a group out above it, and Send Backward (Ctrl+[) puts it back');
+    });
+
+    await part('hiding the group', async () => {
+      await (await row('Group 1')).locator('.lr-eye').click();
+      const hidden = (await shows(8, 8, BACK)) && (await shows(20, 20, BACK));
+      const dimmed = await until(page, async () => ((await (await row('Red')).getAttribute('class')) ?? '').includes('in-hidden'));
+      check(hidden && dimmed, 'hiding the group hides the layers in it, and the panel dims their rows');
+      await pick('Red');
+      await setTool('pencil');
+      const before = [await opaque('Red'), await steps()];
+      await strokeDoc(page, 5.5, 5.5, 12.5, 5.5);
+      const said = await toasted('"Group 1" is hidden. Show it to paint on "Red".');
+      check(said && same([await opaque('Red'), await steps()], before), 'painting on a layer in the hidden group is refused, naming the group');
+      await page.keyboard.press('Control+z');
+      const shown = await shows(8, 8, RED);
+      await page.keyboard.press('Control+Shift+z');
+      const again = await shows(8, 8, BACK);
+      await page.keyboard.press('Control+z');
+      check(shown && again && (await shows(8, 8, RED)), 'undo shows the group again and redo hides it');
+    });
+
+    await part("the group's opacity", async () => {
+      await pick('Group 1');
+      const field = page.locator('.layers-panel .layers-top input.num');
+      await field.fill('50');
+      await field.press('Enter');
+      // (Escape leaves the field, so the keys after it go to the document)
+      await field.press('Escape');
+      const faded = (await shows(8, 8, mix(RED, BACK))) && (await shows(20, 20, mix(MUL, BACK)));
+      const meta = await until(page, async () => {
+        const m = (await row('Group 1')).locator('.lr-meta');
+        return (await m.count()) ? m.textContent() : null;
+      });
+      check(faded && !!meta?.includes('50%'), `at 50% opacity the group fades all of it, the Multiply strip's result included (${meta})`);
+      await page.keyboard.press('Control+z');
+      const full = await shows(8, 8, RED);
+      await page.keyboard.press('Control+Shift+z');
+      const redone = await shows(8, 8, mix(RED, BACK));
+      await page.keyboard.press('Control+z');
+      check(full && redone && (await shows(8, 8, RED)), 'undo and redo set it back and forth');
+    });
+
+    await part('Pass Through and Normal', async () => {
+      const blend = page.locator('.layers-panel .layers-top .dropdown');
+      const label = ((await blend.textContent()) ?? '').trim();
+      check(label.includes('Pass Through') && near(await pixelAt(20, 20), MUL), `a group starts as Pass Through: the Multiply strip in it multiplies the blue layer below the group (${label})`);
+      await blend.click();
+      await page.getByRole('menuitem', { name: 'Normal', exact: true }).click();
+      const normal = await shows(20, 20, GREY);
+      check(normal && near(await pixelAt(8, 8), RED), 'set to Normal, the group is put together on its own: the Multiply strip has nothing in it to multiply, so it shows grey');
+      await page.keyboard.press('Control+z');
+      const through = await shows(20, 20, MUL);
+      await page.keyboard.press('Control+Shift+z');
+      const again = await shows(20, 20, GREY);
+      await page.keyboard.press('Control+z');
+      check(through && again && (await shows(20, 20, MUL)), 'undo and redo switch between them');
+    });
+
+    await part('Alt+click between two layers', async () => {
+      await pick('Red');
+      await page.keyboard.press('Control+Shift+n');
+      await until(page, async () => (await docInfo(page))?.layers.length === 5);
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        d.active.name = 'Clip';
+        d.structureChanged();
+      });
+      await fill('Clip', '#3ca03c', 0, 0, 32, 16);
+      const placed = await becomes('Back<- Red<Group 1 Clip<Group 1 Shade<Group 1 Group 1<-');
+      check(placed && near(await pixelAt(2, 2), GREEN), `a new layer goes right above the selected one, in its group (${await tree()})`);
+      const altClick = async () => {
+        const r = await row('Clip');
+        const b = await r.boundingBox();
+        await r.click({ modifiers: ['Alt'], position: { x: b.width / 2, y: b.height - 2 } });
+      };
+      await altClick();
+      const clipped = await becomes('Back<- Red<Group 1 Clip<Group 1^ Shade<Group 1 Group 1<-');
+      const marked = await until(page, async () => (await (await row('Clip')).locator('.lr-clip').count()) === 1 && (await (await row('Red')).locator('.lr-name.lr-base').count()) === 1);
+      check(clipped && marked, `Alt+click on the line between Clip and Red clips Clip to Red, marking Clip and underlining Red (${await tree()})`);
+      check(near(await pixelAt(8, 8), GREEN) && near(await pixelAt(2, 2), BACK) && near(await pixelAt(20, 8), MUL), 'Clip now shows only where Red has pixels');
+      await page.keyboard.press('Control+z');
+      const undone = await shows(2, 2, GREEN);
+      await page.keyboard.press('Control+Shift+z');
+      check(undone && (await shows(2, 2, BACK)), 'undo and redo release it and clip it again');
+      await altClick();
+      const released = (await becomes('Back<- Red<Group 1 Clip<Group 1 Shade<Group 1 Group 1<-')) && (await shows(2, 2, GREEN));
+      await page.keyboard.press('Control+z');
+      check(released && (await shows(2, 2, BACK)), 'Alt+click there again releases it (and undo clips it again)');
+    });
+
+    await part('a clipped adjustment layer', async () => {
+      await pick('Clip');
+      await menu('Layer', 'New Adjustment Layer', 'Invert');
+      const made = await becomes('Back<- Red<Group 1 Clip<Group 1^ Invert 1<Group 1 Shade<Group 1 Group 1<-');
+      check(made && (await shows(2, 28, inv(BACK))), `Invert 1 goes above Clip, unclipped, and inverts everything below it (${await tree()})`);
+      await menu('Layer', 'Create Clipping Mask');
+      const clipped = await becomes('Back<- Red<Group 1 Clip<Group 1^ Invert 1<Group 1^ Shade<Group 1 Group 1<-');
+      check(clipped && (await shows(2, 28, BACK)) && near(await pixelAt(8, 8), inv(GREEN)) && near(await pixelAt(2, 2), BACK), 'Layer › Create Clipping Mask clips it to Red: it inverts only Red and what is clipped to it');
+      await page.keyboard.press('Control+z');
+      const undone = await shows(2, 28, inv(BACK));
+      await page.keyboard.press('Control+Shift+z');
+      check(undone && (await shows(2, 28, BACK)), 'undo and redo release and clip it');
+    });
+
+    await part('a group in a group, and an empty group', async () => {
+      await pick('Shade');
+      await page.keyboard.press('Control+g');
+      const made = await becomes(nested);
+      const indent = await until(page, async () => (await indentOf('Shade')) === '28px');
+      check(made && indent && (await shows(20, 20, MUL)), `Ctrl+G in a group makes a group inside it, its layer indented twice, still multiplying the blue through both Pass Through groups (${await tree()})`);
+      await pick('Back');
+      await page.locator('.layers-foot').getByRole('button', { name: 'New group', exact: true }).click();
+      const empty = await becomes(withEmpty);
+      check(empty && (await activeName()) === 'Group 3', `the New group button makes an empty group above the selected layer (${await tree()})`);
+      const before = await steps();
+      await page.keyboard.press('Control+t');
+      const said = await toasted('"Group 3" is empty.');
+      check(said && !!(await until(page, async () => (await toolId()) !== 'transform')), 'Free Transform says the group is empty');
+      await setTool('move');
+      await strokeDoc(page, 10.5, 10.5, 14.5, 10.5);
+      check((await steps()) === before, 'and the Move tool has nothing to move, so makes no undo step');
+      await page.keyboard.press('Control+z');
+      const gone = await becomes(nested);
+      await page.keyboard.press('Control+Shift+z');
+      check(gone && (await becomes(withEmpty)), 'undo and redo take the empty group away and back');
+    });
+
+    await part('a locked group', async () => {
+      const lock = page.locator('.layers-panel .layers-locks').getByRole('button', { name: 'Lock layer', exact: true });
+      const isLocked = () => page.evaluate(() => window.__maginetic.doc.layers.find((l) => l.name === 'Group 1').locked);
+      await pick('Group 1');
+      await lock.click();
+      const locked = await until(page, isLocked);
+      await pick('Red');
+      await setTool('pencil');
+      const before = [await opaque('Red'), await steps()];
+      await strokeDoc(page, 5.5, 5.5, 12.5, 5.5);
+      const said = await toasted('"Group 1" is locked.');
+      check(locked && said && same([await opaque('Red'), await steps()], before), 'a locked group locks the layers in it: painting on one is refused, naming the group');
+      await pick('Group 1');
+      await setTool('move');
+      const at = await where('Red');
+      await strokeDoc(page, 10.5, 10.5, 14.5, 10.5);
+      check(same(await where('Red'), at) && (await steps()) === before[1], 'and the Move tool leaves the group where it is');
+      await lock.click();
+      check(!!(await until(page, async () => !(await isLocked()))), 'the lock button unlocks it');
+    });
+
+    await part("Ctrl+click on a group's thumbnail", async () => {
+      await pick('Back');
+      await (await row('Group 1')).locator('.lr-thumb').click({ modifiers: ['Control'] });
+      const sel = await until(page, () =>
+        page.evaluate(() => {
+          const s = window.__maginetic.doc.selection;
+          return s.active ? [s.bounds.x, s.bounds.y, s.bounds.w, s.bounds.h] : null;
+        }),
+      );
+      check(same(sel, [4, 4, 24, 24]) && (await activeName()) === 'Back', `it selects the pixels of the layers in the group, not what is clipped away (${sel?.join(', ')}), and Back stays the selected layer`);
+      await page.keyboard.press('Control+d');
+      await until(page, () => page.evaluate(() => !window.__maginetic.doc.selection.active));
+    });
+
+    await part('moving the group with the Move tool', async () => {
+      await pick('Group 1');
+      await setTool('move');
+      const at = { red: await where('Red'), clip: await where('Clip'), shade: await where('Shade'), back: await where('Back') };
+      const by = (p) => [p[0] + 3, p[1] + 2];
+      const corner = near(await pixelAt(5, 5), inv(GREEN));
+      await strokeDoc(page, 10.5, 10.5, 13.5, 12.5);
+      const moved = await until(page, async () => same(await where('Red'), by(at.red)));
+      check(moved && same(await where('Clip'), by(at.clip)) && same(await where('Shade'), by(at.shade)) && same(await where('Back'), at.back), 'dragging the group moves every layer in it, and in the group inside it, and nothing else');
+      check(corner && near(await pixelAt(5, 5), BACK) && near(await pixelAt(10, 8), inv(GREEN)), 'the picture moves with them, clipping and all');
+      await page.keyboard.press('Control+z');
+      const undone = await until(page, async () => same(await where('Shade'), at.shade) && same(await where('Red'), at.red));
+      await page.keyboard.press('Control+Shift+z');
+      check(!!undone && !!(await until(page, async () => same(await where('Shade'), by(at.shade)))), 'undo puts it all back and redo moves it again, as one step');
+    });
+
+    await part('folding the group in the panel and the timeline', async () => {
+      await pick('Red');
+      const before = await steps();
+      await (await row('Group 1')).locator('.lr-fold').click();
+      const shut = await until(page, async () => (await rowCount()) === 3 && (await tlCount()) === 3);
+      check(shut && (await activeName()) === 'Group 1' && (await steps()) === before, `the panel's fold hides the group's layers there and in the timeline, and the group takes the selection, with no undo step (${await rowCount()} rows)`);
+      await (await tlName('Group 1')).locator('.tl-fold').click();
+      check(!!(await until(page, async () => (await rowCount()) === 8 && (await tlCount()) === 8)), "the timeline's fold opens it again, in both");
+      await (await tlName('Group 1')).locator('.tl-fold').click();
+      const shutAgain = await until(page, async () => (await rowCount()) === 3);
+      await (await row('Group 1')).locator('.lr-fold').click();
+      check(!!shutAgain && !!(await until(page, async () => (await rowCount()) === 8)), 'it shuts from the timeline too, and opens from the panel');
+    });
+
+    await part('a second frame', async () => {
+      await page.keyboard.press('Alt+n');
+      await until(page, async () => (await docInfo(page))?.frames === 2);
+      let pics = await pictures();
+      check(pics.length === 2 && pixelDiff(pics[0], pics[1]) === 0, 'Alt+N copies the frame, groups, clipping and all');
+      await pick('Group 1');
+      await setTool('move');
+      const at = await where('Red');
+      await strokeDoc(page, 12.5, 12.5, 9.5, 10.5);
+      const there = [at[0] - 3, at[1] - 2];
+      const moved = await until(page, async () => same(await where('Red'), there));
+      pics = await pictures();
+      check(!!moved && pixelDiff(pics[0], pics[1]) > 0 && near(await pixelAt(5, 5), inv(GREEN)), 'moving the group on frame 2 moves it there only');
+      await page.locator('.timeline .tl-cell[data-i="0"]').click();
+      await until(page, async () => (await frameIndex()) === 0);
+      await page.keyboard.press('Control+z');
+      const undone = await until(page, async () => (await frameIndex()) === 1 && pixelDiff(...(await pictures())) === 0);
+      await page.keyboard.press('Control+Shift+z');
+      check(!!undone && !!(await until(page, async () => same(await where('Red'), there))), 'undo on frame 1 goes to frame 2 to put it back, and redo moves it again');
+    });
+
+    await part('a .mgn round trip', async () => {
+      await (await row('Group 2')).locator('.lr-fold').click();
+      await until(page, async () => (await rowCount()) === 7);
+      const before = await structure();
+      const pics = await pictures();
+      const file = path.join(profile, 'groups.mgn');
+      await saveAs(file);
+      await closeDoc();
+      await openFile(file);
+      const after = await structure();
+      check(after === before, `the .mgn keeps the groups and what is in them, clipping, blend modes, opacity and folds (${after})`);
+      const back = await pictures();
+      check(back.length === 2 && pixelDiff(back[0], pics[0]) === 0 && pixelDiff(back[1], pics[1]) === 0, 'and both frames look the same');
+      check(!!(await until(page, async () => (await rowCount()) === 7)), 'Group 2 is still folded in the panel');
+    });
+
+    await part('an Aseprite round trip', async () => {
+      // Aseprite has no adjustment layers
+      await deleteLayer('Invert 1');
+      const before = await structure();
+      const pics = await pictures();
+      const file = path.join(profile, 'groups.aseprite');
+      const bytes = await saveAs(file);
+      const said = await toasted('Clipping masks were applied');
+      check(bytes?.readUInt16LE(4) === 0xa5e0 && said, "Save As writes an Aseprite file, saying the clipping went into the clipped layer's pixels");
+      await closeDoc();
+      await openFile(file);
+      const after = await structure();
+      check(after === before.replace('Clip<Group 1^', 'Clip<Group 1'), `it keeps the groups and what is in them, blend modes and folds, with Clip no longer clipped (${after})`);
+      const back = await pictures();
+      check(back.length === 2 && pixelDiff(back[0], pics[0]) === 0 && pixelDiff(back[1], pics[1]) === 0, "and both frames look the same, Clip's pixels cut to Red's");
+      await closeDoc();
+    });
+
+    await part('a PSD round trip', async () => {
+      await openFile(path.join(profile, 'groups.mgn'));
+      // a PSD keeps no adjustment layers
+      await deleteLayer('Invert 1');
+      const before = await structure();
+      const pic = (await pictures())[await frameIndex()];
+      const file = path.join(profile, 'groups.psd');
+      const bytes = await saveAs(file);
+      check(bytes?.subarray(0, 4).toString() === '8BPS', 'Save As writes a PSD');
+      await closeDoc();
+      await openFile(file);
+      const after = await structure();
+      check(after === before, `the PSD keeps the groups and what is in them, clipping, blend modes and folds (${after})`);
+      check(pixelDiff((await pictures())[0], pic) === 0, 'and the frame it saved looks the same');
+    });
+  } catch (err) {
+    check(false, `groups stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -7379,6 +7831,7 @@ if (!only || only === 'keys') await keymap();
 if (!only || only === 'autotile') await autotile();
 if (!only || only === 'palette') await palette();
 if (!only || only === 'guides') await guides();
+if (!only || only === 'groups') await groups();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

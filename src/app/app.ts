@@ -2,7 +2,8 @@
 import { parseHex, toHex, type RGB } from '../core/color';
 import type { Doc, DocEvents } from '../core/doc';
 import { Emitter } from '../core/events';
-import { isRaster, type Layer } from '../core/layer';
+import { hiddenBy, lockedBy } from '../core/groups';
+import { isGroup, isRaster, type Layer } from '../core/layer';
 import type { Tool } from '../tools/tool';
 import { toast } from '../ui/feedback';
 import type { CanvasView } from '../view/view';
@@ -224,15 +225,22 @@ export class App {
       toast('Select a layer first.');
       return null;
     }
-    if (!l.visible) {
-      toast(`"${l.name}" is hidden. Show it to paint on it.`);
+    // a hidden or locked group hides or locks what's inside it
+    const hid = hiddenBy(l);
+    if (hid) {
+      toast(`"${hid.name}" is hidden. Show it to paint on ${hid === l ? 'it' : `"${l.name}"`}.`);
       return null;
     }
-    if (l.locked) {
-      toast(`"${l.name}" is locked.`);
+    const lock = lockedBy(l);
+    if (lock) {
+      toast(`"${lock.name}" is locked.`);
       return null;
     }
     if (doc.editMask && l.mask && !o.needPixels) return { layer: l, which: 'mask' };
+    if (isGroup(l)) {
+      toast(`"${l.name}" is a group. Pick a layer inside it${l.mask ? ', or its mask' : ''} to paint on.`);
+      return null;
+    }
     if (!isRaster(l)) {
       toast('Adjustment layers have no pixels. Paint on the layer mask instead.');
       return null;
