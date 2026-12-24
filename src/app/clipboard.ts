@@ -176,6 +176,8 @@ export function newDocumentFromSelection(merged = false) {
   if (!g) return;
   const nd = docFromImage(`${stripExt(doc.name) || 'Untitled'} selection`, g.canvas);
   nd.ppi = doc.ppi;
+  // its pixels show the same shape (Image › Pixel Aspect Ratio)
+  nd.pixelRatio = doc.pixelRatio;
   if (doc.palette) nd.palette = [...doc.palette];
   // the new document keeps the colour mode (its pixels are put in its colours once it shows)
   nd.colorMode = doc.colorMode;

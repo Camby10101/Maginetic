@@ -596,6 +596,7 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
     warnings.push(`PSD files have no frames, so only frame ${doc.frameIndex + 1} of ${doc.frames.length} was saved. Keep a .mgn copy for the animation.`);
   }
   if (doc.layers.some((l) => isRaster(l) && l.tilemap)) warnings.push('PSD files have no tilemaps, so tilemap layers were saved as ordinary pixel layers. Keep a .mgn copy for the tiles.');
+  if (!isSquare(doc.pixelRatio)) warnings.push('PSD files have no pixel aspect ratio, so the pixels open square. Keep a .mgn or Aseprite copy for the ratio.');
   const children: PsdLayer[] = [];
   // groups become PSD folders: each layer goes in its group's list (a group's layers come before the group itself)
   const lists = new Map<GroupLayer | null, PsdLayer[]>([[null, children]]);
