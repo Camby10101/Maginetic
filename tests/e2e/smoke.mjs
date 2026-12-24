@@ -7950,7 +7950,7 @@ async function lessons08() {
         }),
       );
       check(!!grouped, `Group Layers puts the Base in a new group (${grouped})`);
-      const groups = (x) => x?.layers.filter((l) => l.endsWith('[group]')).length ?? 0;
+      const groups = (x) => x?.layers.filter((l) => l.includes(' [group]')).length ?? 0;
       const g0 = groups(await doc());
       await tryIt('New Group').click();
       const more = await until(page, async () => groups(await doc()) > g0);
