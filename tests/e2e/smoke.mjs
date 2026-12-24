@@ -5393,13 +5393,15 @@ async function lightPreview() {
       const h0 = await history();
       await page.locator('.lp-add').click();
       await page.locator('.lp-add').click();
+      // the panel draws its chips and handles after the document has the lights, so wait for both
+      const rows = () => page.locator('.lp-light').count();
       const ls = await until(page, async () => {
         const l = await lights();
-        return l.length === 3 ? l : null;
+        return l.length === 3 && (await chips()) === 3 && (await rows()) === 3 ? l : null;
       });
       const h = await history();
-      const colors = ls?.map((l) => l.color) ?? [];
-      check(same(colors, ['#ffe6bf', '#6fa8ff', '#ff6a55']) && (await chips()) === 3 && (await page.locator('.lp-light').count()) === 3, `+ adds two more lights, each in a color of its own (${colors.join(', ')})`);
+      const colors = (ls ?? (await lights())).map((l) => l.color);
+      check(!!ls && same(colors, ['#ffe6bf', '#6fa8ff', '#ff6a55']), `+ adds two more lights, each in a color of its own (${colors.join(', ')}; ${await chips()} chips, ${await rows()} handles)`);
       check(h.index === h0.index + 2 && h.label === 'Add Light', `one undo step each (${h.index - h0.index}: ${h.label})`);
       check(!!(await changedFrom(before)), 'and they light the sprite');
       three = await settled();
