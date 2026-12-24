@@ -15,6 +15,9 @@ A photo editor for Windows with a neat pixel-styled interface. It covers the Pho
 - Text layers that stay editable until you rasterize them.
 - Text can have a crisp outline (1–4 px) and a drop shadow, each in its own colour, from the Type tool's options bar. Both stay editable with the text, and suit pixel fonts with **Smooth** off.
 - Free Transform (scale, rotate, flip) and Crop.
+- **Skew**, **Distort** and **Perspective** in Free Transform: `Ctrl`+drag a side handle to skew or a corner to distort, or `Ctrl+Alt+Shift`+drag a corner for perspective, as in Photoshop, or choose them from **Edit → Transform**. The options bar has **Skew H** and **Skew V** fields. With **Pixel art (clean)** a skew shifts whole rows or columns of pixels in even steps, so lines stay crisp; distort and perspective copy the nearest pixels unless you choose **Smooth**.
+- **Rulers** (**View → Rulers**, `Ctrl+R`) in pixels along the canvas, with a mark that follows the pointer. Drag a **guide** out of a ruler (`Alt` turns it, `Shift` puts it on a ruler tick), move it with the Move tool, or with `Ctrl` held in other tools, and drag it back onto a ruler to remove it. **New Guide…**, **Show Guides** (`Ctrl+;`), **Lock Guides** (`Ctrl+Alt+;`) and **Clear Guides** are in the View menu. Guides belong to the document rather than a frame, and are saved in `.mgn` and PSD files.
+- **Snap** (`Ctrl+Shift+;`): moving a layer or a selection, marquees, shapes, the crop box and Free Transform's handles snap to guides, the canvas edges and centre, and slices, and to the pixel or tile grid if you tick **Grid** in **View → Snap To**.
 - Selections: rectangle, ellipse, lasso, polygon lasso and magic wand. Add, subtract, feather, expand, contract, border, smooth and invert.
 - Filters: blur, sharpen, noise, pixelate, stylize, distort and render effects (including Vignette), with live previews.
 

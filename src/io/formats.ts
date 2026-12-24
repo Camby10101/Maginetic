@@ -26,6 +26,7 @@ import { countColors, medianCut, quantize, type Dither } from '../core/palette';
 import { indexPixels, planIndexed, type IndexedPlan, type Pixels } from '../core/indexed';
 import { indexedExport } from '../core/indexsync';
 import { validSlices, type Slice } from '../core/slices';
+import { guidesJSON, validGuides, type Guide } from '../core/guides';
 import { isAseprite } from './aseprite';
 import { decodeQOI, encodeQOI, isQOI } from './qoi';
 import { openMgnTiles, saveMgnTiles, type MgnTilemap } from './tilemaps';
@@ -148,6 +149,8 @@ interface MgnDoc {
   tags?: { name: string; from: number; to: number; color: string; dir: TagDir; repeat?: number }[];
   /** The palette an opened Aseprite file carried. */
   palette?: string[];
+  /** Guides across the canvas (0.8.0): 'h' at y = pos, 'v' at x = pos. */
+  guides?: Guide[];
   /** Hitboxes, pivots and other named boxes, with their keys by frame. */
   slices?: Omit<Slice, 'id'>[];
   /** The Light Preview panel's lights and settings (0.8; never exported). */
@@ -247,6 +250,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
   if (doc.colorMode === 'grayscale') meta.colorMode = 'grayscale';
   else if (doc.colorMode === 'indexed' && doc.palette?.length) meta.colorMode = 'indexed';
   if (doc.transparentIndex !== null) meta.transparentIndex = doc.transparentIndex;
+  if (doc.guides.length) meta.guides = guidesJSON(doc.guides);
   if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
   if (doc.lighting) meta.lighting = lightingToJSON(doc.lighting, doc.layers.map((l) => l.id));
   files['document.json'] = strToU8(JSON.stringify(meta, null, 1));
@@ -306,6 +310,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
   doc.slices = validSlices(meta.slices)
     .map((sl) => ({ ...sl, keys: sl.keys.filter((k) => k.frame <= last) }))
     .filter((sl) => sl.keys.length);
+  doc.guides = validGuides(meta.guides, meta.width, meta.height);
   // a file stores identical frames once; every cel still gets its own canvas
   const decoded = new Map<string, HTMLCanvasElement>();
   const image = async (path: string | undefined): Promise<HTMLCanvasElement> => {
@@ -524,6 +529,12 @@ export function importPSD(bytes: Uint8Array, name: string): { doc: Doc; warnings
     }
   };
   add(psd.children ?? [], false, 1);
+  // Photoshop keeps guides to 1/32 of a pixel; here they lie on whole pixels
+  doc.guides = validGuides(
+    (psd.imageResources?.gridAndGuidesInformation?.guides ?? []).map((g) => ({ dir: g.direction === 'horizontal' ? 'h' : 'v', pos: g.location })),
+    psd.width,
+    psd.height,
+  );
   if (!doc.layers.length) {
     // flat PSD: use the composite image
     const r = new RasterLayer('Background', psd.width, psd.height);
@@ -577,6 +588,11 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
     children,
     imageData: flat.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, doc.width, doc.height),
   };
+  if (doc.guides.length) {
+    psd.imageResources = {
+      gridAndGuidesInformation: { guides: doc.guides.map((g) => ({ location: g.pos, direction: g.dir === 'h' ? 'horizontal' : 'vertical' })) },
+    };
+  }
   const buf = writePsd(psd, { generateThumbnail: false, noBackground: true });
   return { bytes: new Uint8Array(buf), warnings: [...new Set(warnings)] };
 }

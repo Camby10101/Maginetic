@@ -19,6 +19,8 @@ import { gradientColors, rampIndex, tilePixels, type Pixels, type RampGradient }
 import { toast } from '../ui/feedback';
 import { BufferTool, wrapPainting } from './paint';
 import { mirrorTarget } from './shapes';
+import { snapPixelEdge, snapPoint } from '../core/snapping';
+import { snapper } from './snapto';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 export const BAYER8 = [
@@ -524,6 +526,8 @@ export class ShapeTool extends BufferTool {
   private shift = false;
   /** The ratio of the pixel line being dragged ("2:1"), shown beside the pointer while its steps are even. */
   private ratio: string | null = null;
+  /** Where the drag started, before snapping (which end of a pixel shape it is depends on the way it goes). */
+  private a0: Point | null = null;
 
   constructor(app: App, private kind: ShapeKind) {
     super(app);
@@ -559,6 +563,7 @@ export class ShapeTool extends BufferTool {
     if (!this.begin('paint', this.opts.opacity / 100, luma(this.app.fg) / 255)) return;
     const snap = !this.opts.antialias;
     this.a = snap ? { x: Math.floor(p.x), y: Math.floor(p.y) } : { x: p.x, y: p.y };
+    this.a0 = { x: p.x, y: p.y };
     this.b = null;
     this.last = null;
   }
@@ -567,9 +572,29 @@ export class ShapeTool extends BufferTool {
     if (!this.a || !this.buf) return;
     const snap = !this.opts.antialias;
     this.b = snap ? { x: Math.floor(p.x), y: Math.floor(p.y) } : { x: p.x, y: p.y };
+    this.snapEnds(p);
     this.alt = p.alt;
     this.shift = p.shift;
     this.draw();
+  }
+
+  /**
+   * Puts the shape's ends on guides and the rest within reach (View › Snap). A pixel shape covers its end pixels, so
+   * its top left end starts just after a line and its bottom right end stops just before one.
+   */
+  private snapEnds(p: ToolPointer) {
+    const s = snapper(this.doc, this.view.zoom);
+    const a0 = this.a0;
+    if (!s || !a0) return;
+    if (this.opts.antialias) {
+      this.a = snapPoint(a0, s.t, s.tol);
+      this.b = snapPoint(p, s.t, s.tol);
+      return;
+    }
+    const right = p.x >= a0.x;
+    const down = p.y >= a0.y;
+    this.a = { x: snapPixelEdge(a0.x, s.t.x, s.tol, right ? 'low' : 'high'), y: snapPixelEdge(a0.y, s.t.y, s.tol, down ? 'low' : 'high') };
+    this.b = { x: snapPixelEdge(p.x, s.t.x, s.tol, right ? 'high' : 'low'), y: snapPixelEdge(p.y, s.t.y, s.tol, down ? 'high' : 'low') };
   }
 
   private geom(): { x0: number; y0: number; x1: number; y1: number } | null {

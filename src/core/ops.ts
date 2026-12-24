@@ -32,6 +32,7 @@ import {
 import { countImageColors, gridSize, nearColorMap, normalGrid, remapColors, shrinkPlaced, shrinkToGrid, type Grid } from './pixelsize';
 import { Selection } from './selection';
 import { offsetSlices, transformSlices } from './slices';
+import { guidesThrough, offsetGuides } from './guides';
 import { svgFilter } from './svgfilters';
 import { layerTextAnchor, renderText } from './text';
 import { scaledTextFx } from './textfx';
@@ -207,6 +208,7 @@ function transformDocument(doc: Doc, label: string, icon: string, m: Mat, w: num
       });
       doc.setSize(w, h);
       doc.slices = transformSlices(doc.slices, m);
+      doc.guides = guidesThrough(doc.guides, m, w, h);
       transformTilemaps(doc, m);
       if (oldSel) {
         const s = doc.selection;
@@ -388,6 +390,7 @@ export function canvasSize(doc: Doc, w: number, h: number, ax: number, ay: numbe
       });
       doc.setSize(w, h);
       doc.slices = offsetSlices(doc.slices, dx, dy);
+      doc.guides = offsetGuides(doc.guides, dx, dy, w, h);
       shiftTilemaps(doc, dx, dy);
       if (oldSel) {
         doc.selection.ctx.drawImage(oldSel, dx, dy);
@@ -435,6 +438,7 @@ export function cropDocument(doc: Doc, r: Rect, deletePixels = true, label = 'Cr
       });
       doc.setSize(r.w, r.h);
       doc.slices = offsetSlices(doc.slices, -r.x, -r.y);
+      doc.guides = offsetGuides(doc.guides, -r.x, -r.y, r.w, r.h);
       shiftTilemaps(doc, -r.x, -r.y);
       if (oldSel) {
         doc.selection.ctx.drawImage(oldSel, -r.x, -r.y);

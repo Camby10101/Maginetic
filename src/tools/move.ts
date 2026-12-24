@@ -7,6 +7,7 @@ import { intersect, union, type Rect } from '../core/geom';
 import { duplicateLayer, isRaster, type LayerMask, type RasterLayer } from '../core/layer';
 import { toast } from '../ui/feedback';
 import type { CanvasView } from '../view/view';
+import { snapBoxOf, snapMove } from './snapto';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 /** Lifts the selected pixels of a layer into a floating preview. */
@@ -78,6 +79,8 @@ export class MoveTool extends Tool {
     dy: number;
     prevDirty: Rect | null;
   } | null = null;
+  /** What snaps to guides and the rest while dragging: the selected pixels' box, or the layer's painted pixels. */
+  private snapBox: Rect | null = null;
 
   constructor(app: App) {
     super(app);
@@ -139,6 +142,7 @@ export class MoveTool extends Tool {
       layer = copy;
     }
     this.drag = { sx: p.x, sy: p.y, layer, x0: layer.x, y0: layer.y, float, dx: 0, dy: 0, prevDirty: float ? float.rect : layer.bounds() };
+    this.snapBox = float ? float.rect : snapBoxOf(layer);
   }
 
   move(p: ToolPointer) {
@@ -151,6 +155,8 @@ export class MoveTool extends Tool {
       if (Math.abs(dx) > Math.abs(dy)) dy = 0;
       else dx = 0;
     }
+    // its edges and middle snap to guides and the rest (View › Snap)
+    ({ x: dx, y: dy } = snapMove(doc, this.view.zoom, this.snapBox, dx, dy, p.shift));
     if (dx === d.dx && dy === d.dy) return;
     d.dx = dx;
     d.dy = dy;

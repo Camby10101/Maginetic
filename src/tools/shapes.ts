@@ -11,6 +11,7 @@ import { snapPixelLine } from '../core/snap';
 import { mirrorArea, mirrorRect, mirrorTransform, symmetryOrients } from '../core/symmetry';
 import type { CanvasView } from '../view/view';
 import { BufferTool } from './paint';
+import { snapAt } from './snapto';
 import type { OptSpec, ToolPointer } from './tool';
 
 // ---------- symmetry for shapes ----------
@@ -102,8 +103,12 @@ abstract class MultiShapeTool extends BufferTool {
     return !this.opts.antialias;
   }
 
+  /** Whether the shape's points snap to guides and the rest (View › Snap): its corners do, a freehand outline doesn't. */
+  protected snaps = true;
+
   /** A pointer position: whole pixels for pixel shapes. */
   protected at(p: { x: number; y: number }): Point {
+    if (this.snaps) p = snapAt(this.doc, this.view.zoom, p);
     return this.pixel ? { x: Math.floor(p.x), y: Math.floor(p.y) } : { x: p.x, y: p.y };
   }
 
@@ -547,6 +552,7 @@ export class ContourTool extends MultiShapeTool {
   readonly icon = 'shape-contour';
   hint = 'Drag around an area to fill it. The outline closes with a straight line when you let go.';
   opts = toolOptions('shape-contour', { antialias: true, opacity: 100, newLayer: false });
+  protected snaps = false;
   private pts: Point[] = [];
 
   options(): OptSpec[] {

@@ -34,6 +34,21 @@ export interface Settings {
   showSelectionEdges: boolean;
   /** Draw slices (hitboxes, pivots, 9-slice panels) over the canvas. */
   showSlices: boolean;
+  /** Rulers along the top and left of the canvas, in pixels. */
+  rulers: boolean;
+  /** Guides show over the canvas; locked, they can't be dragged (new ones still can). */
+  showGuides: boolean;
+  lockGuides: boolean;
+  /**
+   * Moves, selections, shapes, crop, Free Transform and slices line up with the lines picked here when they come
+   * within a few screen pixels: guides, the grid on show (pixel, tile or tilemap grid), the canvas's edges and middle,
+   * and the current frame's slices.
+   */
+  snap: boolean;
+  snapGuides: boolean;
+  snapGrid: boolean;
+  snapEdges: boolean;
+  snapSlices: boolean;
   symmetry: Symmetry;
   recent: RecentFile[];
   swatches: string[];
@@ -119,6 +134,14 @@ export const DEFAULT_SETTINGS: Settings = {
   autosaveMinutes: 2,
   showSelectionEdges: true,
   showSlices: true,
+  rulers: false,
+  showGuides: true,
+  lockGuides: false,
+  snap: true,
+  snapGuides: true,
+  snapGrid: false,
+  snapEdges: true,
+  snapSlices: true,
   symmetry: 'off',
   recent: [],
   swatches: [],

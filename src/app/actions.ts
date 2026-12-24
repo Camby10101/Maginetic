@@ -74,6 +74,7 @@ import { colorModeCommands, colorModeItems } from './colormode';
 import { livePaletteCommands } from './livepalette';
 import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
+import { guideCommands, guideItems, transformModeItems } from './guidecmds';
 import { saveSettings, settings, type Symmetry, type ThemeId } from './settings';
 import { tilemapCommands, tilemapItems, tilemapWhyOff } from './tilemaps';
 import { lightCommands, lightItems } from './lighting';
@@ -820,6 +821,7 @@ export function registerCommands() {
     { id: 'help.issues', label: 'Report a Problem', run: () => platform.openExternal(`${REPO}/issues`) },
     { id: 'help.uninstall', label: 'Uninstall Maginetic…', icon: 'trash', run: () => uninstallDialog() },
   ];
+  list.push(...guideCommands());
 
   for (const t of ADJ_ORDER) {
     const def = ADJ_DEFS[t];
@@ -963,7 +965,7 @@ export const MENUS: MenuDef[] = [
       item('edit.freeTransform'),
       {
         label: 'Transform',
-        submenu: () => [item('layer.flipH'), item('layer.flipV'), sep, item('layer.rotateCW'), item('layer.rotateCCW'), item('layer.rotate180')],
+        submenu: () => [...transformModeItems(), sep, item('layer.flipH'), item('layer.flipV'), sep, item('layer.rotateCW'), item('layer.rotateCCW'), item('layer.rotate180')],
       },
       sep,
       item('edit.keyboardShortcuts'),
@@ -1177,6 +1179,8 @@ export const MENUS: MenuDef[] = [
       item('select.showEdges'),
       item('view.slices'),
       { label: 'Symmetry', icon: 'symmetry', submenu: symmetryItems },
+      sep,
+      ...guideItems(),
       sep,
       item('view.valueCheck'),
       item('view.silhouetteCheck'),

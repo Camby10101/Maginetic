@@ -9,6 +9,7 @@ import { isRaster } from '../core/layer';
 import type { SelMode } from '../core/selection';
 import type { CanvasView } from '../view/view';
 import { pixelCursor } from '../view/cursors';
+import { snapAt, snapMove } from './snapto';
 import { Tool, type OptSpec, type ToolPointer } from './tool';
 
 export const SEL_MODE_OPT: OptSpec = {
@@ -54,10 +55,15 @@ function applyShape(doc: Doc, label: string, draw: (ctx: Ctx) => void, bounds: R
 class OutlineMover {
   dx = 0;
   dy = 0;
-  constructor(private start: Point) {}
+  /** `snap` puts the selection's edges or middle on guides and the rest (View › Snap) for a move by (dx, dy). */
+  constructor(
+    private start: Point,
+    private snap: (dx: number, dy: number) => Point = (dx, dy) => ({ x: dx, y: dy }),
+  ) {}
   update(p: Point) {
-    this.dx = Math.round(p.x - this.start.x);
-    this.dy = Math.round(p.y - this.start.y);
+    const m = this.snap(Math.round(p.x - this.start.x), Math.round(p.y - this.start.y));
+    this.dx = m.x;
+    this.dy = m.y;
   }
   commit(doc: Doc) {
     if (!this.dx && !this.dy) return;
@@ -97,7 +103,8 @@ abstract class SelectTool extends Tool {
     const doc = this.doc!;
     if (p.shift || p.alt || this.opts.mode !== 'replace') return false;
     if (!doc.selection.active || doc.selection.alphaAt(p.x, p.y) < 128) return false;
-    this.mover = new OutlineMover({ x: p.x, y: p.y });
+    const box = doc.selection.bounds;
+    this.mover = new OutlineMover({ x: p.x, y: p.y }, (dx, dy) => snapMove(this.doc, this.view.zoom, box, dx, dy));
     this.view.el.style.cursor = 'move';
     return true;
   }
@@ -168,6 +175,8 @@ export class MarqueeTool extends SelectTool {
     if (!this.doc) return;
     if (this.maybeMove(p)) return;
     this.mode = modeFor(p, this.opts.mode);
+    // its corners snap to guides and the rest (View › Snap)
+    p = { ...p, ...snapAt(this.doc, this.view.zoom, p) };
     this.start = { x: Math.round(p.x), y: Math.round(p.y) };
     this.cur = this.start;
     this.moved = false;
@@ -188,6 +197,7 @@ export class MarqueeTool extends SelectTool {
     if (!p.shift) this.shiftFromPress = false;
     this.alt = p.alt && !this.altFromPress;
     this.shift = p.shift && !this.shiftFromPress;
+    p = { ...p, ...snapAt(this.doc, this.view.zoom, p) };
     if (this.opts.style === 'size') {
       this.start = { x: Math.round(p.x), y: Math.round(p.y) };
       this.cur = { x: this.start.x + (this.opts.fixedW as number), y: this.start.y + (this.opts.fixedH as number) };
