@@ -4451,8 +4451,9 @@ async function exportsFlow() {
     });
   const tagRanges = () => page.evaluate(() => window.__maginetic.doc.tags.map((t) => `${t.name} ${t.from}-${t.to}`));
   const exportsOf = () => page.evaluate(() => window.__maginetic.doc.exports.map((e) => `${e.kind} ${e.path}`));
-  /** The text of the last message holding `text`, once there is one (null after 30 s: exports can be slow on a busy machine). */
-  const toastWith = (text) => until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0 && page.locator('.toast', { hasText: text }).last().textContent(), 30000);
+  /** The text of the last message holding `text`, once there is one (null after a minute: saving and exporting can be slow on a busy machine). */
+  const toastWith = (text) => until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0 && page.locator('.toast', { hasText: text }).last().textContent(), 60000);
+  const savedDoc = () => page.waitForFunction(() => window.__maginetic.doc?.dirty === false, null, { timeout: 60000 });
   const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
   const sheetDir = path.join(work, 'sheets');
   const partsDir = path.join(work, 'parts');
@@ -4654,7 +4655,9 @@ async function exportsFlow() {
       await page.keyboard.press('Control+s');
       const msg = await toastWith('exported again');
       const second = fs.existsSync(againSheet) ? fs.readFileSync(againSheet) : null;
-      check(!!msg && msg.includes('Saved hero.mgn') && msg.includes('hero-sheet.png') && !!second && !second.equals(first), `Ctrl+S saves and exports the sheet again, in one message (${msg})`);
+      // when there is no message, what the document and the window show says why
+      const why = msg ? '' : await page.evaluate(() => `; unsaved ${window.__maginetic.doc?.dirty}, dialog "${document.querySelector('.dialog')?.textContent ?? ''}", messages "${[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')}"`);
+      check(!!msg && msg.includes('Saved hero.mgn') && msg.includes('hero-sheet.png') && !!second && !second.equals(first), `Ctrl+S saves and exports the sheet again, in one message (${msg}${why})`);
       // its folder gone: the export is skipped and named, the save still happens and no folder is made
       fs.rmSync(againDir, { recursive: true, force: true });
       await strokeDoc(page, 27, 4, 4, 27);
@@ -4662,7 +4665,7 @@ async function exportsFlow() {
       await page.keyboard.press('Control+s');
       const skipped = await toastWith('Skipped');
       check(!!skipped && skipped.includes('hero-sheet.png') && /no longer exists/.test(skipped) && !fs.existsSync(againDir), `with its folder gone, the message names the skipped export and no folder is made (${skipped})`);
-      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await savedDoc();
       check(fs.statSync(mgn).mtimeMs > before && !(await page.locator('.toast.error').count()), 'and the document is still saved, without errors');
       // the list, with a way to remove each export (undoable)
       await palette('Exports Repeated on Save');
@@ -4675,7 +4678,7 @@ async function exportsFlow() {
       const back = await until(page, async () => (await exportsOf()).length === 1, 15000);
       check(state === 'folder missing' && gone && back, `File › Export › Exports Repeated on Save lists it (${state}) and removes it, undoably`);
       await page.keyboard.press('Control+s');
-      await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+      await savedDoc();
     });
 
     await part('after a restart', async () => {
@@ -4685,7 +4688,7 @@ async function exportsFlow() {
       await page.waitForSelector('.welcome', { timeout: 20000 });
       await answerOpen(app, path.join(work, 'hero.mgn'));
       await page.keyboard.press('Control+o');
-      await page.waitForFunction(() => window.__maginetic.doc?.name === 'hero.mgn');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'hero.mgn', null, { timeout: 30000 });
       check(same(await exportsOf(), [`sheet ${againSheet}`]), 'the .mgn remembers its repeated export');
       await page.evaluate(() => window.__maginetic.doc.gotoFrame(0));
       await strokeDoc(page, 4, 16, 27, 16);
