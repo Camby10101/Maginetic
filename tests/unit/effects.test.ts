@@ -14,6 +14,7 @@ import {
   shapeOf,
   type LayerEffects,
 } from '../../src/core/effects';
+import { effectsFromPsd, psdEffects } from '../../src/io/formats';
 import { image, pixel, setPixel } from './helpers';
 
 /** A 9×9 clear image with one red pixel in the middle. */
@@ -191,5 +192,30 @@ describe('stacking and settings', () => {
     expect(f.outline).toMatchObject({ width: 4, color: '#000000', position: 'outside' });
     expect(f.glow.size).toBe(1);
     expect(f.shadow.on).toBe(false);
+  });
+});
+
+describe('Photoshop layer styles', () => {
+  it('write and read back the four effects, shadow offsets through angle and distance', () => {
+    const f = fx((e) => {
+      Object.assign(e.outline, { on: true, color: '#102030', position: 'inside', width: 3 });
+      Object.assign(e.shadow, { on: true, opacity: 0.5, x: -4, y: 7, spread: 2 });
+      Object.assign(e.glow, { on: true, size: 9 });
+      Object.assign(e.overlay, { on: true, blend: 'screen', opacity: 0.25 });
+    });
+    const psd = psdEffects(f)!;
+    expect(psd.stroke?.[0]).toMatchObject({ position: 'inside', size: { units: 'Pixels', value: 3 }, color: { r: 0x10, g: 0x20, b: 0x30 } });
+    expect(psd.dropShadow?.[0].distance?.value).toBeCloseTo(Math.hypot(4, 7));
+    const warnings = new Set<string>();
+    expect(effectsFromPsd(psd, warnings)).toEqual(f);
+    expect(warnings.size).toBe(0);
+  });
+
+  it('leaves out what is switched off, and styles it has no effect for', () => {
+    expect(psdEffects(defaultEffects())).toBeUndefined();
+    const warnings = new Set<string>();
+    expect(effectsFromPsd({ innerGlow: { enabled: true } }, warnings)).toBeNull();
+    expect([...warnings][0]).toMatch(/left out/);
+    expect(effectsFromPsd({ dropShadow: [{ enabled: false }] }, new Set())).toBeNull();
   });
 });

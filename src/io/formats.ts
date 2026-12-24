@@ -521,7 +521,7 @@ const px = (value: number) => ({ units: 'Pixels' as const, value });
  * A layer's effects as Photoshop's layer style: Outline as a Stroke, Drop Shadow (its offset as an angle and distance,
  * spread as a hard size), Outer Glow, and Color Overlay. Only the effects switched on go in.
  */
-function psdEffects(fx: LayerEffects | null): LayerEffectsInfo | undefined {
+export function psdEffects(fx: LayerEffects | null): LayerEffectsInfo | undefined {
   if (!anyEffect(fx)) return undefined;
   const on = { present: true, showInDialog: true, enabled: true };
   const e: LayerEffectsInfo = {};
@@ -540,7 +540,7 @@ function psdEffects(fx: LayerEffects | null): LayerEffectsInfo | undefined {
 }
 
 /** A Photoshop layer style as effects: its stroke, drop shadow, outer glow and color overlay (anything else is left out). */
-function effectsFromPsd(e: LayerEffectsInfo | undefined, warnings: Set<string>): LayerEffects | null {
+export function effectsFromPsd(e: LayerEffectsInfo | undefined, warnings: Set<string>): LayerEffects | null {
   if (!e || e.disabled) return null;
   const fx = defaultEffects();
   const live = <T extends { enabled?: boolean }>(x: T | T[] | undefined): T | undefined => (Array.isArray(x) ? x.find((i) => i.enabled !== false) : x && x.enabled !== false ? x : undefined);

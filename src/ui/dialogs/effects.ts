@@ -63,10 +63,24 @@ export async function layerEffectsDialog(layer?: Layer | null) {
   };
   const num = (k: Key, field: string, min: number, max: number, width = 52) => {
     const o = fx[k] as unknown as Record<string, number>;
-    return new NumberField({ min, max, step: 1, value: o[field], width, onInput: (v) => ((o[field] = v), changed(k)), onChange: (v) => ((o[field] = v), changed(k)) }).el;
+    const set = (v: number) => {
+      o[field] = v;
+      changed(k);
+    };
+    return new NumberField({ min, max, step: 1, value: o[field], width, onInput: set, onChange: set }).el;
   };
   const opacity = (k: 'shadow' | 'glow' | 'overlay') =>
-    sliderField('Opacity', { min: 0, max: 100, step: 1, value: Math.round(fx[k].opacity * 100), unit: '%', onInput: (v) => ((fx[k].opacity = v / 100), changed(k)) }).el;
+    sliderField('Opacity', {
+      min: 0,
+      max: 100,
+      step: 1,
+      value: Math.round(fx[k].opacity * 100),
+      unit: '%',
+      onInput: (v) => {
+        fx[k].opacity = v / 100;
+        changed(k);
+      },
+    }).el;
   const px = () => h('span', { class: 'unit' }, 'px');
 
   const position = new Dropdown<OutlinePosition>(
@@ -76,7 +90,10 @@ export async function layerEffectsDialog(layer?: Layer | null) {
       { value: 'center', label: 'Center' },
     ],
     fx.outline.position,
-    (v) => ((fx.outline.position = v), changed('outline')),
+    (v) => {
+      fx.outline.position = v;
+      changed('outline');
+    },
     110,
   );
   const corners = segmented(
@@ -85,9 +102,20 @@ export async function layerEffectsDialog(layer?: Layer | null) {
       { value: 'round' as const, label: 'Round', tip: 'Grows in a circle: 4 neighbours at 1 px, no diagonal corners' },
     ],
     fx.outline.corners,
-    (v) => ((fx.outline.corners = v), changed('outline')),
+    (v) => {
+      fx.outline.corners = v;
+      changed('outline');
+    },
   );
-  const blend = new Dropdown<OverlayBlend>(OVERLAY_BLENDS.map((b) => ({ value: b.id, label: b.label })), fx.overlay.blend, (v) => ((fx.overlay.blend = v), changed('overlay')), 130);
+  const blend = new Dropdown<OverlayBlend>(
+    OVERLAY_BLENDS.map((b) => ({ value: b.id, label: b.label })),
+    fx.overlay.blend,
+    (v) => {
+      fx.overlay.blend = v;
+      changed('overlay');
+    },
+    130,
+  );
 
   const dlg = new Dialog<boolean>(`Layer Effects: ${l.name}`, { icon: 'fx', width: 420, dim: false, className: 'fx-dialog' });
   dlg.add(
