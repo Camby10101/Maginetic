@@ -277,6 +277,8 @@ type SheetJob = typeof settings.sheet & {
   indexed?: boolean;
   /** Apply pixel ratio: each frame stretched as the canvas shows it (Image › Pixel Aspect Ratio). */
   stretch?: boolean;
+  /** A grid filled down each column first (the command line's --sheet-type columns). */
+  byColumns?: boolean;
 };
 
 const NO_PLAN: SheetPlan = { width: 0, height: 0, frames: [] };
@@ -285,13 +287,13 @@ const NO_PLAN: SheetPlan = { width: 0, height: 0, frames: [] };
 function sheetPlan(
   d: Doc,
   indices: number[],
-  o: typeof settings.sheet,
+  o: typeof settings.sheet & { byColumns?: boolean },
   pixels: (i: number) => ImageData,
   tags: SheetTag[],
   fw = d.width,
   fh = d.height,
 ): { base: SheetPlan; plan: SheetPlan } {
-  const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale };
+  const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale, byColumns: o.byColumns };
   const base = o.layout === 'packed' ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude, pow2: o.pow2 }) : layoutSheet(indices, fw, fh, lay, tags);
   return { base, plan: o.pow2 ? powerOfTwoPlan(base) : base };
 }
@@ -572,7 +574,12 @@ async function exporting(fn: () => Promise<void>) {
  * and data file next to the picked `file`, or split by tag group, each group's sheet and files into the folder `dir`
  * ('' in the browser, which downloads them as one ZIP). Returns the files written, each sheet before its other files.
  */
-async function writeSpriteSheet(d: Doc, s: SheetJob, chosen: number[], to: { file: { path: string | null; name: string } } | { dir: string }): Promise<Written[]> {
+async function writeSpriteSheet(
+  d: Doc,
+  s: SheetJob,
+  chosen: number[],
+  to: { file: { path: string | null; name: string }; data?: { path: string | null; name: string } } | { dir: string },
+): Promise<Written[]> {
   // Apply pixel ratio: the frames stretched as the canvas shows them, with the data file giving the stretched sizes
   const stretch = !!s.stretch && !isSquare(d.pixelRatio);
   const plain = renderFrames(d, chosen);
@@ -603,7 +610,7 @@ async function writeSpriteSheet(d: Doc, s: SheetJob, chosen: number[], to: { fil
       out.push({ target: beside('tres'), data: text(tres) });
     } else if (s.data !== 'none') {
       const json = sheetData(plan, { image: image.name, format: s.data, frameW: fw, frameH: fh, scale: s.scale, durations, tags: p.tags, appVersion, slices });
-      out.push({ target: beside('json'), data: text(JSON.stringify(json, null, 1)) });
+      out.push({ target: ('file' in to && to.data) || beside('json'), data: text(JSON.stringify(json, null, 1)) });
     }
   }
   if ('file' in to) {
@@ -902,6 +909,24 @@ registerExportRunner('animation', async (d, e) => {
   const { indices, tag } = framesAgain(d, e.settings.frames);
   await writeAnimation(d, s, indices, tag, { path: e.path, name: lastPart(e.path) });
 });
+
+// ---------- command-line batch mode ----------
+
+/**
+ * Command-line batch mode (app/batch.ts): a sprite sheet of frames `indices` written to `file`, and its data (JSON in
+ * Aseprite's hash format) to `data` when given. Returns the paths written.
+ */
+export async function batchSpriteSheet(d: Doc, o: { layout: SheetLayout; byColumns: boolean; scale: number; ignoreEmpty: boolean; indices: number[]; file: string; data: string | null }): Promise<string[]> {
+  const s: SheetJob = { ...DEFAULT_SETTINGS.sheet, layout: o.layout, byColumns: o.byColumns, scale: o.scale, ignoreEmpty: o.ignoreEmpty, data: o.data ? 'hash' : 'none', frames: { kind: 'all' }, base: stripExt(d.name) || 'sprite', indexed: false };
+  const data = o.data ? { path: o.data, name: lastPart(o.data) } : undefined;
+  return pathsOf(await writeSpriteSheet(d, s, o.indices, { file: { path: o.file, name: lastPart(o.file) }, data }));
+}
+
+/** Command-line batch mode: frames `indices` (played as `tag` plays them) as an animated GIF or PNG written to `file`. */
+export async function batchAnimation(d: Doc, o: { format: 'gif' | 'apng'; scale: number; indices: number[]; tag: Tag | null; file: string }): Promise<string[]> {
+  const s: AnimJob = { ...DEFAULT_SETTINGS.gif, format: o.format, scale: o.scale, loop: true, frames: { kind: 'all' } };
+  return pathsOf(await writeAnimation(d, s, o.indices, o.tag, { path: o.file, name: lastPart(o.file) }));
+}
 
 // ---------- sprite sheet import ----------
 

@@ -81,11 +81,15 @@
 //   25. Lessons 0.8.0: the Shading with clipping masks and groups and the Autotiles lessons, every step with its
 //      pictures drawn, and each Try it: the toadstool opened unclipped and clipped, grouped, a new group, Pass Through,
 //      Merge Group, the pieces opened and made into a 47-tile terrain, and the Godot TileSet and Tiled exports.
+//   26. Batch: the built app run from the command line with --batch on a small Aseprite file (two layers, two tags)
+//      and the .mgn it saves: --list-tags and --list-layers, a sprite sheet with its JSON (size, frames, tags), PNGs,
+//      GIFs and an SVG split by tag, layer and frame, --ignore-empty, exit codes and errors (a missing file, an
+//      unknown option, layer or format), and a run while the app is open, which leaves its window alone.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
 // `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides`, `... groups`, `... exports`, `... linked`,
-// `... ratio`, `... effects` or `... lessons08` runs one scenario.
+// `... ratio`, `... effects`, `... lessons08` or `... batch` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9648,6 +9652,157 @@ async function lessons08() {
   }
 }
 
+// ---------- 23. batch ----------
+
+/**
+ * A small Aseprite file made here: 4 frames of 8 x 6, two layers ("Back" filled on every frame, "Front" one red
+ * pixel on frames 0 and 2), and two tags ("idle" frames 0-1, "walk" frames 2-3).
+ */
+function makeAseprite(w = 8, h = 6) {
+  const u16 = (n) => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
+  const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const str = (s) => Buffer.concat([u16(Buffer.byteLength(s)), Buffer.from(s)]);
+  const chunk = (type, data) => Buffer.concat([u32(data.length + 6), u16(type), data]);
+  const layer = (name) => chunk(0x2004, Buffer.concat([u16(3), u16(0), u16(0), u16(0), u16(0), u16(0), Buffer.from([255, 0, 0, 0]), str(name)]));
+  const cel = (index, cw, ch, rgba) => chunk(0x2005, Buffer.concat([u16(index), u16(0), u16(0), Buffer.from([255]), u16(2), u16(0), Buffer.alloc(5), u16(cw), u16(ch), zlib.deflateSync(rgba)]));
+  const tag = (from, to, name) => Buffer.concat([u16(from), u16(to), Buffer.from([0]), u16(0), Buffer.alloc(6), Buffer.from([0, 0, 0, 0]), str(name)]);
+  const back = (k) => {
+    const px = Buffer.alloc(w * h * 4);
+    for (let i = 0; i < w * h; i++) px.set([40 * k, 100, 200, 255], i * 4);
+    return px;
+  };
+  const frames = [];
+  for (let f = 0; f < 4; f++) {
+    const chunks = [];
+    if (f === 0) chunks.push(layer('Back'), layer('Front'), chunk(0x2018, Buffer.concat([u16(2), Buffer.alloc(8), tag(0, 1, 'idle'), tag(2, 3, 'walk')])));
+    chunks.push(cel(0, w, h, back(f)));
+    if (f % 2 === 0) chunks.push(cel(1, 1, 1, Buffer.from([255, 0, 0, 255])));
+    const body = Buffer.concat(chunks);
+    frames.push(Buffer.concat([u32(body.length + 16), u16(0xf1fa), u16(chunks.length), u16(100), Buffer.alloc(2), u32(chunks.length), body]));
+  }
+  const all = Buffer.concat(frames);
+  const head = Buffer.alloc(128);
+  head.writeUInt32LE(128 + all.length, 0);
+  head.writeUInt16LE(0xa5e0, 4);
+  head.writeUInt16LE(4, 6);
+  head.writeUInt16LE(w, 8);
+  head.writeUInt16LE(h, 10);
+  head.writeUInt16LE(32, 12);
+  head.writeUInt32LE(1, 14);
+  head.writeUInt16LE(100, 18);
+  head[34] = 1;
+  head[35] = 1;
+  head.writeUInt16LE(16, 40);
+  head.writeUInt16LE(16, 42);
+  return Buffer.concat([head, all]);
+}
+
+async function batchExport() {
+  console.log('\nbatch');
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-batch-'));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  /** Runs the built app in batch mode in the work folder: its exit code, what it printed, and the files it says it wrote. */
+  const run = (args, env = {}) => {
+    const r = spawnSync(electronPath, [root, '--batch', ...args], { cwd: work, encoding: 'utf8', timeout: 120000, env: { ...process.env, MAGINETIC_USER_DATA: '', ...env } });
+    const out = r.stdout ?? '';
+    const wrote = out.split(/\r?\n/).filter((l) => l.startsWith('Wrote ')).map((l) => path.relative(work, l.slice(6)).replace(/\\/g, '/'));
+    return { code: r.status, out, err: r.stderr ?? '', wrote };
+  };
+  const files = (dir) => (fs.existsSync(path.join(work, dir)) ? fs.readdirSync(path.join(work, dir)).sort() : []);
+  const pngSize = (file) => {
+    const b = fs.existsSync(path.join(work, file)) ? fs.readFileSync(path.join(work, file)) : null;
+    return b && b.subarray(1, 4).toString() === 'PNG' ? `${b.readUInt32BE(16)} x ${b.readUInt32BE(20)}` : 'no PNG';
+  };
+  let app = null;
+  try {
+    fs.writeFileSync(path.join(work, 'hero.aseprite'), makeAseprite());
+
+    let r = run(['hero.aseprite', '--list-tags', '--list-layers']);
+    const lines = r.out.split(/\r?\n/).filter(Boolean);
+    check(r.code === 0 && same(lines, ['idle', 'walk', 'Front', 'Back']), `--list-tags and --list-layers print the tags and the layers, top first (${r.code}: ${lines.join(', ')})`);
+
+    r = run(['hero.aseprite', '--save-as', 'hero.mgn']);
+    check(r.code === 0 && same(r.wrote, ['hero.mgn']) && fs.statSync(path.join(work, 'hero.mgn')).size > 0, `--save-as hero.mgn saves a Maginetic document (${r.code}: ${r.wrote.join(', ')})`);
+
+    r = run(['hero.mgn', '--sheet', 'out/sheet.png', '--data', 'out/sheet.json', '--scale', '2']);
+    const json = fs.existsSync(path.join(work, 'out/sheet.json')) ? JSON.parse(fs.readFileSync(path.join(work, 'out/sheet.json'), 'utf8')) : null;
+    const tags = json?.meta?.frameTags?.map((t) => `${t.name} ${t.from}-${t.to}`) ?? [];
+    check(r.code === 0 && same(r.wrote, ['out/sheet.png', 'out/sheet.json']) && pngSize('out/sheet.png') === '64 x 12', `--sheet and --data on the .mgn write a sheet of 4 frames at 2x (${r.code}: ${pngSize('out/sheet.png')}; ${r.wrote.join(', ')})`);
+    check(Object.keys(json?.frames ?? {}).length === 4 && same(tags, ['idle 0-1', 'walk 2-3']) && json?.meta?.image === 'sheet.png' && json?.meta?.size?.w === 64, `the JSON lists the 4 frames and both tags (${tags.join(', ')})`);
+
+    r = run(['hero.aseprite', '--sheet', 'rows.png', '--sheet-type', 'rows']);
+    check(r.code === 0 && pngSize('rows.png') === '16 x 12', `--sheet-type rows lays the frames out in a grid (${pngSize('rows.png')})`);
+    r = run(['hero.aseprite', '--sheet', 'cols.png', '--data', 'cols.json', '--sheet-type', 'columns']);
+    const cols = fs.existsSync(path.join(work, 'cols.json')) ? JSON.parse(fs.readFileSync(path.join(work, 'cols.json'), 'utf8')) : null;
+    const second = cols?.frames?.['1']?.frame;
+    check(r.code === 0 && pngSize('cols.png') === '16 x 12' && second?.x === 0 && second?.y === 6, `--sheet-type columns goes down each column first (frame 1 at ${second?.x}, ${second?.y})`);
+
+    r = run(['hero.mgn', '--save-as', 'split/{tag}_{frame}.png']);
+    check(r.code === 0 && same(files('split'), ['idle_0.png', 'idle_1.png', 'walk_0.png', 'walk_1.png']) && r.wrote.length === 4, `--save-as {tag}_{frame}.png writes a PNG per frame of each tag, a line each (${files('split').join(', ')})`);
+
+    r = run(['hero.aseprite', '--save-as', 'layers/{layer}.png', '--tag', 'walk']);
+    check(r.code === 0 && same(files('layers'), ['Back_0.png', 'Back_1.png', 'Front_0.png', 'Front_1.png']), `{layer} with --tag walk writes each layer's frames of the tag (${files('layers').join(', ')})`);
+
+    r = run(['hero.aseprite', '--save-as', 'anim/{tag}.gif']);
+    const gif = (f) => fs.existsSync(path.join(work, 'anim', f)) && fs.readFileSync(path.join(work, 'anim', f)).subarray(0, 6).toString() === 'GIF89a';
+    check(r.code === 0 && same(files('anim'), ['idle.gif', 'walk.gif']) && gif('idle.gif') && gif('walk.gif'), `--save-as {tag}.gif writes an animated GIF per tag (${files('anim').join(', ')})`);
+
+    r = run(['hero.aseprite', '--save-as', 'svg/{tag}_{frame}.svg', '--tag', 'idle', '--layer', 'Front', '--scale', '3', '--ignore-empty']);
+    const svg = fs.existsSync(path.join(work, 'svg/idle_0.svg')) ? fs.readFileSync(path.join(work, 'svg/idle_0.svg'), 'utf8') : '';
+    check(r.code === 0 && same(files('svg'), ['idle_0.svg']), `--layer Front with --ignore-empty leaves its empty frame out (${files('svg').join(', ')})`);
+    check(svg.includes('width="24" height="18" viewBox="0 0 8 6"') && svg.includes('shape-rendering="crispEdges"') && svg.includes('<rect x="0" y="0" width="1" height="1" fill="#ff0000"/>') && (svg.match(/<rect /g) ?? []).length === 1, 'the SVG is the one red pixel at 3x, crisp');
+
+    r = run(['hero.aseprite', '--split-layers', '--sheet', 'parts/body.png']);
+    check(r.code === 0 && same(files('parts'), ['body_Back.png', 'body_Front.png']), `--split-layers writes a sheet per layer (${files('parts').join(', ')})`);
+
+    r = run(['missing.aseprite', '--save-as', 'x.png']);
+    check(r.code === 1 && /Can't find the file .*missing\.aseprite/.test(r.err), `a missing file fails with exit code 1 and says so (${r.code}: ${r.err.trim().split(/\r?\n/).pop()})`);
+    r = run(['hero.aseprite', '--bogus']);
+    check(r.code === 2 && r.err.includes('Unknown option --bogus.'), `an unknown option fails with exit code 2 (${r.code})`);
+    r = run(['hero.aseprite', '--save-as', 'x.jpg']);
+    check(r.code === 2 && r.err.includes("can't write"), `a format it can't write fails (${r.code})`);
+    r = run(['hero.aseprite', '--layer', 'Nope', '--save-as', 'x.png']);
+    check(r.code === 1 && r.err.includes('no layer called "Nope"') && !fs.existsSync(path.join(work, 'x.png')), `an unknown layer fails, naming the layers (${r.code})`);
+    r = run(['--help']);
+    check(r.code === 0 && r.out.includes('Usage: Maginetic --batch <file>'), '--help prints the usage');
+
+    // a window that is open (same profile, so it holds the single-instance lock) is left alone
+    ({ app } = await launch(profile));
+    const page = app.windows()[0];
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    r = run(['hero.aseprite', '--save-as', 'open/hero.png', '--tag', 'idle', '--layer', 'Back'], { MAGINETIC_USER_DATA: profile });
+    await page.waitForTimeout(1500);
+    const docs = await page.evaluate(() => window.__maginetic.docs.length);
+    check(r.code === 0 && same(files('open'), ['hero_0.png', 'hero_1.png']) && docs === 0 && !app.process().exitCode, `with the app open, a batch run still runs and the open window isn't sent the file (${r.code}; ${files('open').join(', ')}; ${docs} documents open)`);
+
+    // File › Export › Export as SVG… in the window, one group per layer
+    await page.locator('.welcome .btn.preset').first().click();
+    await page.waitForSelector('.viewport');
+    await drawLine(page, 30, 10);
+    const svgFile = path.join(work, 'dialog.svg');
+    await answerSave(app, svgFile);
+    await page.keyboard.press('Control+Shift+p');
+    await page.locator('.cmdp-input').fill('Export as SVG');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.dialog');
+    await page.locator('.dialog').getByText('One group per layer', { exact: true }).click();
+    await page.locator('.dialog').getByRole('button', { name: 'Export…', exact: true }).click();
+    const text = (await waitForFile(page, svgFile))?.toString('utf8') ?? '';
+    const shown = await page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      return { w: d.width, h: d.height, layers: d.layers.filter((l) => l.visible && !l.reference).map((l) => l.name) };
+    });
+    const groupCount = (text.match(/<g id="/g) ?? []).length;
+    check(text.includes(`viewBox="0 0 ${shown.w} ${shown.h}"`) && groupCount === shown.layers.length && /<rect /.test(text), `File › Export › Export as SVG… writes a group per layer (${groupCount} for ${shown.layers.join(', ')})`);
+  } catch (err) {
+    check(false, `batch stopped: ${err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -9673,6 +9828,7 @@ if (!only || only === 'linked') await linkedCels();
 if (!only || only === 'ratio') await pixelRatio();
 if (!only || only === 'effects') await effects();
 if (!only || only === 'lessons08') await lessons08();
+if (!only || only === 'batch') await batchExport();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

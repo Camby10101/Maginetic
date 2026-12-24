@@ -69,7 +69,16 @@ export function installTooltips() {
 // ---------- toasts ----------
 let toastBox: HTMLDivElement | null = null;
 
+/** Hears every message as it shows: command-line batch mode prints why a file couldn't open. */
+let heard: ((message: string, kind: 'info' | 'ok' | 'error') => void) | null = null;
+
+/** Passes every message to `fn` as well as showing it (null stops). */
+export function hearToasts(fn: typeof heard) {
+  heard = fn;
+}
+
 export function toast(message: string, kind: 'info' | 'ok' | 'error' = 'info', ms = 2600) {
+  heard?.(message, kind);
   if (!toastBox) {
     toastBox = h('div', { class: 'toasts' });
     document.body.appendChild(toastBox);

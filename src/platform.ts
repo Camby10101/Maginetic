@@ -1,5 +1,6 @@
 // Platform layer: the Electron bridge when running as the desktop app,
 // browser fallbacks (file input, downloads, async clipboard) otherwise.
+import type { BatchJob } from '../electron/batchargs';
 
 export interface FileFilter {
   name: string;
@@ -56,6 +57,9 @@ interface Bridge {
   clipboardWriteText(text: string): Promise<boolean>;
   appInfo(): Promise<AppInfo>;
   pendingFiles(): Promise<string[]>;
+  batchJob(): Promise<BatchJob>;
+  batchPrint(line: string, error: boolean): void;
+  batchDone(code: number): void;
   uninstall(o: { removeData: boolean }): Promise<{ ok: boolean; reason?: string }>;
   onOpenFiles(cb: (paths: string[]) => void): void;
   onCloseRequest(cb: () => void): void;
@@ -78,6 +82,16 @@ declare global {
 const bridge: Bridge | undefined = window.maginetic;
 
 export const isElectron = !!bridge;
+
+/** True in the hidden window of a command-line batch run (Maginetic --batch, see app/batch.ts). */
+export const isBatchRun = isElectron && new URLSearchParams(location.search).has('batch');
+
+/** A command-line batch run's job, its output lines and its end. Desktop app only. */
+export const batch = {
+  job: (): Promise<BatchJob> => bridge!.batchJob(),
+  print: (line: string, error = false) => bridge?.batchPrint(line, error),
+  done: (code: number) => bridge?.batchDone(code),
+};
 
 // .apng is an animated PNG under its own name (most are plain .png)
 const IMAGE_EXT = ['png', 'apng', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'ico', 'avif', 'qoi', 'psd', 'mgn', 'aseprite', 'ase'];

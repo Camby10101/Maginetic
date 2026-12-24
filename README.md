@@ -86,6 +86,7 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - **Export Bitmap Font** cuts a grid of letters into an AngelCode BMFont (`.fnt` text or XML) and its image, for Godot, LÖVE, libGDX, MonoGame and Phaser. Letters can be proportional or monospaced, and a live sample shows how text will look.
 - **Export Frames as PNGs** writes one image per frame, named by tag (`run_00.png`, `run_01.png` …) or numbered, into a folder.
 - **Export Layers, Tags and Slices** (**File → Export**) writes each layer, layer group, tag or slice, or each layer of each tag, as PNGs of its own: one per frame or one sheet per part, scaled and trimmed if you like, named by a pattern such as `{layer}_{tag}_{frame:00}` (tokens `{name}`, `{layer}`, `{group}`, `{tag}`, `{slice}` and `{frame}`). The dialog lists the first file names and warns when two would clash. Slices with a 9-slice middle also get a JSON file with the centre, the margins (named as Godot's NinePatchRect names them) and the pivot.
+- **Export as SVG** (**File → Export**) writes the current frame as crisp pixel squares for the web or a vector program: pixels of one colour side by side become one rectangle, see-through pixels keep their opacity, and the picture can show up to 20 times larger. **One group per layer** makes each visible layer a group of its own, named after it, with layer groups nested.
 - **Export again when saving**: the sprite sheet, frames, animation, Tiled, Godot TileSet, bitmap font and layers, tags and slices exports can be remembered by the document (and kept in its `.mgn` file), and run again each time you save. If an export's folder has gone, the message after saving says so and that export is skipped; folders are never made for you. **File → Export → Exports Repeated on Save…** lists them, and removes any you no longer want. (Desktop app.)
 
 **Animation and sprite sheets**
@@ -147,6 +148,32 @@ The installer adds Start menu and desktop shortcuts, makes Maginetic the app for
 ### Uninstall
 
 Use **Help → Uninstall Maginetic…** inside the app. You can choose to keep or delete your settings, swatches and recovery data. You can also uninstall from **Windows Settings → Apps**.
+
+## Command line
+
+Like Aseprite's `aseprite -b`, Maginetic can export without opening a window, for build scripts and game pipelines. Run `Maginetic.exe --batch <file> [options]` (or `-b`); paths are relative to the folder you run it in.
+
+```bat
+:: a sprite sheet at 2x with its JSON data (Aseprite's format), the frames packed close together
+Maginetic.exe --batch hero.aseprite --sheet hero.png --data hero.json --sheet-type packed --scale 2
+
+:: a PNG per frame of each tag: idle_0.png, idle_1.png, walk_0.png …
+Maginetic.exe -b hero.mgn --save-as frames/{tag}_{frame}.png
+
+:: an animated GIF per tag, only the Body layer's walk frames as SVGs, and the file saved as Aseprite
+Maginetic.exe -b hero.mgn --save-as {tag}.gif
+Maginetic.exe -b hero.mgn --save-as body/{frame}.svg --layer Body --tag walk
+Maginetic.exe -b hero.mgn --save-as hero.aseprite
+
+:: what is in the file
+Maginetic.exe -b hero.mgn --list-tags --list-layers
+```
+
+- `--save-as <out>` writes `png`, `gif`, `apng`, `qoi`, `svg`, `mgn`, `aseprite` or `psd`, by the extension. `{frame}` (counting from 0 in each tag; `{frame:000}` pads it), `{tag}` and `{layer}` in the name write a file per frame, tag or layer; a picture format gets `_{frame}` added when there is more than one frame. `mgn`, `aseprite` and `psd` save the whole document.
+- `--sheet <out.png>` writes a sprite sheet, with `--data <out.json>` its frames and tags, and `--sheet-type horizontal`, `vertical`, `rows`, `columns` or `packed`.
+- `--scale <n>` (1 to 10), `--split-layers` and `--split-tags` (a file or sheet per layer or tag), `--tag <name>` and `--layer <name>` (only that tag's frames, only that layer), `--ignore-empty` (leaves empty frames out), `--list-tags`, `--list-layers` and `--help`.
+- Each file written prints a line. The exit code is 0 when everything was written; otherwise the reason goes to stderr, with exit code 1 (a file that can't be found or opened, a tag or layer it doesn't have) or 2 (an unknown option or format). A Maginetic window that is open is left alone.
+- Windows doesn't wait for a windowed app such as Maginetic to finish when you type its name in a console. In a script, wait for it and its exit code with `start "" /wait Maginetic.exe --batch …` (cmd) or `Start-Process Maginetic.exe -ArgumentList '--batch', … -Wait -PassThru` (PowerShell); build tools that run a program and wait for it, such as Node's `child_process`, see its output and exit code as they are.
 
 ## Handy shortcuts
 
