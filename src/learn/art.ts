@@ -10,6 +10,8 @@ import { validSlices } from '../core/slices';
 export interface ArtLayer {
   name: string;
   opacity?: number;
+  /** Blends with the layers below as Multiply does (a shadow painted in one colour); otherwise Normal. */
+  blend?: 'multiply';
   /** One cel that shows on every frame (a shadow, a background). */
   shared?: boolean;
   visible?: boolean;
@@ -102,9 +104,11 @@ export function renderArt(a: Art, i = 0, o: DrawOptions = {}): HTMLCanvasElement
     one.ctx.clearRect(0, 0, a.w, a.h);
     one.ctx.putImageData(px, 0, 0);
     out.ctx.globalAlpha = l.opacity ?? 1;
+    out.ctx.globalCompositeOperation = l.blend === 'multiply' ? 'multiply' : 'source-over';
     out.ctx.drawImage(one.canvas, 0, 0);
   }
   out.ctx.globalAlpha = 1;
+  out.ctx.globalCompositeOperation = 'source-over';
   return out.canvas;
 }
 
@@ -131,6 +135,7 @@ export function artToDoc(a: Art, name = a.title): Doc {
     const layer = new RasterLayer(l.name, a.w, a.h);
     layer.opacity = l.opacity ?? 1;
     layer.visible = l.visible !== false;
+    if (l.blend) layer.blend = l.blend;
     if (l.shared || n === 1) {
       if (l.shared) layer.animated = false;
       const px = layerPixels(a, l, 0);
@@ -214,6 +219,7 @@ export function combineArts(title: string, parts: Art[]): Art {
       const src = p.layers.find((l) => l.name === L.name);
       if (src?.opacity !== undefined && L.opacity === undefined) L.opacity = src.opacity;
       if (src?.visible === false) L.visible = false;
+      if (src?.blend && !L.blend) L.blend = src.blend;
       for (let i = 0; i < n; i++) {
         const rows = src ? (src.shared ? src.cels[0] : src.cels[Math.min(i, src.cels.length - 1)]) : null;
         L.cels.push(rows ? recolor(rows, maps[pi]) : null);
