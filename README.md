@@ -171,6 +171,7 @@ Maginetic.exe -b hero.mgn --list-tags --list-layers
 - `--sheet <out.png>` writes a sprite sheet, with `--data <out.json>` its frames and tags, and `--sheet-type horizontal`, `vertical`, `rows`, `columns` or `packed`.
 - `--scale <n>` (1 to 10), `--split-layers` and `--split-tags` (a file or sheet per layer or tag), `--tag <name>` and `--layer <name>` (only that tag's frames, only that layer), `--ignore-empty` (leaves empty frames out), `--list-tags`, `--list-layers` and `--help`.
 - Each file written prints a line. The exit code is 0 when everything was written; otherwise the reason goes to stderr, with exit code 1 (a file that can't be found or opened, a tag or layer it doesn't have) or 2 (an unknown option or format). A Maginetic window that is open is left alone.
+- Windows doesn't wait for a windowed app such as Maginetic to finish when you type its name in a console. In a script, wait for it and its exit code with `start "" /wait Maginetic.exe --batch …` (cmd) or `Start-Process Maginetic.exe -ArgumentList '--batch', … -Wait -PassThru` (PowerShell); build tools that run a program and wait for it, such as Node's `child_process`, see its output and exit code as they are.
 
 ## Handy shortcuts
 

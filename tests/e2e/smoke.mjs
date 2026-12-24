@@ -8954,6 +8954,26 @@ async function batchExport() {
     await page.waitForTimeout(1500);
     const docs = await page.evaluate(() => window.__maginetic.docs.length);
     check(r.code === 0 && same(files('open'), ['hero_0.png', 'hero_1.png']) && docs === 0 && !app.process().exitCode, `with the app open, a batch run still runs and the open window isn't sent the file (${r.code}; ${files('open').join(', ')}; ${docs} documents open)`);
+
+    // File › Export › Export as SVG… in the window, one group per layer
+    await page.locator('.welcome .btn.preset').first().click();
+    await page.waitForSelector('.viewport');
+    await drawLine(page, 30, 10);
+    const svgFile = path.join(work, 'dialog.svg');
+    await answerSave(app, svgFile);
+    await page.keyboard.press('Control+Shift+p');
+    await page.locator('.cmdp-input').fill('Export as SVG');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.dialog');
+    await page.locator('.dialog').getByText('One group per layer', { exact: true }).click();
+    await page.locator('.dialog').getByRole('button', { name: 'Export…', exact: true }).click();
+    const text = (await waitForFile(page, svgFile))?.toString('utf8') ?? '';
+    const shown = await page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      return { w: d.width, h: d.height, layers: d.layers.filter((l) => l.visible && !l.reference).map((l) => l.name) };
+    });
+    const groupCount = (text.match(/<g id="/g) ?? []).length;
+    check(text.includes(`viewBox="0 0 ${shown.w} ${shown.h}"`) && groupCount === shown.layers.length && /<rect /.test(text), `File › Export › Export as SVG… writes a group per layer (${groupCount} for ${shown.layers.join(', ')})`);
   } catch (err) {
     check(false, `batch stopped: ${err.message.split('\n')[0]}`);
   } finally {

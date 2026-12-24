@@ -492,24 +492,35 @@ function serveApp() {
 
 let batchEnded = false;
 
-/** Ends a batch run with `code`, once what was printed has gone out. */
+/** Ends a batch run with `code`, once what was printed has gone out (or after 2 s, when there is nowhere it can go). */
 function endBatch(code: number) {
   if (batchEnded) return;
   batchEnded = true;
-  let left = 2;
-  const done = () => {
-    if (--left) return;
+  let exited = false;
+  const exit = () => {
+    if (exited) return;
+    exited = true;
     if (batchProfile) {
       try {
         fs.rmSync(batchProfile, { recursive: true, force: true, maxRetries: 2 });
       } catch {
-        /* files the browser still holds: the system's temp cleanup takes them */
+        /* files the browser still holds: the next batch run removes them */
       }
     }
     app.exit(code);
   };
-  process.stdout.write('', done);
-  process.stderr.write('', done);
+  let left = 2;
+  const done = () => {
+    if (--left <= 0) exit();
+  };
+  setTimeout(exit, 2000);
+  for (const stream of [process.stdout, process.stderr]) {
+    try {
+      stream.write('', done);
+    } catch {
+      done();
+    }
+  }
 }
 
 /**
