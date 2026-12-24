@@ -7,6 +7,7 @@ import { checkerPattern, cloneCanvas, createCanvas } from '../../core/canvas';
 import { createDocument, TAG_COLORS, type Doc, type Frame, type Tag, type TagDir } from '../../core/doc';
 import { uid } from '../../core/events';
 import { applyCel, type Cel } from '../../core/layer';
+import { isSquare, ratioLabel, stretchSlices } from '../../core/pixelratio';
 import { normalMap } from '../../core/normalmap';
 import { imgCanvas } from '../../core/ops';
 import type { Img } from '../../core/pixelscale';
@@ -14,7 +15,7 @@ import { lastPart, settingsFrom } from '../../core/repeatexports';
 import { zipSync } from 'fflate';
 import { encodeAPNG } from '../../io/apng';
 import { encodeGIF } from '../../io/gif';
-import { decodeImage, encodeDocPalettePNG, encodePNG } from '../../io/formats';
+import { decodeImage, encodeDocPalettePNG, encodePNG, stretchCanvas } from '../../io/formats';
 import { indexedExport } from '../../core/indexsync';
 import { godotSpriteFrames } from '../../io/gamedata';
 import { splitByGroup, type SheetSplit } from '../../io/sheetgroups';
@@ -274,14 +275,24 @@ type SheetJob = typeof settings.sheet & {
   base: string;
   /** Indexed Color: the sheet is an 8-bit PNG with the document's palette, every color in its place. */
   indexed?: boolean;
+  /** Apply pixel ratio: each frame stretched as the canvas shows it (Image › Pixel Aspect Ratio). */
+  stretch?: boolean;
 };
 
 const NO_PLAN: SheetPlan = { width: 0, height: 0, frames: [] };
 
 /** The sheet of frames `indices` with tags `tags`, as laid out (`base`) and padded to power-of-two sides when asked (`plan`). */
-function sheetPlan(d: Doc, indices: number[], o: typeof settings.sheet, pixels: (i: number) => ImageData, tags: SheetTag[]): { base: SheetPlan; plan: SheetPlan } {
+function sheetPlan(
+  d: Doc,
+  indices: number[],
+  o: typeof settings.sheet,
+  pixels: (i: number) => ImageData,
+  tags: SheetTag[],
+  fw = d.width,
+  fh = d.height,
+): { base: SheetPlan; plan: SheetPlan } {
   const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale };
-  const base = o.layout === 'packed' ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude, pow2: o.pow2 }) : layoutSheet(indices, d.width, d.height, lay, tags);
+  const base = o.layout === 'packed' ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude, pow2: o.pow2 }) : layoutSheet(indices, fw, fh, lay, tags);
   return { base, plan: o.pow2 ? powerOfTwoPlan(base) : base };
 }
 
@@ -308,9 +319,15 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   if (!choices.some((c) => c.value === valueOf(choice))) choice = { kind: 'all' };
 
   const dlg = new Dialog<boolean>('Export Sprite Sheet', { icon: 'sheet', width: 560 });
-  const frames = renderFrames(d, d.frames.map((_, i) => i));
+  const plainFrames = renderFrames(d, d.frames.map((_, i) => i));
+  // Apply pixel ratio: each frame stretched as the canvas shows it (not kept between exports)
+  let stretch = false;
+  let frames = plainFrames;
   // the packed layout trims and compares the frames' pixels
-  const pixels = pixelReader(frames);
+  let pixels = pixelReader(frames);
+  /** A frame's size on the sheet before scaling: stretched by the pixel ratio when asked. */
+  const frameW = () => d.width * (stretch ? d.pixelRatio.w : 1);
+  const frameH = () => d.height * (stretch ? d.pixelRatio.h : 1);
   const preview = previewBox(520, 200);
   const info = h('div', { class: 'form-hint anim-info' });
   // a second line: which tag each row holds ("Row per tag"), or what packing saved
@@ -331,7 +348,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale };
     // split, every group's sheet must fit, and the first one is shown
     parts = splitting() ? splitByGroup(indices, sheetTags(d), d.tagGroups.map((g) => g.name), docBase) : null;
-    const plans = (parts ?? [{ group: '', name: docBase, indices, tags: sheetTags(d) }]).map((p) => sheetPlan(d, p.indices, o, pixels, p.tags));
+    const plans = (parts ?? [{ group: '', name: docBase, indices, tags: sheetTags(d) }]).map((p) => sheetPlan(d, p.indices, o, pixels, p.tags, frameW(), frameH()));
     const base = plans[0]?.base ?? NO_PLAN;
     plan = plans[0]?.plan ?? NO_PLAN;
     ok = plans.length > 0 && plans.every((p) => sheetFits(p.plan));
@@ -358,13 +375,13 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       preview.show(null);
     }
     const files = (o.data === 'none' ? 'PNG' : o.data === 'godot' ? 'PNG + Godot .tres' : 'PNG + JSON') + (o.normals ? ' + normal map' : '');
-    const fw = d.width * o.scale;
-    const fh = d.height * o.scale;
+    const fw = frameW() * o.scale;
+    const fh = frameH() * o.scale;
     let size = `${plan.width} × ${plan.height} px`;
     if (plan.width !== base.width || plan.height !== base.height) size += ` (padded from ${base.width} × ${base.height})`;
     if (packed) {
       // against the near-square grid of whole frames that the sheet would otherwise be
-      const whole = layoutSheet(indices, d.width, d.height, { ...lay, layout: 'grid', columns: 0 });
+      const whole = layoutSheet(indices, frameW(), frameH(), { ...lay, layout: 'grid', columns: 0 });
       const grid = o.pow2 ? powerOfTwoPlan(whole) : whole;
       const saved = pct(grid.width * grid.height - plan.width * plan.height, grid.width * grid.height);
       size += saved > 0 ? `, ${saved}% smaller than a grid` : saved < 0 ? `, ${-saved}% larger than a grid` : '';
@@ -452,6 +469,23 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     columnsRow,
     packRow,
     row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels'), h('span', { class: 'gap' }), pow2.el),
+    // off at first: an export keeps the document's own pixels unless asked
+    isSquare(d.pixelRatio)
+      ? null
+      : row(
+          '',
+          checkbox(
+            `Apply pixel ratio (${ratioLabel(d.pixelRatio)})`,
+            false,
+            (v) => {
+              stretch = v;
+              frames = v ? new Map([...plainFrames].map(([i, c]) => [i, stretchCanvas(c, d.pixelRatio)])) : plainFrames;
+              pixels = pixelReader(frames);
+              build();
+            },
+            'Stretches each frame the way the canvas shows it (Image › Pixel Aspect Ratio), as hard pixels. The data file gives the stretched sizes.',
+          ).el,
+        ),
     row('Spacing', spacing.el, h('span', { class: 'unit' }, 'px'), h('span', { class: 'gap' }), h('span', { class: 'opt-label' }, 'Border'), border.el, h('span', { class: 'unit' }, 'px')),
     row(
       'Data file',
@@ -488,7 +522,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   if (!(await dlg.open()) || !ok || !sheet) return;
   settings.sheet = { ...o };
   saveSettings();
-  const job: SheetJob = { ...o, frames: frameRef(d, choice), base: docBase, indexed: sheetIndexed && d.colorMode === 'indexed' && !!d.palette?.length };
+  const job: SheetJob = { ...o, frames: frameRef(d, choice), base: docBase, indexed: sheetIndexed && d.colorMode === 'indexed' && !!d.palette?.length, stretch };
   const { indices: chosen, tag } = framesFor(d, choice);
   if (splitting()) {
     const dir = await platform.pickFolder({ title: 'Export Sprite Sheets to Folder' });
@@ -539,8 +573,14 @@ async function exporting(fn: () => Promise<void>) {
  * ('' in the browser, which downloads them as one ZIP). Returns the files written, each sheet before its other files.
  */
 async function writeSpriteSheet(d: Doc, s: SheetJob, chosen: number[], to: { file: { path: string | null; name: string } } | { dir: string }): Promise<Written[]> {
-  const frames = renderFrames(d, chosen);
+  // Apply pixel ratio: the frames stretched as the canvas shows them, with the data file giving the stretched sizes
+  const stretch = !!s.stretch && !isSquare(d.pixelRatio);
+  const plain = renderFrames(d, chosen);
+  const frames = stretch ? new Map([...plain].map(([i, c]) => [i, stretchCanvas(c, d.pixelRatio)])) : plain;
   const pixels = pixelReader(frames);
+  const fw = d.width * (stretch ? d.pixelRatio.w : 1);
+  const fh = d.height * (stretch ? d.pixelRatio.h : 1);
+  const slices = stretch ? stretchSlices(d.slices, d.pixelRatio) : d.slices;
   const indices = s.ignoreEmpty ? framesWithPixels(chosen, pixels) : chosen;
   if (!indices.length) throw new Error('every frame in it is empty');
   const tags = sheetTags(d);
@@ -553,16 +593,16 @@ async function writeSpriteSheet(d: Doc, s: SheetJob, chosen: number[], to: { fil
     // the picked file and the files beside it, or split, files named after the group
     const image = 'file' in to ? to.file : { path: null, name: `${p.name}.png` };
     const beside = (ext: string) => platform.companion(image, ext);
-    const { plan } = sheetPlan(d, p.indices, s, pixels, p.tags);
+    const { plan } = sheetPlan(d, p.indices, s, pixels, p.tags, fw, fh);
     if (!sheetFits(plan)) throw new Error(`${image.name} would be ${plan.width} × ${plan.height} px, too large for one image`);
     const sheet = sheetCanvas(plan, frames, pixels, s);
     out.push({ target: image, data: (s.indexed && encodeDocPalettePNG(d, sheet)) || (await encodePNG(sheet)) });
     if (s.normals) out.push({ target: beside('_n.png'), data: await encodePNG(normalSheet(plan, pixels, s.scale)) });
     if (s.data === 'godot') {
-      const tres = godotSpriteFrames({ image: image.name, regions: godotRegions(plan, d.width, d.height, s.scale), animations: godotAnimations(plan, p.tags, durations) });
+      const tres = godotSpriteFrames({ image: image.name, regions: godotRegions(plan, fw, fh, s.scale), animations: godotAnimations(plan, p.tags, durations) });
       out.push({ target: beside('tres'), data: text(tres) });
     } else if (s.data !== 'none') {
-      const json = sheetData(plan, { image: image.name, format: s.data, frameW: d.width, frameH: d.height, scale: s.scale, durations, tags: p.tags, appVersion, slices: d.slices });
+      const json = sheetData(plan, { image: image.name, format: s.data, frameW: fw, frameH: fh, scale: s.scale, durations, tags: p.tags, appVersion, slices });
       out.push({ target: beside('json'), data: text(JSON.stringify(json, null, 1)) });
     }
   }
@@ -587,7 +627,7 @@ const SHEET_LIMITS = { columns: [0, 999], spacing: [0, 64], border: [0, 64], sca
 
 // Export Sprite Sheet again on save, with the settings it was remembered with.
 registerExportRunner('sheet', async (d, e) => {
-  const defaults: SheetJob = { ...DEFAULT_SETTINGS.sheet, frames: { kind: 'all' }, base: stripExt(d.name) || 'sprite', indexed: false };
+  const defaults: SheetJob = { ...DEFAULT_SETTINGS.sheet, frames: { kind: 'all' }, base: stripExt(d.name) || 'sprite', indexed: false, stretch: false };
   const s = settingsFrom(e.settings, defaults, SHEET_LIMITS, { layout: LAYOUTS.map((l) => l.value), data: ['none', 'hash', 'array', 'godot'] });
   const { indices } = framesAgain(d, e.settings.frames);
   await writeSpriteSheet(d, s, indices, e.folder ? { dir: e.path } : { file: { path: e.path, name: lastPart(e.path) } });
@@ -734,6 +774,10 @@ export async function gifDialog(d: Doc) {
   if (o.format !== 'apng') o.format = 'gif';
   const choices = frameChoices(d);
   let choice: FrameChoice = { kind: 'all' };
+  // Apply pixel ratio: each pixel stretched as the canvas shows it (not kept between exports)
+  let stretch = false;
+  const rw = () => (stretch ? d.pixelRatio.w : 1);
+  const rh = () => (stretch ? d.pixelRatio.h : 1);
   const dlg = new Dialog<boolean>('Export Animation', { icon: 'gif', width: 420 });
   const info = h('div', { class: 'form-hint' });
   const hint = h('div', { class: 'form-hint' });
@@ -759,7 +803,7 @@ export async function gifDialog(d: Doc) {
     const ms = shown.reduce((s, i) => s + d.frames[i].duration, 0);
     // a ping-pong tag plays its middle frames twice, so the file has more frames than the tag
     const how = shown.length !== indices.length ? ` (${indices.length} played ping-pong)` : tag?.dir === 'reverse' ? ' (reversed)' : '';
-    info.textContent = `${d.width * o.scale} × ${d.height * o.scale} px · ${shown.length} frames${how} · ${(ms / 1000).toFixed(2)} s${o.loop ? ', looping' : ''}`;
+    info.textContent = `${d.width * o.scale * rw()} × ${d.height * o.scale * rh()} px · ${shown.length} frames${how} · ${(ms / 1000).toFixed(2)} s${o.loop ? ', looping' : ''}`;
     hint.textContent = FORMAT_HINTS[o.format];
     step = 0;
     tick();
@@ -784,11 +828,18 @@ export async function gifDialog(d: Doc) {
     row('Frames', which.el),
     row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels')),
     row('Loop', loop.el),
-    again.el,
-    preview.el,
-    info,
-    hint,
   );
+  if (!isSquare(d.pixelRatio)) {
+    // off at first: an export keeps the document's own pixels unless asked
+    const ratio = checkbox(
+      `Apply pixel ratio (${ratioLabel(d.pixelRatio)})`,
+      false,
+      (v) => ((stretch = v), update()),
+      'Stretches each pixel the way the canvas shows it (Image › Pixel Aspect Ratio), as hard pixels.',
+    );
+    dlg.add(row('', ratio.el));
+  }
+  dlg.add(again.el, preview.el, info, hint);
   dlg.button('Cancel', false);
   dlg.button('Export…', true, { primary: true });
   update();
@@ -807,7 +858,7 @@ export async function gifDialog(d: Doc) {
     title: apng ? 'Export Animated PNG' : 'Export Animated GIF',
   });
   if (!target) return;
-  const job: AnimJob = { ...o, frames: frameRef(d, choice) };
+  const job: AnimJob = { ...o, frames: frameRef(d, choice), stretch };
   await exporting(async () => {
     const files = await writeAnimation(d, job, indices, tag, target);
     toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} (${fmtBytes(files[0].size)})`, 'ok', 4500);
@@ -816,13 +867,18 @@ export async function gifDialog(d: Doc) {
 }
 
 /** An Export Animation as it repeats on save: the dialog's options and its frames. */
-type AnimJob = typeof settings.gif & { frames: FrameRef };
+type AnimJob = typeof settings.gif & {
+  frames: FrameRef;
+  /** Apply pixel ratio: each pixel stretched as the canvas shows it (Image › Pixel Aspect Ratio). */
+  stretch?: boolean;
+};
 
 /** Writes frames `indices` (played as `tag` plays them) as an animated GIF or PNG to `target`. */
 async function writeAnimation(d: Doc, s: AnimJob, indices: number[], tag: Tag | null, target: { path: string | null; name: string }): Promise<Written[]> {
   const order = playOrder(indices, tag?.dir ?? 'forward');
-  const w = d.width * s.scale;
-  const hh = d.height * s.scale;
+  const stretch = !!s.stretch && !isSquare(d.pixelRatio);
+  const w = d.width * s.scale * (stretch ? d.pixelRatio.w : 1);
+  const hh = d.height * s.scale * (stretch ? d.pixelRatio.h : 1);
   const rendered = renderFrames(d, order);
   const c = createCanvas(w, hh, true);
   c.ctx.imageSmoothingEnabled = false;
@@ -841,7 +897,7 @@ async function writeAnimation(d: Doc, s: AnimJob, indices: number[], tag: Tag | 
 
 // Export Animation again on save, to the file it was remembered with.
 registerExportRunner('animation', async (d, e) => {
-  const defaults: AnimJob = { ...DEFAULT_SETTINGS.gif, frames: { kind: 'all' } };
+  const defaults: AnimJob = { ...DEFAULT_SETTINGS.gif, frames: { kind: 'all' }, stretch: false };
   const s = settingsFrom(e.settings, defaults, { scale: [1, 10] }, { format: ['gif', 'apng'] });
   const { indices, tag } = framesAgain(d, e.settings.frames);
   await writeAnimation(d, s, indices, tag, { path: e.path, name: lastPart(e.path) });

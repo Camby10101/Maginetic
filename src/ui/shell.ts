@@ -9,6 +9,7 @@ import { saveSettings, settings } from '../app/settings';
 import { runCommand } from '../app/commands';
 import { decodeImage } from '../io/formats';
 import { readNumber } from '../core/numexpr';
+import { isSquare, ratioLabel } from '../core/pixelratio';
 import { baseName, extOf, isElectron, platform } from '../platform';
 import { CanvasView } from '../view/view';
 import { Rulers } from '../view/rulers';
@@ -372,6 +373,8 @@ class StatusBar {
     this.size.textContent = d ? `${d.width} × ${d.height} px` : 'No document';
     const mode = d ? modeLabel(d) : '';
     if (mode) this.size.textContent += ` · ${mode}`;
+    // non-square pixels: the size stays in document pixels, with the ratio they show at
+    if (d && !isSquare(d.pixelRatio)) this.size.textContent += ` · ${ratioLabel(d.pixelRatio)} pixels`;
     this.updateSel();
   }
 

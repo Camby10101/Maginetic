@@ -85,6 +85,7 @@ import { copy, cut, newDocumentFromSelection, paste, pasteNewDocument, placeImag
 import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
 import { colorPickerItems, colorWheelCommands } from './colorwheel';
 import { colorModeCommands, colorModeItems } from './colormode';
+import { pixelRatioCommands, pixelRatioItems } from './pixelratiocmds';
 import { livePaletteCommands } from './livepalette';
 import { defineCommands, item, type Command } from './commands';
 import { closeAll, closeDoc, openDialog, openPath, revertDoc, saveDoc } from './files';
@@ -888,6 +889,7 @@ export function registerCommands() {
   list.push(...tagGroupCommands());
   list.push(...exportCommands());
   list.push(...celLinkCommands());
+  list.push(...pixelRatioCommands());
 
   defineCommands(list);
 }
@@ -1037,6 +1039,7 @@ export const MENUS: MenuDef[] = [
       item('image.size'),
       item('image.canvasSize'),
       item('image.restorePixelSize'),
+      { label: 'Pixel Aspect Ratio', icon: 'grid', submenu: () => pixelRatioItems() },
       {
         label: 'Image Rotation',
         submenu: () => [item('image.rotate180'), item('image.rotateCW'), item('image.rotateCCW'), item('image.rotateAny'), sep, item('image.flipH'), item('image.flipV')],

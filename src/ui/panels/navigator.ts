@@ -16,7 +16,8 @@ export class NavigatorPanel implements PanelContent {
   private zoomSlider: Slider;
   private zoomLabel: HTMLSpanElement;
   private timer = 0;
-  private box = { x: 0, y: 0, s: 1 };
+  /** Where the thumbnail sits, and CSS pixels a document pixel takes across and down (the pixel ratio stretches one). */
+  private box = { x: 0, y: 0, sx: 1, sy: 1 };
 
   constructor(private app: App) {
     this.canvas = h('canvas', { class: 'nav-canvas' });
@@ -40,8 +41,8 @@ export class NavigatorPanel implements PanelContent {
       e.preventDefault();
       const go = (ev: PointerEvent) => {
         const r = this.canvas.getBoundingClientRect();
-        const x = (ev.clientX - r.left - this.box.x) / this.box.s;
-        const y = (ev.clientY - r.top - this.box.y) / this.box.s;
+        const x = (ev.clientX - r.left - this.box.x) / this.box.sx;
+        const y = (ev.clientY - r.top - this.box.y) / this.box.sy;
         app.view.centerOn(x, y);
       };
       go(e);
@@ -87,28 +88,33 @@ export class NavigatorPanel implements PanelContent {
       this.zoomLabel.textContent = '–';
       return;
     }
-    const s = Math.min((W - 8) / doc.width, (H - 8) / doc.height);
-    const dw = doc.width * s;
-    const dh = doc.height * s;
+    // each pixel stretched by the document's pixel ratio, as on the canvas
+    const rw = doc.pixelRatio.w;
+    const rh = doc.pixelRatio.h;
+    const s = Math.min((W - 8) / (doc.width * rw), (H - 8) / (doc.height * rh));
+    const sx = s * rw;
+    const sy = s * rh;
+    const dw = doc.width * sx;
+    const dh = doc.height * sy;
     const ox = Math.round((W - dw) / 2);
     const oy = Math.round((H - dh) / 2);
-    this.box = { x: ox, y: oy, s };
+    this.box = { x: ox, y: oy, sx, sy };
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = checkerPattern(ctx, 4, cssVar('--c-checker-a') || '#ccc', cssVar('--c-checker-b') || '#fff');
     ctx.fillRect(ox, oy, dw, dh);
     if (doc.compositor.isDirty) doc.compositor.render();
     // while the picture changes, skip the mipmaps 'high' rebuilds for the whole image; tidy up once idle
-    const fast = s < 1 && view.busy;
-    ctx.imageSmoothingEnabled = s < 1;
+    const fast = Math.min(sx, sy) < 1 && view.busy;
+    ctx.imageSmoothingEnabled = Math.min(sx, sy) < 1;
     ctx.imageSmoothingQuality = fast ? 'low' : 'high';
     ctx.drawImage(doc.compositor.canvas, ox, oy, dw, dh);
     if (fast) this.drawSoon(400);
     // visible area
     const v = view.visibleDocRect();
-    const x0 = clamp(ox + v.x * s, ox, ox + dw);
-    const y0 = clamp(oy + v.y * s, oy, oy + dh);
-    const x1 = clamp(ox + (v.x + v.w) * s, ox, ox + dw);
-    const y1 = clamp(oy + (v.y + v.h) * s, oy, oy + dh);
+    const x0 = clamp(ox + v.x * sx, ox, ox + dw);
+    const y0 = clamp(oy + v.y * sy, oy, oy + dh);
+    const x1 = clamp(ox + (v.x + v.w) * sx, ox, ox + dw);
+    const y1 = clamp(oy + (v.y + v.h) * sy, oy, oy + dh);
     ctx.lineWidth = 2;
     ctx.strokeStyle = cssVar('--c-accent') || '#ffb23f';
     ctx.strokeRect(Math.round(x0) + 1, Math.round(y0) + 1, Math.max(2, Math.round(x1 - x0) - 2), Math.max(2, Math.round(y1 - y0) - 2));

@@ -9,6 +9,7 @@ import { renderAlone } from '../core/groupops';
 import { ancestorsOf, childrenOf, clipBase, depthOf, normalizeTree } from '../core/groups';
 import { applyCel, celOf, emptyCel, GroupLayer, isGroup, isRaster, RasterLayer, type BlendMode, type Cel, type Layer } from '../core/layer';
 import { validSlices } from '../core/slices';
+import { isSquare, readPixelRatio } from '../core/pixelratio';
 import {
   ASE_BLEND_MODES,
   celOpacityFromByte,
@@ -60,6 +61,7 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
   }
   const warnings = new Set(ase.warnings);
   const doc = new Doc(name, ase.width, ase.height);
+  if (ase.pixelRatio) doc.pixelRatio = readPixelRatio(ase.pixelRatio.w, ase.pixelRatio.h);
 
   const frames: Frame[] = ase.frames.map((f) => ({ id: uid('F'), duration: clamp(Math.round(f.duration || 100), 10, 65_000) }));
   if (!frames.length) frames.push({ id: uid('F'), duration: 100 });
@@ -389,6 +391,7 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
     slices: doc.slices.map(({ name, color, keys }) => ({ name, color, keys })),
     palette: indexed?.palette ?? palette.slice(0, 256),
     grid: o.grid,
+    ...(isSquare(doc.pixelRatio) ? {} : { pixelRatio: { w: doc.pixelRatio.w, h: doc.pixelRatio.h } }),
     tilesets,
     indexed: indexed ? { transparent: indexed.transparent } : undefined,
     grayscale: !indexed && doc.colorMode === 'grayscale',

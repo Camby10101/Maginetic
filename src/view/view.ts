@@ -12,6 +12,7 @@ import { isRaster } from '../core/layer';
 import { clamp, union, type Rect } from '../core/geom';
 import { onionFrames } from '../core/onion';
 import { isoGridLines } from '../core/snap';
+import { fitZoom, SQUARE_PIXELS, type PixelRatio } from '../core/pixelratio';
 import { symmetryAxes } from '../core/symmetry';
 import { LUMA_MATRIX, matrixPrim, svgFilter } from '../core/svgfilters';
 import type { ToolPointer } from '../tools/tool';
@@ -161,6 +162,7 @@ export class CanvasView {
     app.onDoc('slices', () => this.requestOverlay());
     app.onDoc('frame', () => this.requestOverlay());
     app.onDoc('guides', () => this.requestOverlay());
+    app.onDoc('pixelRatio', (was) => this.ratioChanged(was));
     app.onDoc('resize', () => {
       this.clampPan();
       this.requestAll();
@@ -377,6 +379,21 @@ export class CanvasView {
     return this.doc?.view.zoom ?? 1;
   }
 
+  /** How each document pixel shows (Image › Pixel Aspect Ratio): 2:1 is twice as wide as tall. */
+  get ratio(): PixelRatio {
+    return this.doc?.pixelRatio ?? SQUARE_PIXELS;
+  }
+
+  /** Screen pixels a document pixel takes across: the zoom stretched by the pixel ratio. Everything drawn uses it. */
+  get zx() {
+    return this.zoom * this.ratio.w;
+  }
+
+  /** Screen pixels a document pixel takes down. */
+  get zy() {
+    return this.zoom * this.ratio.h;
+  }
+
   /** Pan snapped to whole device pixels so pixels stay crisp. */
   private get panX() {
     return this.doc ? Math.round(this.doc.view.panX * this.dpr) / this.dpr : 0;
@@ -386,17 +403,28 @@ export class CanvasView {
   }
 
   toScreen(x: number, y: number) {
-    return { x: x * this.zoom + this.panX, y: y * this.zoom + this.panY };
+    return { x: x * this.zx + this.panX, y: y * this.zy + this.panY };
   }
 
   toDoc(sx: number, sy: number) {
-    return { x: (sx - this.panX) / this.zoom, y: (sy - this.panY) / this.zoom };
+    return { x: (sx - this.panX) / this.zx, y: (sy - this.panY) / this.zy };
   }
 
   /** Converts a viewport rectangle in doc units to CSS pixels. */
   docRectToScreen(r: { x: number; y: number; w: number; h: number }) {
     const p = this.toScreen(r.x, r.y);
-    return { x: p.x, y: p.y, w: r.w * this.zoom, h: r.h * this.zoom };
+    return { x: p.x, y: p.y, w: r.w * this.zx, h: r.h * this.zy };
+  }
+
+  /**
+   * A path in document pixels, moved by (dx, dy), as a path in CSS pixels on screen. Stroke it with no scale set:
+   * its lines then keep one even width whatever the pixel ratio (a scaled context would draw them thicker one way).
+   */
+  docPathToScreen(path: Path2D, dx = 0, dy = 0): Path2D {
+    const o = this.toScreen(dx, dy);
+    const out = new Path2D();
+    out.addPath(path, new DOMMatrix([this.zx, 0, 0, this.zy, o.x, o.y]));
+    return out;
   }
 
   /** Visible part of the document in doc coordinates. */
@@ -413,11 +441,12 @@ export class CanvasView {
     if (!d) return;
     z = clamp(z, MIN_ZOOM, MAX_ZOOM);
     const v = d.view;
-    const px = (sx - v.panX) / v.zoom;
-    const py = (sy - v.panY) / v.zoom;
+    const { w: rw, h: rh } = d.pixelRatio;
+    const px = (sx - v.panX) / (v.zoom * rw);
+    const py = (sy - v.panY) / (v.zoom * rh);
     v.zoom = z;
-    v.panX = sx - px * z;
-    v.panY = sy - py * z;
+    v.panX = sx - px * z * rw;
+    v.panY = sy - py * z * rh;
     this.clampPan();
     this.changed();
   }
@@ -434,13 +463,12 @@ export class CanvasView {
     const d = this.doc;
     if (!d) return;
     const pad = 40;
-    let z = Math.min((this.w - pad * 2) / d.width, (this.h - pad * 2) / d.height);
-    // Small pixel art fits at a whole-number zoom so every pixel is the same size.
-    if (z >= 1) z = Math.max(1, Math.floor(z));
-    z = clamp(z, MIN_ZOOM, MAX_ZOOM);
+    // Small pixel art fits at a whole-number zoom so every pixel is the same size (stretched by the pixel ratio).
+    const r = d.pixelRatio;
+    const z = clamp(fitZoom(d.width, d.height, r, this.w - pad * 2, this.h - pad * 2), MIN_ZOOM, MAX_ZOOM);
     d.view.zoom = z;
-    d.view.panX = Math.round((this.w - d.width * z) / 2);
-    d.view.panY = Math.round((this.h - d.height * z) / 2);
+    d.view.panX = Math.round((this.w - d.width * z * r.w) / 2);
+    d.view.panY = Math.round((this.h - d.height * z * r.h) / 2);
     d.view.initialized = true;
     this.lastFit = { doc: d, zoom: d.view.zoom, panX: d.view.panX, panY: d.view.panY };
     this.changed();
@@ -450,12 +478,11 @@ export class CanvasView {
   fitTiles() {
     const d = this.doc;
     if (!d) return;
-    let z = Math.min(this.w / (d.width * 2), this.h / (d.height * 2));
-    if (z >= 1) z = Math.max(1, Math.floor(z));
-    z = clamp(z, MIN_ZOOM, MAX_ZOOM);
+    const r = d.pixelRatio;
+    const z = clamp(fitZoom(d.width * 2, d.height * 2, r, this.w, this.h), MIN_ZOOM, MAX_ZOOM);
     d.view.zoom = z;
-    d.view.panX = Math.round((this.w - d.width * z) / 2);
-    d.view.panY = Math.round((this.h - d.height * z) / 2);
+    d.view.panX = Math.round((this.w - d.width * z * r.w) / 2);
+    d.view.panY = Math.round((this.h - d.height * z * r.h) / 2);
     this.changed();
   }
 
@@ -480,18 +507,36 @@ export class CanvasView {
   centerOn(x: number, y: number) {
     const d = this.doc;
     if (!d) return;
-    d.view.panX = this.w / 2 - x * d.view.zoom;
-    d.view.panY = this.h / 2 - y * d.view.zoom;
+    d.view.panX = this.w / 2 - x * this.zx;
+    d.view.panY = this.h / 2 - y * this.zy;
     this.clampPan();
     this.changed();
+  }
+
+  /**
+   * After the pixel ratio changes: a view still showing its fit fits again; otherwise the document point at the
+   * middle of the view stays there, at the same zoom.
+   */
+  private ratioChanged(was: PixelRatio) {
+    const d = this.doc;
+    if (!d) return;
+    const v = d.view;
+    const f = this.lastFit;
+    if (f?.doc === d && v.zoom === f.zoom && v.panX === f.panX && v.panY === f.panY) {
+      this.fit();
+      return;
+    }
+    const cx = (this.w / 2 - v.panX) / (v.zoom * was.w);
+    const cy = (this.h / 2 - v.panY) / (v.zoom * was.h);
+    this.centerOn(cx, cy);
   }
 
   private clampPan() {
     const d = this.doc;
     if (!d) return;
     const v = d.view;
-    const dw = d.width * v.zoom;
-    const dh = d.height * v.zoom;
+    const dw = d.width * v.zoom * d.pixelRatio.w;
+    const dh = d.height * v.zoom * d.pixelRatio.h;
     const keep = 48;
     v.panX = clamp(v.panX, keep - dw, this.w - keep);
     v.panY = clamp(v.panY, keep - dh, this.h - keep);
@@ -604,11 +649,13 @@ export class CanvasView {
     const d = this.doc;
     if (!d) return;
     const dpr = this.dpr;
-    const z = d.view.zoom * dpr;
+    // device pixels a document pixel takes across (zx) and down (zy): the zoom stretched by the pixel ratio
+    const zx = this.zx * dpr;
+    const zy = this.zy * dpr;
     const ox = Math.round(this.panX * dpr);
     const oy = Math.round(this.panY * dpr);
-    const x1 = Math.round(ox + d.width * z);
-    const y1 = Math.round(oy + d.height * z);
+    const x1 = Math.round(ox + d.width * zx);
+    const y1 = Math.round(oy + d.height * zy);
     const s = Math.max(1, Math.round(dpr));
 
     // hard pixel drop shadow (to the lower right on screen, also when the view is flipped)
@@ -632,30 +679,32 @@ export class CanvasView {
 
     // the composite, only the visible part (as the value or silhouette check shows it, when one is on)
     const pic = this.checkedComposite(d) ?? d.compositor.canvas;
-    const vx0 = clamp(Math.floor(-ox / z), 0, d.width);
-    const vy0 = clamp(Math.floor(-oy / z), 0, d.height);
-    const vx1 = clamp(Math.ceil((W - ox) / z), 0, d.width);
-    const vy1 = clamp(Math.ceil((H - oy) / z), 0, d.height);
+    const vx0 = clamp(Math.floor(-ox / zx), 0, d.width);
+    const vy0 = clamp(Math.floor(-oy / zy), 0, d.height);
+    const vx1 = clamp(Math.ceil((W - ox) / zx), 0, d.width);
+    const vy1 = clamp(Math.ceil((H - oy) / zy), 0, d.height);
+    // shrinking along either axis smooths the picture; enlarging keeps pixels sharp
+    const smooth = Math.min(zx, zy) < 1;
     if (vx1 > vx0 && vy1 > vy0) {
-      const fast = z < 1 && this.busy;
-      ctx.imageSmoothingEnabled = z < 1;
+      const fast = smooth && this.busy;
+      ctx.imageSmoothingEnabled = smooth;
       ctx.imageSmoothingQuality = fast ? 'low' : 'high';
       if (fast) this.redrawWhenIdle();
       ctx.drawImage(
         pic,
         vx0, vy0, vx1 - vx0, vy1 - vy0,
-        ox + vx0 * z, oy + vy0 * z, (vx1 - vx0) * z, (vy1 - vy0) * z,
+        ox + vx0 * zx, oy + vy0 * zy, (vx1 - vx0) * zx, (vy1 - vy0) * zy,
       );
       // onion skin: the neighbouring frames, faint and tinted, behind the current frame's own drawing
       const onion = this.onionLayer(d);
-      if (onion) ctx.drawImage(onion, vx0, vy0, vx1 - vx0, vy1 - vy0, ox + vx0 * z, oy + vy0 * z, (vx1 - vx0) * z, (vy1 - vy0) * z);
+      if (onion) ctx.drawImage(onion, vx0, vy0, vx1 - vx0, vy1 - vy0, ox + vx0 * zx, oy + vy0 * zy, (vx1 - vx0) * zx, (vy1 - vy0) * zy);
     }
 
     // tile preview: the image repeated all around, to check that its edges meet without seams
     if (d.view.tilePreview) {
-      const tw = d.width * z;
-      const th = d.height * z;
-      ctx.imageSmoothingEnabled = z < 1;
+      const tw = d.width * zx;
+      const th = d.height * zy;
+      ctx.imageSmoothingEnabled = smooth;
       for (let j = -1; j <= 1; j++) {
         for (let i = -1; i <= 1; i++) {
           if (!i && !j) continue;
@@ -673,8 +722,8 @@ export class CanvasView {
     // pixel grid
     if (settings.pixelGrid && d.view.zoom >= settings.pixelGridMinZoom) {
       ctx.fillStyle = 'rgba(128,128,128,0.32)';
-      for (let x = vx0; x <= vx1; x++) ctx.fillRect(Math.round(ox + x * z), Math.max(0, oy), 1, Math.min(H, y1) - Math.max(0, oy));
-      for (let y = vy0; y <= vy1; y++) ctx.fillRect(Math.max(0, ox), Math.round(oy + y * z), Math.min(W, x1) - Math.max(0, ox), 1);
+      for (let x = vx0; x <= vx1; x++) ctx.fillRect(Math.round(ox + x * zx), Math.max(0, oy), 1, Math.min(H, y1) - Math.max(0, oy));
+      for (let y = vy0; y <= vy1; y++) ctx.fillRect(Math.max(0, ox), Math.round(oy + y * zy), Math.min(W, x1) - Math.max(0, ox), 1);
     }
 
     // tile grid (pixel art): squares, or a diamond in every tile for isometric tiles
@@ -683,16 +732,16 @@ export class CanvasView {
       ctx.fillStyle = this.colors.accent;
       const tw = settings.tileW;
       const th = settings.tileH;
-      if (settings.tileIso) this.drawIsoGrid(ctx, ox, oy, z, s, vx0, vy0, vx1, vy1);
+      if (settings.tileIso) this.drawIsoGrid(ctx, ox, oy, zx, zy, s, vx0, vy0, vx1, vy1);
       else {
-        for (let x = Math.ceil(vx0 / tw) * tw; x <= vx1; x += tw) ctx.fillRect(Math.round(ox + x * z), Math.max(0, oy), s, Math.min(H, y1) - Math.max(0, oy));
-        for (let y = Math.ceil(vy0 / th) * th; y <= vy1; y += th) ctx.fillRect(Math.max(0, ox), Math.round(oy + y * z), Math.min(W, x1) - Math.max(0, ox), s);
+        for (let x = Math.ceil(vx0 / tw) * tw; x <= vx1; x += tw) ctx.fillRect(Math.round(ox + x * zx), Math.max(0, oy), s, Math.min(H, y1) - Math.max(0, oy));
+        for (let y = Math.ceil(vy0 / th) * th; y <= vy1; y += th) ctx.fillRect(Math.max(0, ox), Math.round(oy + y * zy), Math.min(W, x1) - Math.max(0, ox), s);
       }
       ctx.globalAlpha = 1;
     }
 
     // the active tilemap layer's cells
-    drawTilemapGrid(ctx, d, { ox, oy, x1, y1, z, s, vx0, vy0, vx1, vy1, W, H, color: this.colors.accent });
+    drawTilemapGrid(ctx, d, { ox, oy, x1, y1, zx, zy, s, vx0, vy0, vx1, vy1, W, H, color: this.colors.accent });
 
     // document border
     ctx.strokeStyle = this.colors.border;
@@ -702,20 +751,21 @@ export class CanvasView {
 
   /**
    * The isometric tile grid over the visible part (x0, y0)–(x1, y1) of the canvas: a diamond of
-   * tileW × tileH in every tile. ctx is in device pixels with the canvas at (ox, oy), z device pixels a pixel.
+   * tileW × tileH in every tile. ctx is in device pixels with the canvas at (ox, oy), a pixel zx device pixels across
+   * and zy down.
    */
-  private drawIsoGrid(ctx: Ctx, ox: number, oy: number, z: number, s: number, x0: number, y0: number, x1: number, y1: number) {
+  private drawIsoGrid(ctx: Ctx, ox: number, oy: number, zx: number, zy: number, s: number, x0: number, y0: number, x1: number, y1: number) {
     const tw = settings.tileW;
     const th = settings.tileH;
     // lines closer than a few device pixels would only wash the picture over
-    if ((z * tw * th) / Math.hypot(tw, th) < 3) return;
+    if ((Math.min(zx, zy) * tw * th) / Math.hypot(tw, th) < 3) return;
     ctx.save();
     ctx.strokeStyle = this.colors.accent;
     ctx.lineWidth = s;
     ctx.beginPath();
     for (const [ax, ay, bx, by] of isoGridLines(x0, y0, x1, y1, tw, th)) {
-      ctx.moveTo(ox + ax * z, oy + ay * z);
-      ctx.lineTo(ox + bx * z, oy + by * z);
+      ctx.moveTo(ox + ax * zx, oy + ay * zy);
+      ctx.lineTo(ox + bx * zx, oy + by * zy);
     }
     ctx.stroke();
     ctx.restore();
@@ -834,16 +884,18 @@ export class CanvasView {
   }
 
   private drawAnts(ctx: Ctx, d: Doc) {
-    const path = d.selection.outline();
-    const z = d.view.zoom * this.dpr;
+    // the outline in device pixels, so its line keeps one even width whatever the pixel ratio
+    const dpr = this.dpr;
+    const path = new Path2D();
+    path.addPath(d.selection.outline(), new DOMMatrix([this.zx * dpr, 0, 0, this.zy * dpr, Math.round(this.panX * dpr), Math.round(this.panY * dpr)]));
     ctx.save();
-    ctx.setTransform(z, 0, 0, z, Math.round(this.panX * this.dpr) + 0.5, Math.round(this.panY * this.dpr) + 0.5);
-    ctx.lineWidth = 1 / z;
+    ctx.setTransform(1, 0, 0, 1, 0.5, 0.5);
+    ctx.lineWidth = 1;
     ctx.strokeStyle = '#ffffff';
     ctx.stroke(path);
     ctx.strokeStyle = '#000000';
-    ctx.setLineDash([4 / z, 4 / z]);
-    ctx.lineDashOffset = -this.antsPhase / z;
+    ctx.setLineDash([4, 4]);
+    ctx.lineDashOffset = -this.antsPhase;
     ctx.stroke(path);
     ctx.restore();
   }
@@ -890,7 +942,8 @@ export class CanvasView {
   private drawBrushCursor(ctx: Ctx) {
     const tool = this.app.tool;
     const size = tool.brushSize();
-    const z = this.zoom;
+    const zx = this.zx;
+    const zy = this.zy;
     const { x, y } = this.pointer;
     ctx.save();
     ctx.lineWidth = 1;
@@ -898,7 +951,7 @@ export class CanvasView {
     if (stamp) {
       // a custom brush: the box it fills
       const s = this.toScreen(stamp.x, stamp.y);
-      const r = { x: Math.round(s.x) + 0.5, y: Math.round(s.y) + 0.5, w: Math.round(stamp.w * z), h: Math.round(stamp.h * z) };
+      const r = { x: Math.round(s.x) + 0.5, y: Math.round(s.y) + 0.5, w: Math.round(stamp.w * zx), h: Math.round(stamp.h * zy) };
       ctx.strokeStyle = 'rgba(0,0,0,0.85)';
       ctx.strokeRect(r.x - 1, r.y - 1, r.w + 2, r.h + 2);
       ctx.strokeStyle = 'rgba(255,255,255,0.95)';
@@ -908,14 +961,14 @@ export class CanvasView {
       const px = Math.floor(x) - Math.floor((n - 1) / 2);
       const py = Math.floor(y) - Math.floor((n - 1) / 2);
       const s = this.toScreen(px, py);
-      const r = { x: Math.round(s.x) + 0.5, y: Math.round(s.y) + 0.5, w: Math.round(n * z), h: Math.round(n * z) };
+      const r = { x: Math.round(s.x) + 0.5, y: Math.round(s.y) + 0.5, w: Math.round(n * zx), h: Math.round(n * zy) };
       const edges = tool.brushEdges();
       if (edges) {
         // a shaped tip (round, plus, line…): the outline of its pixels, dark under light
         const path = new Path2D();
         for (const [x0, y0, x1, y1] of edges) {
-          path.moveTo(r.x + Math.round(x0 * z), r.y + Math.round(y0 * z));
-          path.lineTo(r.x + Math.round(x1 * z), r.y + Math.round(y1 * z));
+          path.moveTo(r.x + Math.round(x0 * zx), r.y + Math.round(y0 * zy));
+          path.lineTo(r.x + Math.round(x1 * zx), r.y + Math.round(y1 * zy));
         }
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(0,0,0,0.85)';
@@ -931,14 +984,17 @@ export class CanvasView {
       }
     } else {
       const s = this.toScreen(x, y);
-      const r = (size * z) / 2;
+      // a round brush shows as an ellipse when pixels aren't square
+      const rx = (size * zx) / 2;
+      const ry = (size * zy) / 2;
+      const r = Math.min(rx, ry);
       if (r >= 3) {
         ctx.beginPath();
-        ctx.arc(s.x, s.y, r + 0.5, 0, Math.PI * 2);
+        ctx.ellipse(s.x, s.y, rx + 0.5, ry + 0.5, 0, 0, Math.PI * 2);
         ctx.strokeStyle = 'rgba(0,0,0,0.8)';
         ctx.stroke();
         ctx.beginPath();
-        ctx.arc(s.x, s.y, Math.max(0.5, r - 0.5), 0, Math.PI * 2);
+        ctx.ellipse(s.x, s.y, Math.max(0.5, rx - 0.5), Math.max(0.5, ry - 0.5), 0, 0, Math.PI * 2);
         ctx.strokeStyle = 'rgba(255,255,255,0.9)';
         ctx.stroke();
       }

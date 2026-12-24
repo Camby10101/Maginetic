@@ -267,7 +267,8 @@ export class TextTool extends Tool {
     const a = this.area;
     if (!e || !a) return;
     const s = e.layer.text!;
-    const z = this.view.zoom;
+    // sized by the height a pixel shows at, then stretched across to the pixel ratio's width
+    const z = this.view.zy;
     const L = layoutText(s);
     const left = s.align === 'left' ? e.anchor.x : s.align === 'center' ? e.anchor.x - L.width / 2 : e.anchor.x - L.width;
     const p = this.view.toScreen(left, e.anchor.y);
@@ -277,10 +278,13 @@ export class TextTool extends Tool {
     a.style.textAlign = s.align;
     a.style.left = `${Math.round(p.x) - 2}px`;
     a.style.top = `${Math.round(p.y)}px`;
+    const stretch = this.view.zx / z;
+    a.style.transformOrigin = '0 0';
+    a.style.transform = stretch === 1 ? '' : `scaleX(${stretch})`;
     a.style.width = `${Math.ceil(L.width * z) + Math.max(12, s.size * z * 0.6)}px`;
     a.style.height = `${Math.ceil(L.height * z) + 2}px`;
     if (s.align !== 'left') {
-      const extra = Math.max(12, s.size * z * 0.6);
+      const extra = Math.max(12, s.size * z * 0.6) * stretch;
       a.style.left = `${Math.round(p.x) - 2 - (s.align === 'center' ? extra / 2 : extra)}px`;
     }
   }

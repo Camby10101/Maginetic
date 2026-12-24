@@ -32,6 +32,7 @@ import { indexedExport } from '../core/indexsync';
 import { readExports, type RememberedExport } from '../core/repeatexports';
 import { validSlices, type Slice } from '../core/slices';
 import { guidesJSON, validGuides, type Guide } from '../core/guides';
+import { isSquare, readPixelRatio, type PixelRatio } from '../core/pixelratio';
 import { isAseprite } from './aseprite';
 import { decodeQOI, encodeQOI, isQOI } from './qoi';
 import { openMgnTiles, saveMgnTiles, type MgnTilemap } from './tilemaps';
@@ -182,6 +183,8 @@ interface MgnDoc {
   tagGroups?: { name: string; color: string; folded?: boolean }[];
   /** Exports run again each time the document is saved, with their settings and where they write (0.8). */
   exports?: RememberedExport[];
+  /** How each pixel shows (0.8.0): 2:1 twice as wide as tall. Left out for square pixels. */
+  pixelRatio?: PixelRatio;
 }
 
 /** FNV-1a, to spot frames whose pixels are identical. */
@@ -282,6 +285,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
   else if (doc.colorMode === 'indexed' && doc.palette?.length) meta.colorMode = 'indexed';
   if (doc.transparentIndex !== null) meta.transparentIndex = doc.transparentIndex;
   if (doc.guides.length) meta.guides = guidesJSON(doc.guides);
+  if (!isSquare(doc.pixelRatio)) meta.pixelRatio = { w: doc.pixelRatio.w, h: doc.pixelRatio.h };
   if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
   if (doc.lighting) meta.lighting = lightingToJSON(doc.lighting, doc.layers.map((l) => l.id));
   if (doc.tagGroups.length) {
@@ -322,6 +326,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
   if (meta.format !== 'maginetic') throw new Error('This file is not a Maginetic document.');
   const doc = new Doc(name, meta.width, meta.height);
   doc.ppi = meta.ppi || 72;
+  doc.pixelRatio = readPixelRatio(meta.pixelRatio?.w, meta.pixelRatio?.h);
   if (Array.isArray(meta.palette)) {
     const pal = meta.palette.filter((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)).slice(0, 256);
     doc.palette = pal.length ? pal : null;
@@ -640,6 +645,7 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
     warnings.push(`PSD files have no frames, so only frame ${doc.frameIndex + 1} of ${doc.frames.length} was saved. Keep a .mgn copy for the animation.`);
   }
   if (doc.layers.some((l) => isRaster(l) && l.tilemap)) warnings.push('PSD files have no tilemaps, so tilemap layers were saved as ordinary pixel layers. Keep a .mgn copy for the tiles.');
+  if (!isSquare(doc.pixelRatio)) warnings.push('PSD files have no pixel aspect ratio, so the pixels open square. Keep a .mgn or Aseprite copy for the ratio.');
   const children: PsdLayer[] = [];
   // groups become PSD folders: each layer goes in its group's list (a group's layers come before the group itself)
   const lists = new Map<GroupLayer | null, PsdLayer[]>([[null, children]]);
@@ -863,14 +869,25 @@ export interface ExportOptions {
   matte: string;
   colors: number;
   dither: Dither;
+  /** Stretches each pixel by the document's pixel ratio first (Image › Pixel Aspect Ratio), as hard pixels. */
+  ratio?: boolean;
+}
+
+/** A canvas with each pixel stretched to `r.w` × `r.h`, as hard pixels (nearest neighbour). */
+export function stretchCanvas(src: HTMLCanvasElement, r: PixelRatio): HTMLCanvasElement {
+  if (isSquare(r)) return src;
+  const c = createCanvas(src.width * r.w, src.height * r.h);
+  c.ctx.imageSmoothingEnabled = false;
+  c.ctx.drawImage(src, 0, 0, c.canvas.width, c.canvas.height);
+  return c.canvas;
 }
 
 /** Renders the flattened document at the export size. */
-export function exportCanvas(doc: Doc, o: Pick<ExportOptions, 'scale' | 'smooth'>): HTMLCanvasElement {
-  const flat = flattenToCanvas(doc);
+export function exportCanvas(doc: Doc, o: Pick<ExportOptions, 'scale' | 'smooth' | 'ratio'>): HTMLCanvasElement {
+  const flat = o.ratio ? stretchCanvas(flattenToCanvas(doc), doc.pixelRatio) : flattenToCanvas(doc);
   if (o.scale === 1) return flat;
-  const w = Math.max(1, Math.round(doc.width * o.scale));
-  const h = Math.max(1, Math.round(doc.height * o.scale));
+  const w = Math.max(1, Math.round(flat.width * o.scale));
+  const h = Math.max(1, Math.round(flat.height * o.scale));
   const c = createCanvas(w, h);
   c.ctx.imageSmoothingEnabled = o.smooth;
   c.ctx.imageSmoothingQuality = 'high';
