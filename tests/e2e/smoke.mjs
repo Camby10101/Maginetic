@@ -36,9 +36,10 @@
 //      and an animated brush defined from frames and stamped across frames, all kept after a restart.
 //   14. Linked cels: three frames linked from the timeline, a pixel painted on one showing on all (undo, redo), Unlink
 //      Cel, a linked cel growing past its edge, Link New Frames, frames deleted, reversed, inserted and moved inside a
-//      link, Free Transform, a filter on all frames and cel opacity on a linked cel, frames and cels copied and pasted
-//      in the timeline (and pixels outside it), cels dragged to other frames and layers, frames copied by Alt+drag,
-//      images dropped on the timeline, the onion skin options, and Aseprite and .mgn round trips.
+//      link, Free Transform, a filter on all frames and cel opacity on a linked cel, frames and cels copied, cut and
+//      pasted in the timeline (and pixels outside it, the last copy winning, even from another app), cels dragged to
+//      other frames and layers, frames and cels copied by dragging with Alt or Ctrl, images dropped on the timeline,
+//      the onion skin options, and Aseprite and .mgn round trips.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes` or `... linked` runs
@@ -5065,8 +5066,9 @@ async function linkedCels() {
     });
 
     await part('a .mgn round trip', async () => {
-      // Aseprite files don't keep Link New Frames (see the report), so it is turned on again for the .mgn
-      await menu('Animation', 'Link New Frames');
+      // Aseprite files don't bring Link New Frames back (Aseprite's continuous layer flag isn't read or written yet),
+      // so it is turned on again for the .mgn, from the Layer menu this time
+      await menu('Layer', 'Link New Frames');
       await until(page, async () => (await cels()).continuous);
       const before = await cels();
       const pixels = await framePixels();

@@ -1025,6 +1025,7 @@ export const MENUS: MenuDef[] = [
         item('layer.lock'),
         item('layer.alphaLock'),
         item('anim.shared'),
+        item('anim.continuous'),
         item('layer.reference'),
         sep,
         item('layer.mergeDown'),
