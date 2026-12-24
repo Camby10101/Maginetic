@@ -168,11 +168,10 @@ export function previewStamp(ctx: CanvasRenderingContext2D, view: CanvasView, st
 
 function drawPreview(ctx: CanvasRenderingContext2D, view: CanvasView, img: CanvasImageSource, r: Rect) {
   const s = view.toScreen(r.x, r.y);
-  const z = view.zoom;
   ctx.save();
-  ctx.imageSmoothingEnabled = z < 1;
+  ctx.imageSmoothingEnabled = Math.min(view.zx, view.zy) < 1;
   ctx.globalAlpha = 0.55;
-  ctx.drawImage(img, Math.round(s.x), Math.round(s.y), Math.round(r.w * z), Math.round(r.h * z));
+  ctx.drawImage(img, Math.round(s.x), Math.round(s.y), Math.round(r.w * view.zx), Math.round(r.h * view.zy));
   ctx.restore();
 }
 

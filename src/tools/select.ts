@@ -77,18 +77,15 @@ class OutlineMover {
     });
   }
   draw(ctx: CanvasRenderingContext2D, view: CanvasView, doc: Doc) {
-    const z = view.zoom;
-    const o = view.toScreen(this.dx, this.dy);
+    const path = view.docPathToScreen(doc.selection.outline(), this.dx, this.dy);
     ctx.save();
-    ctx.translate(o.x, o.y);
-    ctx.scale(z, z);
-    ctx.lineWidth = 1 / z;
-    ctx.setLineDash([4 / z, 4 / z]);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
     ctx.strokeStyle = '#fff';
-    ctx.stroke(doc.selection.outline());
-    ctx.lineDashOffset = 4 / z;
+    ctx.stroke(path);
+    ctx.lineDashOffset = 4;
     ctx.strokeStyle = '#000';
-    ctx.stroke(doc.selection.outline());
+    ctx.stroke(path);
     ctx.restore();
   }
 }

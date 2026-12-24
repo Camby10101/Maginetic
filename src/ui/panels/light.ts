@@ -71,7 +71,8 @@ export class LightPanel implements PanelContent {
   /** The lit picture, at the size it is lit at. */
   private lit: CanvasPair | null = null;
   /** Where the picture is on the panel: its top-left corner and CSS px per document pixel. */
-  private box = { x: 0, y: 0, s: 1 };
+  /** Where the picture shows in the panel: its corner, and CSS pixels a document pixel takes across and down (the pixel ratio stretches one). */
+  private box = { x: 0, y: 0, sx: 1, sy: 1 };
   /** The light being set up below the picture. */
   private selected: string | null = null;
   private handleIds = '';
@@ -144,6 +145,7 @@ export class LightPanel implements PanelContent {
     // undo and redo of light changes come this way too
     app.onDoc('history', () => this.sync());
     app.onDoc('resize', () => this.sync());
+    app.onDoc('pixelRatio', () => this.sync());
     // the palette lit colours snap to may have changed
     app.events.on('settings', () => this.queue());
     // The Swatches panel changes its colours without an event, so while the light snaps to them the panel looks twice
@@ -572,21 +574,24 @@ export class LightPanel implements PanelContent {
       this.placeHandles(null);
       return;
     }
-    const fit = Math.min((W - 2 * MARGIN * dpr) / d.width, (H - 2 * MARGIN * dpr) / d.height);
+    // each pixel stretched by the document's pixel ratio, as on the canvas
+    const rw = d.pixelRatio.w;
+    const rh = d.pixelRatio.h;
+    const fit = Math.min((W - 2 * MARGIN * dpr) / (d.width * rw), (H - 2 * MARGIN * dpr) / (d.height * rh));
     const z = settings.lightZoom;
     // whole device pixels per image pixel keep pixel art crisp
     const s = z > 0 ? Math.max(1, Math.round(z * dpr)) : fit >= 1 ? Math.floor(fit) : Math.max(fit, 0.01);
-    const dw = Math.max(1, Math.round(d.width * s));
-    const dh = Math.max(1, Math.round(d.height * s));
+    const dw = Math.max(1, Math.round(d.width * s * rw));
+    const dh = Math.max(1, Math.round(d.height * s * rh));
     const ox = Math.round((W - dw) / 2);
     const oy = Math.round((H - dh) / 2);
     ctx.fillStyle = checkerPattern(ctx, Math.max(4, Math.round(4 * dpr)), cssVar('--c-checker-a') || '#ccc', cssVar('--c-checker-b') || '#fff');
     ctx.fillRect(ox, oy, dw, dh);
     // a reduced copy of a big picture is smoothed back up; pixel art at its own size stays crisp
-    ctx.imageSmoothingEnabled = s < 1 || this.lit.canvas.width !== d.width;
+    ctx.imageSmoothingEnabled = s * Math.min(rw, rh) < 1 || this.lit.canvas.width !== d.width;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(this.lit.canvas, ox, oy, dw, dh);
-    this.box = { x: ox / dpr, y: oy / dpr, s: s / dpr };
+    this.box = { x: ox / dpr, y: oy / dpr, sx: (s * rw) / dpr, sy: (s * rh) / dpr };
     this.placeHandles(l);
   }
 
@@ -600,10 +605,13 @@ export class LightPanel implements PanelContent {
     const p = this.light(l);
     this.ring.classList.toggle('hidden', !p?.on);
     if (p?.on) {
-      const r = Math.max(1, p.radius * this.box.s);
-      this.ring.style.left = `${Math.round(this.box.x + p.x * this.box.s - r)}px`;
-      this.ring.style.top = `${Math.round(this.box.y + p.y * this.box.s - r)}px`;
-      this.ring.style.width = this.ring.style.height = `${Math.round(2 * r)}px`;
+      // the light's reach in document pixels: an ellipse when pixels aren't square
+      const rx = Math.max(1, p.radius * this.box.sx);
+      const ry = Math.max(1, p.radius * this.box.sy);
+      this.ring.style.left = `${Math.round(this.box.x + p.x * this.box.sx - rx)}px`;
+      this.ring.style.top = `${Math.round(this.box.y + p.y * this.box.sy - ry)}px`;
+      this.ring.style.width = `${Math.round(2 * rx)}px`;
+      this.ring.style.height = `${Math.round(2 * ry)}px`;
       this.ring.style.borderColor = p.color;
     }
     const ids = lights.map((p) => p.id).join(',');
@@ -623,8 +631,8 @@ export class LightPanel implements PanelContent {
     const H = this.view.clientHeight;
     lights.forEach((p, i) => {
       const b = this.handles.children[i] as HTMLButtonElement;
-      const x = Math.min(W - 6, Math.max(6, this.box.x + p.x * this.box.s));
-      const y = Math.min(H - 6, Math.max(6, this.box.y + p.y * this.box.s));
+      const x = Math.min(W - 6, Math.max(6, this.box.x + p.x * this.box.sx));
+      const y = Math.min(H - 6, Math.max(6, this.box.y + p.y * this.box.sy));
       b.style.left = `${Math.round(x)}px`;
       b.style.top = `${Math.round(y)}px`;
       b.style.background = p.color;
@@ -638,7 +646,7 @@ export class LightPanel implements PanelContent {
   /** A point of the panel's picture in document pixels. */
   private toDoc(e: MouseEvent): { x: number; y: number } {
     const r = this.view.getBoundingClientRect();
-    return { x: Math.round((e.clientX - r.left - this.box.x) / this.box.s), y: Math.round((e.clientY - r.top - this.box.y) / this.box.s) };
+    return { x: Math.round((e.clientX - r.left - this.box.x) / this.box.sx), y: Math.round((e.clientY - r.top - this.box.y) / this.box.sy) };
   }
 
   /** Drags a light on the picture: one undo step for the whole drag. */
@@ -654,8 +662,8 @@ export class LightPanel implements PanelContent {
     const before = cloneLighting(d.lighting);
     const r = this.view.getBoundingClientRect();
     // where on the handle it was taken, so it doesn't jump to the pointer
-    const offX = e.clientX - r.left - (this.box.x + p0.x * this.box.s);
-    const offY = e.clientY - r.top - (this.box.y + p0.y * this.box.s);
+    const offX = e.clientX - r.left - (this.box.x + p0.x * this.box.sx);
+    const offY = e.clientY - r.top - (this.box.y + p0.y * this.box.sy);
     const handle = e.currentTarget as HTMLElement;
     handle.classList.add('dragging');
     drag(
@@ -664,8 +672,8 @@ export class LightPanel implements PanelContent {
         // the light stays where it can be seen and taken again
         const cx = Math.min(r.width - 6, Math.max(6, ev.clientX - r.left - offX));
         const cy = Math.min(r.height - 6, Math.max(6, ev.clientY - r.top - offY));
-        const x = Math.round((cx - this.box.x) / this.box.s);
-        const y = Math.round((cy - this.box.y) / this.box.s);
+        const x = Math.round((cx - this.box.x) / this.box.sx);
+        const y = Math.round((cy - this.box.y) / this.box.sy);
         const next = cloneLighting(lightingOf(d));
         const p = next.lights.find((q) => q.id === id);
         if (!p || (p.x === x && p.y === y)) return;

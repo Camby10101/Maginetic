@@ -135,7 +135,8 @@ export class Rulers {
     };
     const a0 = axis === 'x' ? v.toDoc(0, 0).x : v.toDoc(0, 0).y;
     const a1 = axis === 'x' ? v.toDoc(size, 0).x : v.toDoc(0, size).y;
-    const { major, minor } = rulerScale(v.zoom);
+    // ticks count document pixels, so with non-square pixels the two rulers space them differently
+    const { major, minor } = rulerScale(axis === 'x' ? v.zx : v.zy);
     const step = minor || major;
     const half = major / 2;
     const halves = minor > 0 && Number.isInteger(half / minor);

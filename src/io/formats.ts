@@ -30,6 +30,7 @@ import { indexPixels, planIndexed, type IndexedPlan, type Pixels } from '../core
 import { indexedExport } from '../core/indexsync';
 import { validSlices, type Slice } from '../core/slices';
 import { guidesJSON, validGuides, type Guide } from '../core/guides';
+import { isSquare, readPixelRatio, type PixelRatio } from '../core/pixelratio';
 import { isAseprite } from './aseprite';
 import { decodeQOI, encodeQOI, isQOI } from './qoi';
 import { openMgnTiles, saveMgnTiles, type MgnTilemap } from './tilemaps';
@@ -169,6 +170,8 @@ interface MgnDoc {
   colorMode?: 'indexed' | 'grayscale';
   /** The transparent index of the indexed file the document came from, kept for saving it back. */
   transparentIndex?: number;
+  /** How each pixel shows (0.8.0): 2:1 twice as wide as tall. Left out for square pixels. */
+  pixelRatio?: PixelRatio;
 }
 
 /** FNV-1a, to spot frames whose pixels are identical. */
@@ -265,6 +268,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
   else if (doc.colorMode === 'indexed' && doc.palette?.length) meta.colorMode = 'indexed';
   if (doc.transparentIndex !== null) meta.transparentIndex = doc.transparentIndex;
   if (doc.guides.length) meta.guides = guidesJSON(doc.guides);
+  if (!isSquare(doc.pixelRatio)) meta.pixelRatio = { w: doc.pixelRatio.w, h: doc.pixelRatio.h };
   if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
   if (doc.lighting) meta.lighting = lightingToJSON(doc.lighting, doc.layers.map((l) => l.id));
   files['document.json'] = strToU8(JSON.stringify(meta, null, 1));
@@ -296,6 +300,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
   if (meta.format !== 'maginetic') throw new Error('This file is not a Maginetic document.');
   const doc = new Doc(name, meta.width, meta.height);
   doc.ppi = meta.ppi || 72;
+  doc.pixelRatio = readPixelRatio(meta.pixelRatio?.w, meta.pixelRatio?.h);
   if (Array.isArray(meta.palette)) {
     const pal = meta.palette.filter((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)).slice(0, 256);
     doc.palette = pal.length ? pal : null;

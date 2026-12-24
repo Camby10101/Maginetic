@@ -139,7 +139,8 @@ export class GuideController {
   private place(d: Doc, v: number, dir: GuideDir, shift: boolean): number {
     const zoom = this.view.zoom;
     if (shift) {
-      const { major, minor } = rulerScale(zoom);
+      // the ruler along the guide's axis, whose ticks the pixel ratio spaces (see rulers.ts)
+      const { major, minor } = rulerScale(dir === 'h' ? this.view.zy : this.view.zx);
       const step = minor || major;
       v = Math.round(v / step) * step;
     } else {

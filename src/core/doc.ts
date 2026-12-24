@@ -7,6 +7,7 @@ import type { Lighting } from './lighting';
 import { blockRange, placeAbove } from './groups';
 import { mirrorSliceFrames, remapSlices, slicesAfterDelete, slicesAfterInsert, type Slice } from './slices';
 import type { Guide } from './guides';
+import { sameRatio, SQUARE_PIXELS, type PixelRatio } from './pixelratio';
 import {
   capturePixels,
   FnEntry,
@@ -110,6 +111,8 @@ export interface DocEvents extends Record<string, unknown> {
   slices: void;
   /** Guides were added, moved or removed. */
   guides: void;
+  /** The pixel aspect ratio changed; carries the one it was before (so the view can keep its place). */
+  pixelRatio: PixelRatio;
 }
 
 /** One animation frame. Layers keep their pixels for it in their cels, keyed by `id`. */
@@ -238,6 +241,11 @@ export class Doc {
   filePath: string | null = null;
   /** Resolution in pixels per inch (metadata only). */
   ppi = 72;
+  /**
+   * How each pixel shows on screen (see pixelratio.ts): 2:1 shows it twice as wide as tall. Only the view and exports
+   * that ask for it stretch the picture. Change it through setPixelRatio.
+   */
+  pixelRatio: PixelRatio = SQUARE_PIXELS;
   /**
    * The palette the opened file carried (Aseprite), saved back with the document; in Indexed Color, the palette every
    * pixel keeps to, place for place. Replaced, never changed in place (history states share it).
@@ -959,6 +967,23 @@ export class Doc {
 
   record(label: string, undo: () => void, redo: () => void, bytes = 0, icon?: string) {
     this.history.push(new FnEntry(label, undo, redo, bytes, icon));
+  }
+
+  /** Sets the pixel aspect ratio as one undoable step (nothing happens when the pixels already show that shape). */
+  setPixelRatio(r: PixelRatio) {
+    const before = this.pixelRatio;
+    if (sameRatio(before, r)) return;
+    const after: PixelRatio = { w: r.w, h: r.h };
+    const set = (to: PixelRatio) => {
+      const was = this.pixelRatio;
+      this.pixelRatio = to;
+      this.events.emit('pixelRatio', was);
+    };
+    set(after);
+    // the ratio is the document's, not a frame's: undoing it stays on the frame shown
+    const entry = new FnEntry('Pixel Aspect Ratio', () => set(before), () => set(after));
+    entry.frame = null;
+    this.history.push(entry);
   }
 
   /**

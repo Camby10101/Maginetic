@@ -665,8 +665,8 @@ describe('readAseprite', () => {
     const file = readAseprite(bytes);
     expect(file.cels.map((c) => c.layer)).toEqual([1]);
     expect(file.layers[1].blend).toBe(0);
+    expect(file.pixelRatio).toEqual({ w: 2, h: 1 });
     expect(file.warnings).toEqual([
-      'Non-square pixels were not kept.',
       'Some blend modes are not supported and were set to normal.',
       'Cel z-index (per-frame layer order) was not kept.',
       'Some cels of an unknown kind were left out.',

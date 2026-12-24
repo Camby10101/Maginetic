@@ -126,6 +126,8 @@ export interface AseFile {
   palette: string[];
   transparentIndex: number;
   grid: { x: number; y: number; w: number; h: number } | null;
+  /** The header's pixel width and height, when pixels aren't square (2:1 shows each twice as wide as tall). */
+  pixelRatio?: { w: number; h: number };
   /** Things that could not be carried over, as short user-facing sentences (e.g. "Tilemap layers were left out."). De-duplicated. */
   warnings: string[];
   /**
@@ -215,7 +217,6 @@ const WARN = {
   blend: 'Some blend modes are not supported and were set to normal.',
   noPalette: 'The file has no palette, so its colors were read as grays.',
   palettes: 'The palette changes between frames; only the first one was kept.',
-  pixelRatio: 'Non-square pixels were not kept.',
 };
 
 const incomplete = (frame?: number) =>
@@ -848,7 +849,6 @@ export function readAseprite(bytes: Uint8Array): AseFile {
   if (!frameCount) throw new Error('This Aseprite file has no frames.');
 
   const parser = new Parser(depth, flags, transparentIndex);
-  if (pixelW && pixelH && pixelW !== pixelH) parser.warn(WARN.pixelRatio);
   let pos = HEADER_SIZE;
   for (let f = 0; f < frameCount; f++) {
     if (f > 0 && pos === bytes.length) {
@@ -879,7 +879,9 @@ export function readAseprite(bytes: Uint8Array): AseFile {
     parser.endFrame(duration || speed || 100);
     pos = end;
   }
-  return parser.finish({ width, height, transparentIndex, grid: grid.w && grid.h ? grid : null });
+  const out = parser.finish({ width, height, transparentIndex, grid: grid.w && grid.h ? grid : null });
+  if (pixelW && pixelH && pixelW !== pixelH) out.pixelRatio = { w: pixelW, h: pixelH };
+  return out;
 }
 
 /** A cel opacity byte as Maginetic keeps it (0–1), and back. */
@@ -938,6 +940,8 @@ export interface AseWriteInput {
   /** Up to 256 '#rrggbb' colours, written as a palette chunk (and an old 0x0004 chunk for old readers). Optional. */
   palette?: string[];
   grid?: { w: number; h: number };
+  /** Pixel width and height for the header (each 1 to 255): how each pixel shows. Square when left out. */
+  pixelRatio?: { w: number; h: number };
   /** Tilesets for tilemap layers: tiles 1, 2… as RGBA (the empty tile 0 is added). */
   tilesets?: { name: string; tileW: number; tileH: number; tiles: Uint8Array[] }[];
   /**
@@ -1102,8 +1106,9 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
   out.u8(indexed?.transparent ?? 0); // transparent index (indexed files only)
   out.zeros(3);
   out.u16(palette.length);
-  out.u8(1); // pixel width and height: square pixels
-  out.u8(1);
+  // pixel width and height: how each pixel shows (1 and 1 for square pixels)
+  out.u8(clampInt(input.pixelRatio?.w ?? 1, 1, 255));
+  out.u8(clampInt(input.pixelRatio?.h ?? 1, 1, 255));
   out.i16(0); // grid origin
   out.i16(0);
   out.u16(clampInt(input.grid?.w ?? 16, 0, 0xffff));

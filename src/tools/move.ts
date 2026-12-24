@@ -302,17 +302,14 @@ export class MoveTool extends Tool {
     const d = this.drag;
     const doc = this.doc;
     if (!d?.float || !doc) return;
-    const z = view.zoom;
-    const o = view.toScreen(d.dx, d.dy);
+    const path = view.docPathToScreen(doc.selection.outline(), d.dx, d.dy);
     ctx.save();
-    ctx.translate(o.x, o.y);
-    ctx.scale(z, z);
-    ctx.lineWidth = 1 / z;
+    ctx.lineWidth = 1;
     ctx.strokeStyle = '#fff';
-    ctx.stroke(doc.selection.outline());
-    ctx.setLineDash([4 / z, 4 / z]);
+    ctx.stroke(path);
+    ctx.setLineDash([4, 4]);
     ctx.strokeStyle = '#000';
-    ctx.stroke(doc.selection.outline());
+    ctx.stroke(path);
     ctx.restore();
   }
 }
