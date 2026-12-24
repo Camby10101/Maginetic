@@ -5901,6 +5901,36 @@ async function colorWheel() {
       await page.getByRole('button', { name: 'Add Harmony to Swatches' }).click();
       const toast = await until(page, async () => ((await page.locator('.toast', { hasText: 'already' }).count()) ? page.locator('.toast', { hasText: 'already' }).last().textContent() : null));
       check(!!toast && (await steps()) === s0 + 1, `adding the same harmony twice adds nothing the second time (${toast})`);
+
+      // an Indexed Color document's Swatches panel shows its own palette: the colors go there, as one step
+      const was = await stored();
+      const orig = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const o = { mode: d.colorMode, palette: d.palette };
+        d.colorMode = 'indexed';
+        d.palette = ['#000000', '#ffffff'];
+        return o;
+      });
+      const s1 = await steps();
+      await page.getByRole('button', { name: 'Add Harmony to Swatches' }).click();
+      const pal = await until(page, async () => {
+        const p = await page.evaluate(() => window.__maginetic.doc.palette);
+        return p?.length === 5 ? p : null;
+      }, 15000);
+      const now = await stored();
+      const harmony = ['#c83c3c', '#3cc83c', '#3c3cc8'];
+      check(
+        !!pal && pal.slice(0, 2).join() === '#000000,#ffffff' && harmony.every((c) => pal.includes(c)) && (await steps()) === s1 + 1 && now.palette === was.palette && (now.swatches ?? []).join() === (was.swatches ?? []).join(),
+        `in Indexed Color it adds them to the document's palette as one step, leaving My Swatches and the palette setting (${pal?.join(' ')}; ${now.palette})`,
+      );
+      await page.evaluate(() => window.__maginetic.doc.history.undo());
+      const back = await page.evaluate(() => window.__maginetic.doc.palette);
+      check(back?.join() === '#000000,#ffffff', `and undo takes them out of the palette again (${back?.join(' ')})`);
+      await page.evaluate((o) => {
+        const d = window.__maginetic.doc;
+        d.colorMode = o.mode;
+        d.palette = o.palette;
+      }, orig);
     });
 
     await part('the normal map wheel', async () => {

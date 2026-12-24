@@ -279,11 +279,55 @@ describe('linked cels in Aseprite files', () => {
     expect([0, 1, 2, 3].map((i) => colorAt(back, bl, i, 2))).toEqual([BLUE, BLUE, '', BLUE]);
   });
 
-  it('linked on every frame open as a layer that is the same on all frames, as before', () => {
+  it('linked on every frame open linked on every frame, and can be unlinked', () => {
     const { doc, l } = animDoc(3);
+    const other = new RasterLayer('Other', 4, 1);
+    doc.layers.unshift(other);
     paint(doc, l, 0, RED);
     linkCels(doc, l, [0, 1, 2]);
     const back = importAseprite(exportAseprite(doc, { palette: [] }).bytes, 'back').doc;
-    expect((back.layers[0] as RasterLayer).animated).toBe(false);
+    const bl = back.layers.find((x) => x.name === 'Art') as RasterLayer;
+    expect(bl.animated).toBe(true);
+    expect(bl.continuous).toBe(false);
+    expect(linked(back, bl)).toEqual([true, true, true]);
+    // one picture shared by the three frames
+    const canvases = [0, 1, 2].map((i) => back.withFrame(i, () => bl.canvas));
+    expect(new Set(canvases).size).toBe(1);
+    expect([0, 1, 2].map((i) => colorAt(back, bl, i, 0))).toEqual([RED, RED, RED]);
+    // without Link New Frames a new empty frame has nothing on the layer
+    back.gotoFrame(2);
+    back.addFrame(false);
+    expect(colorAt(back, bl, 3, 0)).toBe('');
+    back.history.undo();
+    expect(unlinkCels(back, bl, [2])).toBe(true);
+    expect(linked(back, bl)).toEqual([true, true, false]);
+    back.gotoFrame(2);
+    paint(back, bl, 1, BLUE);
+    expect([0, 1, 2].map((i) => colorAt(back, bl, i, 1))).toEqual(['', '', BLUE]);
+  });
+
+  it('keep Link New Frames, and a layer that is the same on all frames goes on linking new frames', () => {
+    const { doc, l } = animDoc(3);
+    paint(doc, l, 0, RED);
+    setContinuous(doc, l, true);
+    linkCels(doc, l, [0, 1, 2]);
+    const shared = new RasterLayer('Shared', 4, 1);
+    shared.animated = false;
+    shared.ctx.fillStyle = BLUE;
+    shared.ctx.fillRect(1, 0, 1, 1);
+    doc.layers.unshift(shared);
+    const back = importAseprite(exportAseprite(doc, { palette: [] }).bytes, 'back').doc;
+    for (const name of ['Art', 'Shared']) {
+      const bl = back.layers.find((x) => x.name === name) as RasterLayer;
+      expect(bl.animated).toBe(true);
+      expect(bl.continuous).toBe(true);
+      expect(linked(back, bl)).toEqual([true, true, true]);
+      back.gotoFrame(2);
+      back.addFrame(true);
+      expect(linked(back, bl)).toEqual([true, true, true, true]);
+      back.history.undo();
+    }
+    const bs = back.layers.find((x) => x.name === 'Shared') as RasterLayer;
+    expect([0, 1, 2].map((i) => colorAt(back, bs, i, 1))).toEqual([BLUE, BLUE, BLUE]);
   });
 });

@@ -3,6 +3,8 @@
 // Also the commands and menu items that change it, and Add Harmony to Swatches.
 import { rgbToHsv, toHex, type RGB } from '../core/color';
 import { HARMONIES, harmonyById, harmonyRGB, type HarmonyId, type WheelModel } from '../core/colorwheel';
+import { setDocPalette } from '../core/docpalette';
+import { MAX_INDEXED, newColorsFor } from '../core/indexed';
 import { toast } from '../ui/feedback';
 import type { MenuItem } from '../ui/menu';
 import { app } from './app';
@@ -86,12 +88,26 @@ const refresh = () => {
 /**
  * Adds a harmony's colours to My Swatches and shows them, skipping colours already there. It is one step of the open
  * document's history, so Undo takes the colours out again (and goes back to the palette that was showing). Swatches
- * are kept in the settings, not in a document, so with no document open there is no step to undo.
+ * are kept in the settings, not in a document, so with no document open there is no step to undo. An Indexed Color
+ * document's Swatches panel shows its palette instead, so there the colours join the palette (up to 256), undoably.
  */
 export function addHarmonyToSwatches(colors: RGB[]) {
   if (!colors.length) {
     const why = wheelPrefs().harmony === 'none' ? 'Choose a harmony first (Pixel › Color Picker › Harmony).' : 'Harmonies show on the RGB and RYB wheels: pick one first (Pixel › Color Picker).';
     toast(why, 'info', 3600);
+    return;
+  }
+  // an Indexed Color document's Swatches panel shows its own palette: the colours go there, as the panel's + does
+  const doc = app.doc;
+  if (doc && doc.colorMode === 'indexed' && doc.palette?.length) {
+    const { add: extra, left } = newColorsFor(doc.palette, colors);
+    if (!extra.length) {
+      toast(left ? `The palette is full: an Indexed Color palette holds at most ${MAX_INDEXED} colors.` : 'The palette already has these colors.', 'info', 3000);
+      return;
+    }
+    setDocPalette(doc, [...doc.palette, ...extra], 'Add Harmony to Swatches', doc.transparentIndex, 'swatches');
+    const more = left ? ` (${left} more did not fit: an Indexed Color palette holds at most ${MAX_INDEXED} colors)` : '';
+    toast(`Added ${extra.length === 1 ? extra[0] : `${extra.length} colors`} to the palette${more}.`, 'ok', 3000);
     return;
   }
   const have = new Set(settings.swatches.map((s) => s.toLowerCase()));

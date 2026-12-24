@@ -104,8 +104,18 @@ function changePictures(doc: Doc, ch: PictureChange) {
       changed = true;
       return img.data;
     });
+    // a terrain's colour goes the way of its pixels' colours (to the palette, say)
+    let terrain = tm.terrain;
+    const was = terrain ? parseHex(terrain.color) : null;
+    if (terrain && was) {
+      const to = toHex(unpackRGB(color(packRGB(was))));
+      if (to !== terrain.color.toLowerCase()) {
+        terrain = { ...terrain, color: to };
+        changed = true;
+      }
+    }
     // (the tiles change with the pixels, so every cell keeps its tile)
-    if (changed) changeTilemap(l, { ...tm, tiles });
+    if (changed) changeTilemap(l, { ...tm, tiles, terrain });
   }
 }
 
