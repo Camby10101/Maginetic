@@ -278,6 +278,8 @@ export function moveGroup(doc: Doc, g: GroupLayer, dx: number, dy: number, label
   const rasters = block.filter(isRaster);
   // adjustment layers' and groups' masks cover the document, at 0,0
   const docMasked = block.filter((l) => !isRaster(l) && l.mask);
+  // an empty group: nothing moves, so there's no undo step either
+  if (!rasters.length && !docMasked.length) return;
   type State = { pos: { x: number; y: number }[]; masks: (LayerMask | null)[] };
   const read = (): State => ({ pos: rasters.map((l) => ({ x: l.x, y: l.y })), masks: docMasked.map((l) => l.mask) });
   const write = (s: State) => {
