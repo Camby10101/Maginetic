@@ -4148,7 +4148,7 @@ async function shading() {
   }
 }
 
-// ---------- 14. rulers, guides and snapping; skew, distort and perspective ----------
+// ---------- 19. rulers, guides and snapping; skew, distort and perspective ----------
 
 async function guides() {
   console.log('\nrulers, guides and transforms');
@@ -5157,7 +5157,7 @@ async function brushes() {
   }
 }
 
-// ---------- 14. light preview ----------
+// ---------- 15. light preview ----------
 
 /** A hash of the Light Preview panel's picture as drawn (the lights' handles and ring are elements over it). */
 const litKey = (page) =>
@@ -6001,7 +6001,7 @@ async function colorWheel() {
   }
 }
 
-// ---------- 14. keyboard shortcuts ----------
+// ---------- 16. keyboard shortcuts ----------
 async function keymap() {
   console.log('\nkeyboard shortcuts');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
@@ -6276,7 +6276,7 @@ async function keymap() {
   }
 }
 
-// ---------- 14. autotile ----------
+// ---------- 17. autotile ----------
 
 // The autotile scenario's sample art, grass on dirt. It is drawn by rule, so the test knows every tile a terrain made
 // from it should have: each quarter of a tile depends only on its own side and corner neighbours, as the generator
@@ -6877,7 +6877,7 @@ async function autotile() {
   }
 }
 
-// ---------- 14. live palette and colour modes ----------
+// ---------- 18. live palette and colour modes ----------
 
 /** The colours of a PNG's palette ('#rrggbb') and its tRNS alphas. */
 function pngPalette(bytes) {
@@ -7420,7 +7420,7 @@ async function palette() {
   }
 }
 
-// ---------- 14. groups ----------
+// ---------- 20. groups ----------
 
 async function groups() {
   console.log('\ngroups');
@@ -7868,7 +7868,7 @@ async function groups() {
   }
 }
 
-// ---------- 14. tag groups and exports ----------
+// ---------- 21. tag groups and exports ----------
 async function exportsFlow() {
   console.log('\nexports');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
@@ -7904,6 +7904,14 @@ async function exportsFlow() {
   const exportsOf = () => page.evaluate(() => window.__maginetic.doc.exports.map((e) => `${e.kind} ${e.path}`));
   /** The text of the last message holding `text`, once there is one (null after a minute: saving and exporting can be slow on a busy machine). */
   const toastWith = (text) => until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0 && page.locator('.toast', { hasText: text }).last().textContent(), 60000);
+  // waits until a shortcut would reach the document: the stroke is in, no tool is pressed, no dialog, menu or busy work
+  const readyToSave = () =>
+    page
+      .waitForFunction(() => {
+        const a = window.__maginetic;
+        return !!a.doc?.dirty && !a.tool?.pressed && !document.querySelector('.dialog, .menu') && !document.body.classList.contains('busy');
+      }, null, { timeout: 15000 })
+      .catch(() => {});
   const savedDoc = () => page.waitForFunction(() => window.__maginetic.doc?.dirty === false, null, { timeout: 60000 });
   const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
   const sheetDir = path.join(work, 'sheets');
@@ -7944,7 +7952,8 @@ async function exportsFlow() {
       await page.waitForSelector('.dialog', { state: 'detached' });
       const g = await until(page, async () => (await groups()).length && groups(), 15000);
       check(same(g, ['down: idle-down, walk-down']) && suggested === 'down', `New Tag Group groups the selected tags, named after their direction (${g}; suggested "${suggested}")`);
-      check((await page.locator('.timeline .tl-group').count()) === 1 && (await shownTags()) === 3, 'the timeline shows the group as a row over its tags');
+      const groupRow = await until(page, async () => (await page.locator('.timeline .tl-group').count()) === 1 && (await shownTags()) === 3, 15000);
+      check(groupRow, 'the timeline shows the group as a row over its tags');
       await page.locator('.timeline .tl-group .tl-group-fold').click();
       const folded = await until(page, async () => (await shownTags()) === 1 && (await page.locator('.timeline .tl-group.folded').count()) === 1, 15000);
       check(folded && same(await groups(), ['down (folded): idle-down, walk-down']), 'folded, the group is one bar over its tags’ frames, and its tags are hidden');
@@ -8103,6 +8112,7 @@ async function exportsFlow() {
       await strokeDoc(page, 4, 4, 27, 27);
       const mgn = path.join(work, 'hero.mgn');
       await answerSave(app, mgn);
+      await readyToSave();
       await page.keyboard.press('Control+s');
       const msg = await toastWith('exported again');
       const second = fs.existsSync(againSheet) ? fs.readFileSync(againSheet) : null;
@@ -8143,6 +8153,7 @@ async function exportsFlow() {
       check(same(await exportsOf(), [`sheet ${againSheet}`]), 'the .mgn remembers its repeated export');
       await page.evaluate(() => window.__maginetic.doc.gotoFrame(0));
       await strokeDoc(page, 4, 16, 27, 16);
+      await readyToSave();
       await page.keyboard.press('Control+s');
       const msg = await toastWith('exported again');
       check(!!msg && fs.existsSync(againSheet) && fs.existsSync(path.join(againDir, 'hero-sheet.json')), `and repeats it after a restart, once its folder is back (${msg})`);
@@ -8156,7 +8167,7 @@ async function exportsFlow() {
   }
 }
 
-// ---------- 14. linked cels ----------
+// ---------- 22. linked cels ----------
 
 /** The cel chunks of an Aseprite file: [frame, layer, cel type, and for a linked cel (type 1) the frame it shows]. */
 function aseCels(bytes) {
@@ -8872,7 +8883,7 @@ async function linkedCels() {
   }
 }
 
-// ---------- 21. pixel aspect ratio ----------
+// ---------- 24. pixel aspect ratio ----------
 async function pixelRatio() {
   console.log('\npixel aspect ratio');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
@@ -9476,7 +9487,7 @@ async function effects() {
   }
 }
 
-// ---------- 21. 0.8.0 lessons ----------
+// ---------- 25. 0.8.0 lessons ----------
 
 async function lessons08() {
   console.log('\nlessons08');
@@ -9684,7 +9695,7 @@ async function lessons08() {
   }
 }
 
-// ---------- 23. batch ----------
+// ---------- 27. batch ----------
 
 /**
  * A small Aseprite file made here: 4 frames of 8 x 6, two layers ("Back" filled on every frame, "Front" one red
