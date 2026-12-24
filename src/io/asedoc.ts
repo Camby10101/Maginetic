@@ -3,10 +3,12 @@
 import { createCanvas } from '../core/canvas';
 import { Compositor } from '../core/compositor';
 import { Doc, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc';
+import { anyEffect, effectReach, renderEffects, type FxOptions, type LayerEffects } from '../core/effects';
 import { uid } from '../core/events';
 import { renderAlone } from '../core/groupops';
 import { ancestorsOf, childrenOf, clipBase, depthOf, normalizeTree } from '../core/groups';
 import { applyCel, celOf, emptyCel, GroupLayer, isGroup, isRaster, RasterLayer, type BlendMode, type Cel, type Layer } from '../core/layer';
+import { fxOptions } from '../core/ops';
 import { validSlices } from '../core/slices';
 import {
   ASE_BLEND_MODES,
@@ -265,7 +267,14 @@ function bakes(doc: Doc, l: RasterLayer, warnings: Set<string>): ((f: number) =>
       out.push((f) => {
         comp ??= new Compositor(doc, { live: false, refs: false });
         const c = comp;
-        return { canvas: doc.withFrame(f, () => renderAlone(c, base)), x: 0, y: 0 };
+        // clipped layers keep to the base's own pixels, not its effects
+        const fx = base.effects;
+        base.effects = null;
+        try {
+          return { canvas: doc.withFrame(f, () => renderAlone(c, base)), x: 0, y: 0 };
+        } finally {
+          base.effects = fx;
+        }
       });
     }
     if (x !== l && x.mask && x.mask.enabled) {
@@ -277,8 +286,28 @@ function bakes(doc: Doc, l: RasterLayer, warnings: Set<string>): ((f: number) =>
   return out;
 }
 
+/**
+ * A cel with its layer's effects drawn into its pixels, its mask applied first (Aseprite has neither), on a canvas
+ * grown to hold them: a copy, the document is left alone.
+ */
+function withEffects(c: Cel, fx: LayerEffects, opts: FxOptions, warnings: Set<string>): Cel {
+  const m = effectReach(fx);
+  const k = createCanvas(c.canvas.width + 2 * m, c.canvas.height + 2 * m, true);
+  k.ctx.drawImage(c.canvas, m, m);
+  if (c.mask && c.mask.enabled) {
+    k.ctx.globalCompositeOperation = 'destination-in';
+    k.ctx.drawImage(c.mask.canvas, m, m);
+    k.ctx.globalCompositeOperation = 'source-over';
+    warnings.add('Layer masks were applied to the pixels.');
+  }
+  const img = k.ctx.getImageData(0, 0, k.canvas.width, k.canvas.height);
+  renderEffects(img, fx, opts);
+  k.ctx.putImageData(img, 0, 0);
+  return { ...c, canvas: k.canvas, x: c.x - m, y: c.y - m, mask: null };
+}
+
 /** A cel with its pixels cut to the shapes `bakes` gives for frame f (a copy; the document is left alone). */
-function bakedCel(c: Cel, shapes: ReturnType<typeof bakes>, f: number): Cel {
+function cutCel(c: Cel, shapes: ReturnType<typeof bakes>, f: number): Cel {
   if (!shapes.length) return c;
   const k = createCanvas(c.canvas.width, c.canvas.height);
   k.ctx.drawImage(c.canvas, 0, 0);
@@ -327,10 +356,18 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
   );
   const cels: AseWriteCel[] = [];
   const tilesets: AseTilesets = [];
+  if (doc.layers.some((l) => isGroup(l) && anyEffect(l.effects))) warnings.add('Effects on groups were left out (Aseprite has none).');
+  const opts = fxOptions(doc);
   order.forEach((l, li) => {
     if (!isRaster(l)) return;
+    const fx = anyEffect(l.effects) ? l.effects : null;
+    // a tilemap's pixels are its tiles: effects would break them up
+    if (fx && l.tilemap) warnings.add('Effects on tilemap layers were left out.');
     if (writeAseTilemap(doc, l, li, layers[li], tilesets, cels, warnings)) return;
+    if (fx) warnings.add('Layer effects were drawn into the pixels (Aseprite has none).');
     const shapes = bakes(doc, l, warnings);
+    // the effects go in first, then the clipping and group masks cut what shows, as the compositor does
+    const bakedCel = (c: Cel, s: typeof shapes, f: number) => cutCel(fx ? withEffects(c, fx, opts, warnings) : c, s, f);
     // a shared layer clipped onto an animated one looks different on each frame
     if (shapes.length && !l.animated && doc.frames.length > 1) {
       doc.frames.forEach((_, f) => {
