@@ -19,7 +19,7 @@ A photo editor for Windows with a neat pixel-styled interface. It covers the Pho
 - Filters: blur, sharpen, noise, pixelate, stylize, distort and render effects (including Vignette), with live previews.
 
 **Tools**
-Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush, Brush, Pencil, Spray, Clone Stamp, Tile Stamp, Eraser, Gradient, Paint Bucket, Blur, Sharpen, Smudge, Dodge, Burn, Sponge, Text, Shapes (rectangle, rounded rectangle, ellipse, line, polygon, curve and contour), Hand and Zoom.
+Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush, Brush, Pencil, Spray, Clone Stamp, Tile Stamp, Terrain Brush, Eraser, Gradient, Paint Bucket, Blur, Sharpen, Smudge, Dodge, Burn, Sponge, Text, Shapes (rectangle, rounded rectangle, ellipse, line, polygon, curve and contour), Hand and Zoom.
 
 **Pixel art**
 - Pencil with a pixel-perfect mode that removes doubled corners.
@@ -72,6 +72,8 @@ Move, Marquee, Lasso, Magic Wand, Crop, Eyedropper, Spot Healing, Healing Brush,
 - **Normal map sheets** (`_n.png`) can be exported next to a sprite sheet, in the same layout, for lit sprites.
 - **Export for Tiled** turns a level or tileset image into a Tiled map (`.tmx`), its tileset (`.tsx`) and a tile image. Repeated tiles are stored once, mirrored copies can reuse the same tile, and each layer can become a map layer.
 - **Tilemap layers** (**Layer → New Tilemap Layer…** or **Convert to Tilemap**) keep a tileset as you draw, as in Aseprite: cells of the layer's grid that match, or mirror each other, share a tile. In **Auto** mode edits make new tiles or reuse matching ones, and tiles no longer used drop out; in **Manual** mode an edit to a cell changes its tile everywhere it is used. The **Tileset** panel shows the tiles with their numbers and how often each is used. Pick one there to stamp whole tiles with the **Tile Stamp** tool (`Shift+S` from the Clone Stamp): `Alt`-click picks the tile under the pointer and `Space+X` / `Space+Y` flip it. The pixels stay the truth, so every tool, filter, transform and undo step works as on any layer, and every frame shares the layer's tileset. Tilemap layers are kept in `.mgn` files, open and save as Aseprite tilemaps, and **Export for Tiled** can write one with its own tiles and numbers.
+- **Terrains** (**Layer → New Terrain from Pieces…**) make a whole autotile set from six small pieces drawn in RPG Maker's layout, two tiles across and three down: the ground, the inner corners and a 2 × 2 patch with its border. The tiles are put together from quarters of the pieces, so they join without seams and bring no new colours: 47 tiles that match on their sides and corners, or 16 that match on their corners. The new tilemap layer shows every tile once, and the **Terrain Brush** (beside the Tile Stamp) paints with them: each cell gets the tile that joins its neighbours, `Alt`-drag erases and `Shift`-click draws a line from the last cell.
+- Terrains are kept in `.mgn` files and go to game engines with their tiles: **Export Godot TileSet…** writes a Godot 4 TileSet (`.tres`) with a terrain set (Match Corners and Sides, or Match Corners) and each tile's peering bits, and **Export for Tiled** adds a Wang set (mixed, or corner). Aseprite files keep the tiles but not the terrain.
 - **Export Bitmap Font** cuts a grid of letters into an AngelCode BMFont (`.fnt` text or XML) and its image, for Godot, LÖVE, libGDX, MonoGame and Phaser. Letters can be proportional or monospaced, and a live sample shows how text will look.
 - **Export Frames as PNGs** writes one image per frame, named by tag (`run_00.png`, `run_01.png` …) or numbered, into a folder.
 
@@ -143,6 +145,7 @@ Use **Help → Uninstall Maginetic…** inside the app. You can choose to keep o
 | Hold `Space` | Pan |
 | Hold `Alt` | Pick a colour with painting tools |
 | `Space+X` / `Space+Y`, `Alt`-click | Tile Stamp: flip the tile, pick the tile under the pointer |
+| `Alt`-drag, `Shift`-click | Terrain Brush: erase, paint a line from the last cell |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo |
 | `Ctrl+T` | Free Transform |
 | `Ctrl+J` | Layer via Copy |

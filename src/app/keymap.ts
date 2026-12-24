@@ -171,6 +171,7 @@ export const FIXED_KEYS: { label: string; key: string }[] = [
   { label: 'Remove the last point (polygon tools)', key: 'Backspace' },
   { label: 'Flip the tile to stamp (Tile Stamp)', key: 'Space+X / Space+Y' },
   { label: 'Pick the tile under the pointer (Tile Stamp)', key: 'Alt+click' },
+  { label: 'Erase the terrain (Terrain Brush)', key: 'Alt+drag' },
   { label: 'Apply / cancel transform or crop', key: 'Enter / Esc' },
   { label: 'Finish / drop a polygon or curve', key: 'Enter / Esc' },
   { label: 'Stop playing', key: 'Esc' },

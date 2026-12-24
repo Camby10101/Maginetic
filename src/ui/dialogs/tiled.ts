@@ -10,6 +10,7 @@ import { loadedKey } from '../../core/tilesync';
 import { encodePNG } from '../../io/formats';
 import { cutTiles, tiledMap, tiledTileset, type TileCut } from '../../io/gamedata';
 import { tilemapCut } from '../../io/tilemaps';
+import { tiledWangSet } from '../../io/terrainexport';
 import { isElectron, platform, stripExt } from '../../platform';
 import { Dialog, row } from '../dialog';
 import { h } from '../dom';
@@ -66,7 +67,8 @@ export async function tiledExportDialog(d: Doc) {
           (r.layers.length > 1 ? ` with ${r.layers.length} layers` : '') +
           ` · ${cells - r.empty} of ${cells} cells filled` +
           (r.mirrored ? `, ${r.mirrored} with a mirrored tile` : '') +
-          (d.width % tw || d.height % th ? ` · the edges are padded to whole tiles` : '')
+          (d.width % tw || d.height % th ? ` · the edges are padded to whole tiles` : '') +
+          (useTiles && tl?.tilemap?.terrain ? ` · the terrain "${tl.tilemap.terrain.name}" as a Wang set` : '')
         : 'The picture is empty: there are no tiles to export.';
     }
     info.classList.toggle('error', !cut || !cut.tiles);
@@ -138,10 +140,12 @@ export async function tiledExportDialog(d: Doc) {
     const pngData = await encodePNG(imgCanvas(c.tileset));
     await platform.writeTo(png, pngData);
     const tilesetName = stripExt(png.name).replace(/-tiles$/, '') || 'tiles';
+    // a tilemap layer's terrain goes with its tiles, as a Wang set
+    const terrain = useTiles ? tl?.tilemap?.terrain : null;
     await platform.writeTo(
       tsx,
       new TextEncoder().encode(
-        tiledTileset({ name: tilesetName, image: png.name, imageW: c.tileset.width, imageH: c.tileset.height, tileW: tw, tileH: th, count: c.tiles, columns: c.tilesetColumns }),
+        tiledTileset({ name: tilesetName, image: png.name, imageW: c.tileset.width, imageH: c.tileset.height, tileW: tw, tileH: th, count: c.tiles, columns: c.tilesetColumns, wangsets: terrain ? [tiledWangSet(terrain)] : [] }),
       ),
     );
     // a tilemap layer goes as its tile numbers, so its opacity (and this frame's cel's) goes on the map layer:

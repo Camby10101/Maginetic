@@ -1,0 +1,42 @@
+/* Layer › New Terrain from Pieces: what goes where, and previews of the pieces and the tiles they make. */
+.terrain-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.terrain-diagram {
+  flex: none;
+  image-rendering: pixelated;
+  border: 1px solid var(--c-line-dark);
+  box-shadow: var(--sunken);
+}
+.terrain-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--c-text-dim);
+  font-size: 11px;
+  text-wrap: pretty;
+}
+.terrain-legend b {
+  color: var(--c-text);
+  font-weight: normal;
+}
+.terrain-previews {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.terrain-previews > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.terrain-caption {
+  color: var(--c-text-faint);
+  font-size: 10px;
+}

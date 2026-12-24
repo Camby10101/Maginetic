@@ -9,7 +9,7 @@ import { activeTilemap, tileCanvas, type TileStampTool } from '../../tools/tiles
 import { panelVisible, type PanelContent } from '../dock';
 import { h } from '../dom';
 import { icon } from '../icons';
-import { button, segmented, toggleButton } from '../widgets';
+import { button, iconButton, segmented, toggleButton } from '../widgets';
 
 const AUTO_TIP = 'Edits make new tiles, or reuse matching ones (mirrored ones too). Tiles no longer used drop out.';
 const MANUAL_TIP = 'An edit to a cell changes its tile everywhere it is used, even outside the selection.';
@@ -153,6 +153,13 @@ export class TilesetPanel implements PanelContent {
     const n = tm.tiles.length;
     const info = h('div', { class: 'ts-info' }, `${tm.tileW} × ${tm.tileH} px · ${n} tile${n === 1 ? '' : 's'}`);
     this.head.replaceChildren(mode.el, info);
+    // a terrain's name, and the tool that paints it
+    if (tm.terrain) {
+      info.textContent += ` · terrain "${tm.terrain.name}"`;
+      // (a narrow panel cuts the line short)
+      info.dataset.tip = info.textContent;
+      this.head.append(iconButton('terrain', `Paint the terrain "${tm.terrain.name}" with the Terrain Brush`, () => this.app.setTool('terrain')));
+    }
     // another layer's tiles start at the top
     if (l !== this.layer || this.grid.parentNode !== this.el) {
       this.layer = l;

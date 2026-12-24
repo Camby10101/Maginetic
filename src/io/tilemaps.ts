@@ -4,6 +4,7 @@
 import { createCanvas } from '../core/canvas';
 import type { Doc, Frame } from '../core/doc';
 import { applyCel, celOf, emptyCel, type Cel, type RasterLayer } from '../core/layer';
+import { terrainFromJSON, terrainToJSON, tilesetColumns, type MgnTerrain } from '../core/terrain';
 import {
   cellKey,
   gridOf,
@@ -165,6 +166,7 @@ export function writeAseTilemap(
 ): boolean {
   const tm = l.tilemap;
   if (!tm) return false;
+  if (tm.terrain) warnings.add('Terrains were left out: Aseprite files keep the tiles, but not the terrain rules the Terrain Brush uses. Save a .mgn copy to keep them.');
   const shared = !l.animated || doc.frames.length === 1;
   const list = shared ? [celOf(l)] : doc.frames.map((f) => l.cels.get(f.id)).filter((c): c is Cel => !!c);
   if (list.some((c) => c.kind === 'text' || c.mask?.enabled)) {
@@ -217,6 +219,8 @@ export interface MgnTilemap {
    * little-endian values, row by row: the tile number with Aseprite's flip bits.
    */
   maps: { frame: number | '*'; x: number; y: number; w: number; h: number; file: string }[];
+  /** The terrain some of the tiles make (see core/terrain.ts), when there is one. */
+  terrain?: MgnTerrain;
 }
 
 /** Stores a layer's tiles: the tiles as a PNG and the tile numbers as small binary files. */
@@ -232,6 +236,7 @@ export async function saveMgnTiles(
   const count = tm.tiles.length;
   const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
   const e: MgnTilemap = { tileW: tm.tileW, tileH: tm.tileH, mode: tm.mode, ox: tm.ox, oy: tm.oy, count, columns, maps: [] };
+  if (tm.terrain) e.terrain = terrainToJSON(tm.terrain);
   if (count) {
     const rows = Math.ceil(count / columns);
     const sheet = tilesetImage(
@@ -317,6 +322,9 @@ export async function openMgnTiles(
   const ox = whole(m.ox, -1e6, 1e6) ? m.ox : 0;
   const oy = whole(m.oy, -1e6, 1e6) ? m.oy : 0;
   r.tilemap = { tileW: tw, tileH: th, mode, ox, oy, tiles, maps };
+  // (files before 0.8.0 have no terrain)
+  const terrain = terrainFromJSON(m.terrain, tiles.length);
+  if (terrain) r.tilemap = { ...r.tilemap, terrain };
   verifyTilemap(doc, r);
 }
 
@@ -357,6 +365,8 @@ export function tilemapCut(tm: Tilemap, key: string, width: number, height: numb
     tm.tiles.map((data) => ({ width: tw, height: th, data })),
     tw,
     th,
+    // (a terrain's tiles laid out as its sample sheet)
+    tilesetColumns(tm.terrain),
   );
   return { layers: [{ name, cells }], tiles: tm.tiles.length, columns, rows, tileset: ts.image, tilesetColumns: ts.columns, mirrored, empty };
 }
