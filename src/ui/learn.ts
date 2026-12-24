@@ -481,7 +481,13 @@ class TutorialsWindow {
       if (t.starter) return openStarter(t.starter);
       if (!t.command || !c) return;
       if (!isEnabled(t.command)) {
-        toast(opener && opener !== t ? `Open a document first: “${opener.label}” gives you one to try it on.` : 'Open a document first.', 'info', 3200);
+        // with a document open, what's missing is in it (a tilemap to export, say): the steps before set it up
+        const why = app.doc
+          ? `“${t.label}” needs something this document doesn’t have yet, such as the layer it works on selected. The steps before this one set it up.`
+          : opener && opener !== t
+            ? `Open a document first: “${opener.label}” gives you one to try it on.`
+            : 'Open a document first.';
+        toast(why, 'info', app.doc ? 5000 : 3200);
         return;
       }
       void runCommand(t.command).then(() => sync());

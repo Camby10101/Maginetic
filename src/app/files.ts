@@ -23,6 +23,9 @@ export const SAVE_FILTERS = [
 /** Formats a document saves back to in place (others need Save As, or go through Export). */
 const SAVE_KIND: Record<string, 'mgn' | 'psd' | 'aseprite'> = { mgn: 'mgn', psd: 'psd', aseprite: 'aseprite', ase: 'aseprite' };
 
+/** Picture formats, which Save refuses to put a document in (they are exported instead). */
+const PICTURE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'qoi', 'apng', 'svg', 'tga', 'ico']);
+
 export function nextUntitled(): string {
   untitled += 1;
   return `Untitled-${untitled}`;
@@ -124,6 +127,11 @@ export async function saveDoc(doc: Doc, forceDialog = false): Promise<boolean> {
     const first = SAVE_FILTERS.find((f) => own && f.extensions.includes(ext)) ?? SAVE_FILTERS[0];
     target = await platform.pickSavePath({ name: `${base}.${first === SAVE_FILTERS[0] ? 'mgn' : ext}`, filters: [first, ...SAVE_FILTERS.filter((f) => f !== first)], title: 'Save As' });
     if (!target) return false;
+  }
+  // a picture's name (hero.png) would get a document in it: pictures are written by File › Export
+  if (!SAVE_KIND[extOf(target.name)] && PICTURE_EXT.has(extOf(target.name))) {
+    toast(`Save keeps the whole document (.mgn, .psd or .aseprite). To write ${target.name} as a picture, use File › Export.`, 'info', 6000);
+    return false;
   }
   const format = SAVE_KIND[extOf(target.name)] ?? 'mgn';
   if (format === 'mgn' && extOf(target.name) !== 'mgn') target.name += '.mgn';
