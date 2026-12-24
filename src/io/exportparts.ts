@@ -6,11 +6,11 @@ import type { Rect } from '../core/geom';
 import { sliceAt, type Slice, type SliceKey } from '../core/slices';
 
 /** How the document is split into parts. */
-export type PartSplit = 'layers' | 'tags' | 'slices' | 'layers-tags';
+export type PartSplit = 'layers' | 'tags' | 'slices' | 'layers-tags' | 'groups';
 
 /**
  * A layer that is exported as a part of its own. `group` is the name of the layer group it is in, for the {group} token;
- * `members` are the ids of the layers a part of a layer group draws (see LAYER GROUPS below).
+ * `members` are the ids of the layers a part of a layer group draws (a 'groups' split).
  */
 export interface PartLayer {
   id: string;
@@ -46,17 +46,16 @@ const range = (a: number, b: number) => Array.from({ length: Math.max(0, b - a +
  * frames (all frames when the document has no tags). Slices: the merged picture cut to each slice's box, on the frames
  * the slice is shown on. Layers × tags: each layer over each tag's frames. Parts with no frames are left out.
  */
-export function exportParts(o: { split: PartSplit; frames: number; layers: PartLayer[]; tags: PartTag[]; slices: Slice[] }): ExportPart[] {
+export function exportParts(o: { split: PartSplit; frames: number; layers: PartLayer[]; tags: PartTag[]; slices: Slice[]; groups?: PartLayer[] }): ExportPart[] {
   const all = range(0, o.frames - 1);
   const byTag: { tag: PartTag | null; frames: number[] }[] = o.tags.length
     ? o.tags.map((t) => ({ tag: t, frames: range(Math.max(0, Math.min(t.from, t.to)), Math.min(o.frames - 1, Math.max(t.from, t.to))) }))
     : [{ tag: null, frames: all }];
-  // LAYER GROUPS: splitting by layer group plugs in here, once layer groups land (track 1 of 0.8.0). A 'groups' split
-  // makes one part per layer group, a PartLayer whose `members` are the ids of the layers inside the group (all levels
-  // down), so ui/dialogs/parts.ts (partFilter) draws them together; give layers their group's name in `group` for the
-  // {group} token, and add the choice to SPLITS there.
+  // a 'groups' split makes one part per layer group: a PartLayer whose `members` are the layers inside it (all levels
+  // down), drawn together (ui/dialogs/parts.ts partFilter)
   let parts: ExportPart[];
   if (o.split === 'layers') parts = o.layers.map((l) => ({ layer: l, tag: null, slice: null, frames: all }));
+  else if (o.split === 'groups') parts = (o.groups ?? []).map((g) => ({ layer: g, tag: null, slice: null, frames: all }));
   else if (o.split === 'tags') parts = byTag.map((p) => ({ layer: null, tag: p.tag, slice: null, frames: p.frames }));
   else if (o.split === 'layers-tags') parts = o.layers.flatMap((l) => byTag.map((p) => ({ layer: l, tag: p.tag, slice: null, frames: p.frames })));
   else parts = o.slices.map((s) => ({ layer: null, tag: null, slice: s, frames: all.filter((i) => sliceAt(s, i)) }));
@@ -120,7 +119,7 @@ export function fillPattern(pattern: string, v: PatternValues): string {
 
 /** The pattern each split starts with: for PNGs of each frame, and for a sheet per part. */
 export function defaultPattern(split: PartSplit, perFrame: boolean): string {
-  const base = split === 'layers' ? '{layer}' : split === 'tags' ? '{tag}' : split === 'slices' ? '{slice}' : '{layer}_{tag}';
+  const base = split === 'layers' ? '{layer}' : split === 'groups' ? '{group}' : split === 'tags' ? '{tag}' : split === 'slices' ? '{slice}' : '{layer}_{tag}';
   return perFrame ? `${base}_{frame}` : base;
 }
 

@@ -31,6 +31,8 @@ export interface AseLayer {
   tileset?: number;
   /** A group folded shut in Aseprite's timeline (layer flag 32). */
   collapsed?: boolean;
+  /** New frames link the layer's cel (layer flag 16). */
+  continuous?: boolean;
 }
 
 export interface AseCel {
@@ -151,6 +153,8 @@ const GROUP_BLEND_VALID = 2;
 const VISIBLE = 1;
 const EDITABLE = 2;
 const BACKGROUND = 8;
+/** "Prefer linked cels": new frames link the layer's cel (Maginetic's Link New Frames). */
+const CONTINUOUS = 16;
 const COLLAPSED = 32;
 const REFERENCE = 64;
 const GROUP_LAYER = 1;
@@ -484,6 +488,7 @@ class Parser {
       visible: !!(flags & VISIBLE),
       background,
       reference: !!(flags & REFERENCE),
+      ...(flags & CONTINUOUS ? { continuous: true } : {}),
       locked: !(flags & EDITABLE),
       blend: own && known ? blend : 0,
       opacity: own && this.flags & LAYER_OPACITY_VALID ? opacity : 255,
@@ -905,6 +910,8 @@ export interface AseWriteLayer {
   childLevel?: number;
   /** A group folded shut. */
   collapsed?: boolean;
+  /** New frames link the layer's cel. */
+  continuous?: boolean;
 }
 
 export interface AseWriteCel {
@@ -1179,7 +1186,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
       });
       for (const l of layers) {
         chunk(LAYER_CHUNK, () => {
-          out.u16((l.visible ? VISIBLE : 0) | (l.locked ? 0 : EDITABLE) | (l.reference ? REFERENCE : 0) | (l.group && l.collapsed ? COLLAPSED : 0));
+          out.u16((l.visible ? VISIBLE : 0) | (l.locked ? 0 : EDITABLE) | (l.reference ? REFERENCE : 0) | (l.group && l.collapsed ? COLLAPSED : 0) | (l.continuous ? CONTINUOUS : 0));
           out.u16(l.group ? GROUP_LAYER : l.tileset !== undefined ? TILEMAP_LAYER : 0); // image, group or tilemap layer
           out.u16(clampInt(l.childLevel ?? 0, 0, 0xffff)); // child level
           out.zeros(4); // default width and height (ignored)

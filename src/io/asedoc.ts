@@ -133,6 +133,8 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
     r.locked = al.locked && !al.background;
     r.opacity = clamp(al.opacity / 255, 0, 1);
     r.blend = blendOf(al.blend);
+    // Aseprite's "prefer linked cels": Link New Frames (tilemap layers can't link)
+    r.continuous = !!al.continuous && !tileset;
     if (tileset) {
       openAseTilemap(doc, r, tileset, new Map(ase.tilemaps.filter((m) => m.layer === i && m.frame >= 0 && m.frame <= last).map((m) => [m.frame, m])), frames, warnings);
       doc.layers.push(r);
@@ -327,7 +329,7 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
           collapsed: l.collapsed,
           childLevel: depthOf(l),
         }
-      : { name: l.name, visible: l.visible, opacity: Math.round(l.opacity * groupFade(l) * 255), blend: aseBlend(l.blend), reference: l.reference, locked: l.locked, childLevel: depthOf(l) },
+      : { name: l.name, visible: l.visible, opacity: Math.round(l.opacity * groupFade(l) * 255), blend: aseBlend(l.blend), reference: l.reference, locked: l.locked, childLevel: depthOf(l), continuous: isRaster(l) && l.continuous },
   );
   const cels: AseWriteCel[] = [];
   const tilesets: AseTilesets = [];

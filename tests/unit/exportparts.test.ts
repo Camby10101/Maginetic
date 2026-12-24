@@ -53,6 +53,13 @@ describe('file name pattern', () => {
 });
 
 describe('parts', () => {
+  it('takes each layer group, with everything inside it, over all frames', () => {
+    const groups = [{ id: 'g1', name: 'Hero', group: 'Hero', members: ['a', 'b'] }];
+    const parts = exportParts({ split: 'groups', frames: 3, layers: [], tags: [], slices: [], groups });
+    expect(parts.map((p) => [p.layer?.name, p.layer?.members, p.frames])).toEqual([['Hero', ['a', 'b'], [0, 1, 2]]]);
+    expect(exportParts({ split: 'groups', frames: 3, layers: [], tags: [], slices: [] })).toEqual([]);
+    expect(defaultPattern('groups', true)).toBe('{group}_{frame}');
+  });
   it('takes each layer over all frames, or the picture over each tag', () => {
     const byLayer = exportParts({ split: 'layers', frames: 5, layers, tags, slices: [] });
     expect(byLayer.map((p) => [p.layer?.name, p.tag, p.frames])).toEqual([

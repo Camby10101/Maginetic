@@ -365,6 +365,8 @@ function registerIpc() {
     return { name: typeof data.name === 'string' ? data.name.slice(0, 80) : slug, author: typeof data.author === 'string' ? data.author.slice(0, 80) : '', colors };
   });
 
+  /** Files that are documents, for the recent list: what File › Save writes, not exports. */
+  const RECENT_EXT = new Set(['.mgn', '.psd', '.aseprite', '.ase']);
   ipcMain.handle('fs:writeFile', async (_e, p: string, data: Uint8Array) => {
     const full = path.resolve(p);
     const inPickedDir = writableDirs.has(path.dirname(full).toLowerCase()) && FOLDER_EXT.has(path.extname(full).toLowerCase());
@@ -372,7 +374,8 @@ function registerIpc() {
     const tmp = `${full}.tmp-${process.pid}`;
     await fs.promises.writeFile(tmp, data);
     await fs.promises.rename(tmp, full);
-    app.addRecentDocument(full);
+    // only documents go in the recent list (Windows' jump list): not every exported frame, which also slowed exports
+    if (RECENT_EXT.has(path.extname(full).toLowerCase())) app.addRecentDocument(full);
     return true;
   });
 

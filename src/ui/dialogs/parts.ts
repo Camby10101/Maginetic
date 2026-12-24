@@ -6,7 +6,8 @@ import { app } from '../../app/app';
 import { registerExportRunner, rememberAfterExport } from '../../app/reexport';
 import { DEFAULT_SETTINGS, saveSettings, settings } from '../../app/settings';
 import type { Doc } from '../../core/doc';
-import { isRaster, type Layer } from '../../core/layer';
+import { descendantsOf, isShown } from '../../core/groups';
+import { isGroup, isRaster, type Layer } from '../../core/layer';
 import { imgCanvas } from '../../core/ops';
 import { settingsFrom } from '../../core/repeatexports';
 import { sliceAt } from '../../core/slices';
@@ -34,20 +35,32 @@ const SPLITS: { value: PartSplit; label: string; tip: string }[] = [
   { value: 'tags', label: 'Tags', tip: 'The picture as it looks, over each tag’s frames.' },
   { value: 'slices', label: 'Slices', tip: 'The picture cut to each slice’s box. Slices with a 9-slice middle also write their 9-slice data (.json).' },
   { value: 'layers-tags', label: 'Layers × tags', tip: 'Each layer over each tag’s frames.' },
+  { value: 'groups', label: 'Groups', tip: 'Each layer group with everything in it, over all frames. {group} is the group’s name.' },
 ];
 
-/** The layers that are parts of their own, top first as the Layers panel shows them: never reference layers, hidden ones when asked. */
+/**
+ * The layers that are parts of their own, top first as the Layers panel shows them: never reference layers, hidden ones
+ * (or ones in a hidden group) when asked. {group} is the group a layer is in.
+ */
 function partLayers(d: Doc, hidden: boolean) {
   return d.layers
-    .filter((l) => isRaster(l) && !l.reference && (hidden || l.visible))
+    .filter((l) => isRaster(l) && !l.reference && (hidden || isShown(l)))
     .reverse()
-    .map((l) => ({ id: l.id, name: l.name }));
+    .map((l) => ({ id: l.id, name: l.name, group: l.parent?.name }));
+}
+
+/** The layer groups, top first, each a part of everything inside it; hidden ones when asked. */
+function partGroups(d: Doc, hidden: boolean) {
+  return d.layers
+    .filter((l) => isGroup(l) && (hidden || isShown(l)))
+    .reverse()
+    .map((g) => ({ id: g.id, name: g.name, group: g.name, members: descendantsOf(d.layers, g).filter((l) => !l.reference).map((l) => l.id) }));
 }
 
 /** The parts of the document for these options. */
 function partsOf(d: Doc, s: PartsJob): ExportPart[] {
   const tags = d.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, group: d.tagGroups.find((g) => g.id === t.group)?.name }));
-  return exportParts({ split: s.split, frames: d.frames.length, layers: partLayers(d, s.hidden), tags, slices: d.slices });
+  return exportParts({ split: s.split, frames: d.frames.length, layers: partLayers(d, s.hidden), tags, slices: d.slices, groups: partGroups(d, s.hidden) });
 }
 
 /** Which layers a part draws: its layer (or a layer group's `members`), or all of them for the picture as it looks. */
@@ -59,12 +72,13 @@ function partFilter(part: ExportPart): (l: Layer) => boolean {
 }
 
 /**
- * A part's frame `i` as pixels, at the document's size. With `hidden`, the hidden pixel layers it draws are shown while it
- * renders (the compositor leaves hidden layers out), and hidden again at once.
+ * A part's frame `i` as pixels, at the document's size. With `hidden`, the hidden pixel layers it draws (and hidden groups
+ * around them) are shown while it renders (the compositor leaves hidden layers out), and hidden again at once.
  */
 function partPixels(d: Doc, part: ExportPart, i: number, hidden: boolean): ImageData {
   const accept = partFilter(part);
-  const shown = hidden ? d.layers.filter((l) => isRaster(l) && !l.visible && !l.reference && accept(l)) : [];
+  const drawn = (l: Layer) => isRaster(l) && !l.reference && accept(l);
+  const shown = hidden ? d.layers.filter((l) => !l.visible && (isGroup(l) ? descendantsOf(d.layers, l).some(drawn) : drawn(l))) : [];
   for (const l of shown) l.visible = true;
   try {
     const c = d.renderFrame(i, accept);
@@ -182,6 +196,8 @@ async function writeParts(d: Doc, job: PartsJob, dir: string): Promise<{ files: 
 export async function exportPartsDialog(d: Doc) {
   app.finishTool();
   const o: PartsJob = { ...settings.parts };
+  const hasGroups = d.layers.some(isGroup);
+  if (o.split === 'groups' && !hasGroups) o.split = 'layers';
   // a pattern left as the split's own follows the split; one the user typed stays
   if (!o.pattern.trim()) o.pattern = defaultPattern(o.split, o.output === 'frames');
   const own = () => o.pattern === defaultPattern(o.split, o.output === 'frames');
@@ -238,7 +254,7 @@ export async function exportPartsDialog(d: Doc) {
     if (!keep) pattern.value = o.pattern = defaultPattern(o.split, o.output === 'frames');
     build();
   };
-  const split = segmented<PartSplit>(SPLITS, o.split, (v) => follow(() => (o.split = v)));
+  const split = segmented<PartSplit>(hasGroups ? SPLITS : SPLITS.filter((s) => s.value !== 'groups'), o.split, (v) => follow(() => (o.split = v)));
   const output = segmented<'frames' | 'sheet'>(
     [
       { value: 'frames', label: 'PNG per frame', tip: 'Each frame of each part as a PNG of its own.' },

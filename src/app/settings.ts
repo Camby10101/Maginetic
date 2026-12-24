@@ -119,7 +119,7 @@ export interface Settings {
    */
   keymap: Record<string, string[]>;
   /** Last used Export Layers, Tags and Slices options; pattern '' is the split's own (io/exportparts.ts defaultPattern). */
-  parts: { split: 'layers' | 'tags' | 'slices' | 'layers-tags'; output: 'frames' | 'sheet'; layout: 'horizontal' | 'grid'; scale: number; trim: boolean; hidden: boolean; pattern: string; start: number };
+  parts: { split: 'layers' | 'tags' | 'slices' | 'layers-tags' | 'groups'; output: 'frames' | 'sheet'; layout: 'horizontal' | 'grid'; scale: number; trim: boolean; hidden: boolean; pattern: string; start: number };
 }
 
 const KEY = 'maginetic.settings';
