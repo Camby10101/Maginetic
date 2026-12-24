@@ -1058,7 +1058,13 @@ export async function onionDialog() {
     sliderField('Frames after', { min: 0, max: 5, value: o.after, onInput: (v) => ((o.after = v), redraw()) }).el,
     sliderField('Opacity', { min: 5, max: 90, value: Math.round(o.opacity * 100), unit: '%', onInput: (v) => ((o.opacity = v / 100), redraw()) }).el,
     row('', checkbox('Tint: red before, blue after', o.tint, (v) => ((o.tint = v), redraw())).el),
-    h('div', { class: 'form-hint' }, 'Neighbouring frames show faintly behind what you draw on this one. Layers set to "Same on All Frames" are left out.'),
+    row('', checkbox('Loop through the current tag', o.loopTag, (v) => ((o.loopTag = v), redraw())).el),
+    row('', checkbox('In front of this frame', o.front, (v) => ((o.front = v), redraw())).el),
+    h(
+      'div',
+      { class: 'form-hint' },
+      'Neighbouring frames show faintly behind what you draw on this one, or over it when In front is on. Looping keeps them to the tag this frame is in, wrapping round its ends, so the first frame of a cycle shows its last. Layers set to "Same on All Frames" are left out.',
+    ),
   );
   dlg.button('Cancel', false);
   dlg.button('OK', true, { primary: true });

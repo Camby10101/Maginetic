@@ -80,6 +80,7 @@ import { app } from './app';
 import { applyAppearance, THEMES } from './appearance';
 import { defineBrush, hasCustomBrush, orientBrush, restoreStarterBrushes } from './brushes';
 import { defineBrushesFromGrid, defineBrushesFromTiles, defineBrushFromFrames, exportBrushSet, importBrushFiles, importBrushFolder } from './brushimport';
+import { celLinkCommands, celLinkItems, framesAndCelsMenu } from './cellinks';
 import { copy, cut, newDocumentFromSelection, paste, pasteNewDocument, placeImage } from './clipboard';
 import { copyHexCode, pasteHexCode, pasteHexSwatches } from './colorcodes';
 import { colorPickerItems, colorWheelCommands } from './colorwheel';
@@ -886,6 +887,7 @@ export function registerCommands() {
   list.push(...colorModeCommands(), ...livePaletteCommands(app));
   list.push(...tagGroupCommands());
   list.push(...exportCommands());
+  list.push(...celLinkCommands());
 
   defineCommands(list);
 }
@@ -1099,6 +1101,7 @@ export const MENUS: MenuDef[] = [
         item('layer.lock'),
         item('layer.alphaLock'),
         item('anim.shared'),
+        item('anim.continuous'),
         item('layer.reference'),
         sep,
         item('layer.mergeDown', { label: mergeLabel() }),
@@ -1197,6 +1200,9 @@ export const MENUS: MenuDef[] = [
       item('anim.celProps'),
       item('anim.reverse'),
       item('anim.alignFrames'),
+      sep,
+      ...celLinkItems(),
+      framesAndCelsMenu(),
       sep,
       item('anim.addMoves'),
       item('anim.newTag'),

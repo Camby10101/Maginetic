@@ -8,7 +8,9 @@ import { FnEntry } from './history';
 import { apply, boundsOfPoints, inflate, intersect, multiply, snapOut, union, type Mat, type Point, type Rect } from './geom';
 import { blockOf, clipBase, clippedOn, duplicateBlock, hasTree, hiddenBy, isShown, landsInClip, lockedBy, rendersIn, siblingBelow } from './groups';
 import {
+  applyCel,
   blendOp,
+  cloneCel,
   createMask,
   duplicateLayer,
   isGroup,
@@ -703,10 +705,13 @@ export function moveFrameContent(doc: Doc, offsets: Map<number, Point>, layers: 
   doc.structural(
     label,
     () => {
+      // a linked cel is one cel: it moves with the first of its frames that moves
+      const once = doc.linkOnce();
       doc.eachFrame((i) => {
         const o = offsets.get(i);
         if (!o || (!o.x && !o.y)) return;
         for (const l of moving) {
+          if (!once(l)) continue;
           l.x += o.x;
           l.y += o.y;
         }
@@ -799,8 +804,14 @@ export function mergeDown(doc: Doc) {
     () => {
       // the result differs per frame when either layer does
       if (isRaster(up) && up.animated && !lo.animated && doc.frames.length > 1) doc.makeAnimated(lo, true);
-      if (lo.animated) doc.eachFrame(() => mergeInto(doc, up, lo, atop));
-      else mergeInto(doc, up, lo, atop);
+      if (lo.animated) {
+        // a linked cel stays one cel only where what lands on it is the same on all its frames, and merges once
+        unevenLinks(doc, lo, up);
+        const once = doc.linkOnce();
+        doc.eachFrame(() => {
+          if (once(lo)) mergeInto(doc, up, lo, atop);
+        });
+      } else mergeInto(doc, up, lo, atop);
       // merging gives ordinary pixels, as with type layers
       changeTilemap(lo, null);
       doc.layers.splice(doc.layers.indexOf(up), 1);
@@ -828,8 +839,14 @@ function mergeClipped(doc: Doc, base: RasterLayer, clipped: Layer[]) {
       const all = () => {
         for (const up of clipped) mergeInto(doc, up, base, true);
       };
-      if (base.animated) doc.eachFrame(all);
-      else all();
+      if (base.animated) {
+        // linked cels: split where the clipped layers differ between their frames, then merge into each link once
+        for (const up of clipped) unevenLinks(doc, base, up);
+        const once = doc.linkOnce();
+        doc.eachFrame(() => {
+          if (once(base)) all();
+        });
+      } else all();
       changeTilemap(base, null);
       doc.layers = doc.layers.filter((l) => !clipped.includes(l));
       doc.activeId = base.id;
@@ -837,6 +854,31 @@ function mergeClipped(doc: Doc, base: RasterLayer, clipped: Layer[]) {
     },
     'merge',
   );
+}
+
+/**
+ * Before `up` merges into `lo` frame by frame: the frames of each of lo's linked cels get copies of their own where
+ * what lands on them differs from frame to frame (up has cels there that are not linked together).
+ */
+function unevenLinks(doc: Doc, lo: RasterLayer, up: Layer) {
+  if (!isRaster(up) || !up.animated) return;
+  doc.stash();
+  const home = doc.loadedFrameId;
+  const linkOf = (l: RasterLayer, id: string) => (id === home ? l.celLink : (l.cels.get(id)?.link ?? null));
+  const links = new Map<string, string[]>();
+  for (const f of doc.frames) {
+    const k = linkOf(lo, f.id);
+    if (k) links.set(k, [...(links.get(k) ?? []), f.id]);
+  }
+  for (const ids of links.values()) {
+    const u = linkOf(up, ids[0]);
+    if (ids.length < 2 || (u && ids.every((id) => linkOf(up, id) === u))) continue;
+    for (const id of ids) {
+      const own = cloneCel(lo.cels.get(id)!);
+      lo.cels.set(id, own);
+      if (id === home) applyCel(lo, own);
+    }
+  }
 }
 
 /**
@@ -1055,8 +1097,13 @@ export function rasterizeLayer(doc: Doc, layer: Layer) {
  * so layer-wide changes such as masks reach every frame. For use inside structural.
  */
 function eachCelOf(doc: Doc, layer: Layer, fn: () => void) {
-  if (isRaster(layer) && layer.animated && doc.frames.length > 1) doc.eachFrame(() => fn());
-  else fn();
+  if (isRaster(layer) && layer.animated && doc.frames.length > 1) {
+    // a linked cel is one cel, so it changes once
+    const once = doc.linkOnce();
+    doc.eachFrame(() => {
+      if (once(layer)) fn();
+    });
+  } else fn();
 }
 
 // ---------- masks ----------
@@ -1400,7 +1447,10 @@ export class RegionEdit {
     doc.structural(
       label,
       () => {
+        // a linked cel is one cel, so it changes once
+        const once = doc.linkOnce();
         doc.eachFrame(() => {
+          if (!once(this.layer)) return;
           let e: RegionEdit;
           try {
             e = new RegionEdit(doc, { ...this.o, which: this.which });

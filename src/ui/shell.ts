@@ -485,9 +485,12 @@ function installDrop(app: App, view: CanvasView) {
   });
   window.addEventListener('drop', async (e) => {
     if (!hasFiles(e)) return;
+    // images dropped on the timeline are added there (ui/timelinecels.ts), which marks the drop as taken
+    const taken = e.defaultPrevented;
     e.preventDefault();
     depth = 0;
     mark(false);
+    if (taken) return;
     const files = [...(e.dataTransfer?.files ?? [])];
     const doc = app.doc;
     // dropping onto an open canvas places images as layers; anywhere else opens them

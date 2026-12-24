@@ -83,8 +83,12 @@ export interface Settings {
    * the wheel's options (see app/colorwheel.ts).
    */
   colorWheel: { view: 'square' | 'wheel'; model: 'rgb' | 'ryb' | 'normal'; harmony: string; discrete: boolean; flipY: boolean };
-  /** Onion skin: faint copies of the frames before (red) and after (blue) the current one. */
-  onion: { on: boolean; before: number; after: number; opacity: number; tint: boolean };
+  /**
+   * Onion skin: faint copies of the frames before (red) and after (blue) the current one. With loopTag they come from
+   * the tag the current frame is in, wrapping round its ends (Aseprite's "Loop through tag frames"); with front they
+   * are drawn over the current frame instead of behind it.
+   */
+  onion: { on: boolean; before: number; after: number; opacity: number; tint: boolean; loopTag: boolean; front: boolean };
   /** Playback stays inside the tag the current frame is in. */
   playTag: boolean;
   /** Last used sprite sheet export options. Packed sheets can trim frames to their content, store repeated frames once and extrude edges. Any sheet can leave out empty frames (ignoreEmpty), be padded to power-of-two sides (pow2) and be split into a sheet per tag group (splitGroups). */
@@ -165,7 +169,7 @@ export const DEFAULT_SETTINGS: Settings = {
   exportScale: 1,
   colorMode: 'hsv',
   colorWheel: { view: 'square', model: 'rgb', harmony: 'none', discrete: false, flipY: false },
-  onion: { on: false, before: 1, after: 1, opacity: 0.4, tint: true },
+  onion: { on: false, before: 1, after: 1, opacity: 0.4, tint: true, loopTag: false, front: false },
   playTag: true,
   sheet: { layout: 'horizontal', columns: 0, spacing: 0, border: 0, scale: 1, data: 'hash', normals: false, trim: true, merge: true, extrude: 0, ignoreEmpty: false, pow2: false, splitGroups: false },
   gif: { scale: 1, loop: true, format: 'gif' },

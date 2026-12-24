@@ -2,7 +2,7 @@
 // for each frame under them. Groups are folders that fold their layers away, and have no cels of their own.
 import { goFrame, selectedFrames, selectFrames } from '../app/animation';
 import type { App } from '../app/app';
-import { item, runCommand } from '../app/commands';
+import { runCommand } from '../app/commands';
 import type { Doc } from '../core/doc';
 import { setCollapsed } from '../core/groupops';
 import { clipBase, depthOf, isInside, isShown, visibleRows } from '../core/groups';
@@ -10,6 +10,7 @@ import { isGroup, isRaster, type GroupLayer, type Layer, type RasterLayer } from
 import { h } from './dom';
 import { icon } from './icons';
 import { contextMenu } from './menu';
+import { celChipMenu, celLinkMarks, dragCels, focusTimeline, markLinkedCel, showLinkPartners } from './timelinecels';
 import '../styles/groups.css';
 
 /** How far each level of groups indents the names of the layers in it, in pixels. */
@@ -26,9 +27,9 @@ export class TimelineLayers {
 
   /**
    * `strip` is the frames' scroller (the rows line up under its frames), `cell` the width of one frame, and `picked`
-   * is called after a click on a cel moves to its frame.
+   * is called after a click on a cel moves to its frame. Dragged cels show where they will land in `track`.
    */
-  constructor(private app: App, private strip: HTMLElement, private cell: number, private picked: () => void) {
+  constructor(private app: App, private strip: HTMLElement, private cell: number, private picked: () => void, private track: HTMLElement) {
     this.corner = h('div', { class: 'tl-corner' }, 'Layers');
     this.names = h('div', { class: 'tl-names' });
     this.side = h('div', { class: 'tl-side' }, this.corner, this.names);
@@ -39,7 +40,9 @@ export class TimelineLayers {
   render(d: Doc, force = false) {
     const list = visibleRows(d.layers);
     const one = (l: Layer) => {
-      const cels = isRaster(l) ? `${!l.animated || d.frames.length === 1}:${d.frames.map((_, i) => d.celOpacityAt(l, i)).join(',')}` : '';
+      const cels = isRaster(l)
+        ? `${!l.animated || d.frames.length === 1}:${d.frames.map((_, i) => d.celOpacityAt(l, i)).join(',')}:${celLinkMarks(d, l).map((m) => m?.link ?? '').join(',')}`
+        : '';
       return `${l.id}|${l.name}|${l.kind}|${depthOf(l)}|${isGroup(l) && l.collapsed}|${isShown(l)}|${l.clip}|${cels}`;
     };
     const sig = `${d.activeId}#${d.frames.length}#${list.map(one).join('/')}`;
@@ -56,6 +59,8 @@ export class TimelineLayers {
     for (const row of this.rows.children) {
       const chips = row.children;
       for (let i = 0; i < chips.length; i++) chips[i].classList.toggle('current', i === frame);
+      // the current cel's linked partners light up on the active layer's row
+      if (row.classList.contains('tl-celrow')) showLinkPartners(row as HTMLElement, frame);
     }
   }
 
@@ -130,19 +135,22 @@ export class TimelineLayers {
       }
       return row;
     }
-    row.append(...this.chips(d, l));
+    row.append(...this.chips(d, l, row));
     return row;
   }
 
-  private chips(d: Doc, l: RasterLayer): HTMLElement[] {
+  private chips(d: Doc, l: RasterLayer, row: HTMLElement): HTMLElement[] {
     const linked = !l.animated || d.frames.length === 1;
+    const marks = celLinkMarks(d, l);
     return d.frames.map((_, i) => {
       const v = d.celOpacityAt(l, i);
       const pct = Math.round(v * 100);
       const tip = linked ? `"${l.name}" shows one image on every frame, at ${pct}% opacity` : `"${l.name}" on frame ${i + 1}: ${pct}% opacity`;
       const chip = h('div', { class: `tl-cel${linked ? ' linked' : ''}${v < 1 ? ' faded' : ''}`, dataset: { i: String(i), tip, tipSub: 'Double-click: Cel Properties' } }, v < 1 ? `${pct}%` : '');
       chip.style.setProperty('--cel', String(v));
+      markLinkedCel(chip, marks[i]);
       chip.addEventListener('pointerdown', (e) => {
+        focusTimeline(this.strip, 'cels');
         if (e.button !== 0) return;
         if (d.activeId !== l.id) this.select(d, l);
         // inside a run of selected frames the run stays, so Cel Properties changes them all
@@ -151,6 +159,8 @@ export class TimelineLayers {
         else if (!sel.includes(i)) selectFrames(d, i, i);
         goFrame(i);
         this.picked();
+        // dragged, the selected cels move to other frames or onto a layer in the Layers panel
+        dragCels(e, d, row, this.track, this.strip, this.picked);
       });
       chip.addEventListener('dblclick', (e) => {
         e.stopPropagation();
@@ -162,7 +172,7 @@ export class TimelineLayers {
           selectFrames(d, i, i);
           goFrame(i);
         }
-        contextMenu(e, [item('anim.celProps')]);
+        contextMenu(e, celChipMenu());
       });
       return chip;
     });

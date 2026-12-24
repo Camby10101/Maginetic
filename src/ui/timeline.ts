@@ -13,6 +13,7 @@ import { icon } from './icons';
 import { contextMenu, type MenuItem } from './menu';
 import { TimelineLayers } from './timeline-layers';
 import { groupBars, selectRun, tagGroupMenu } from './tagstrip';
+import { copyFramesDrop, copyKey, focusTimeline, frameClipItems, installTimelineDrop, installTimelineKeys } from './timelinecels';
 import { iconButton, toggleButton } from './widgets';
 
 /** Width of one frame cell, gap included. */
@@ -105,9 +106,12 @@ export class Timeline {
     this.track = h('div', { class: 'tl-track' }, this.tagRow, this.cellRow);
     this.strip = h('div', { class: 'tl-strip' }, this.track);
     // the layers: their cels under the frames, their names beside them, lined up again as the tags come and go
-    this.layers = new TimelineLayers(app, this.strip, CELL, () => this.updateCurrent());
+    this.layers = new TimelineLayers(app, this.strip, CELL, () => this.updateCurrent(), this.track);
     this.track.append(this.layers.rows);
     new ResizeObserver(() => this.layers.align()).observe(this.tagRow);
+    // copy and paste of frames and cels while the timeline has focus, and image files dropped on it
+    installTimelineKeys(this.strip);
+    installTimelineDrop(this.strip, this.cellRow, this.track);
     // the mouse wheel scrolls sideways
     this.strip.addEventListener('wheel', (e) => {
       if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && !e.ctrlKey) {
@@ -231,6 +235,8 @@ export class Timeline {
       item('anim.newFrame'),
       item('anim.newEmptyFrame'),
       item('anim.deleteFrame', { label: many ? `Delete ${sel.length} Frames` : 'Delete Frame' }),
+      { sep: true },
+      ...frameClipItems(),
       { sep: true },
       item('anim.duration', { label: many ? `Frame Duration (${sel.length} frames)…` : 'Frame Duration…' }),
       item('anim.celProps'),
@@ -418,6 +424,7 @@ export class Timeline {
   // ---------- pointer ----------
 
   private onCellDown(e: PointerEvent, d: Doc, i: number) {
+    focusTimeline(this.strip, 'frames');
     if (e.button !== 0) return;
     const onDur = !!(e.target as HTMLElement).closest('.tl-dur');
     if (onDur && e.detail > 1) return;
@@ -455,13 +462,19 @@ export class Timeline {
         const r = this.cellRow.getBoundingClientRect();
         target = Math.max(0, Math.min(d.frames.length, Math.round((ev.clientX - r.left) / CELL)));
         marker.style.left = `${target * CELL - 2}px`;
+        marker.classList.toggle('copy', copyKey(ev));
         const sr = this.strip.getBoundingClientRect();
         if (ev.clientX < sr.left + 20) this.strip.scrollLeft -= 10;
         else if (ev.clientX > sr.right - 20) this.strip.scrollLeft += 10;
       },
-      () => {
+      (ev) => {
         marker.remove();
         for (const c of cells) c.classList.remove('dragging');
+        if (dragging && copyKey(ev)) {
+          // Alt or Ctrl copies the frames to the gap instead, as in Aseprite (inside the run too)
+          if (target >= 0) copyFramesDrop(d, a, b, target);
+          return;
+        }
         if (!dragging) {
           // A plain click in the run picks just that frame. On a duration it keeps the run, so a
           // double-click there changes the duration of every selected frame.
