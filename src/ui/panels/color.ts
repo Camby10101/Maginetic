@@ -1,7 +1,7 @@
 // Color panel (HSV picker for the foreground/background colour) and Swatches panel (palettes).
 import type { App } from '../../app/app';
 import { chipMenu, copyHexCode, pasteHexSwatches } from '../../app/colorcodes';
-import { addDocSwatch, deleteDocSwatches, docPaletteDoc, editSwatchColor, loadDocPalette } from '../../app/livepalette';
+import { addDocSwatch, deleteDocSwatches, docPaletteDoc, editSwatchColor, loadDocPalette, pickDocSwatch } from '../../app/livepalette';
 import { currentRamps, fitRamps, newRampName, rampsArranged, resetRamps, setRamps, swatchesReplaced, swatchRemoved } from '../../app/ramps';
 import { currentPaletteKey, currentSwatches, saveSettings, settings } from '../../app/settings';
 import { flattenToCanvas } from '../../core/doc';
@@ -82,6 +82,8 @@ export class SwatchesPanel implements PanelContent, SwatchesHost {
   /** Shows only the swatches whose hex code fits (see hexMatches). */
   private filter: HTMLInputElement;
   private live: ReturnType<typeof liveToggle>;
+  /** Adds the foreground colour to My Swatches, or (Indexed Color) a colour picked for the document's palette. */
+  private addBtn: HTMLButtonElement;
   /** Swatches selected by place (Shift+click, Select Used / Unused Colors). */
   selected = new Set<number>();
   /** The palette the selection belongs to. */
@@ -105,7 +107,8 @@ export class SwatchesPanel implements PanelContent, SwatchesHost {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
       openMenu(this.menu(), r.left, r.bottom + 2, { minWidth: 230 });
     });
-    const add = iconButton('plus', 'Add the foreground color to My Swatches', () => this.addColor(this.app.fg));
+    // (an Indexed Color document's foreground colour is always in its palette, so its + picks a new colour)
+    this.addBtn = iconButton('plus', 'Add the foreground color to My Swatches', () => (docPaletteDoc(this.app) ? void pickDocSwatch(this.app) : this.addColor(this.app.fg)));
     this.live = liveToggle(app);
     this.filter = h('input', { class: 'input sw-filter', type: 'text', spellcheck: false, autocomplete: 'off', placeholder: 'Filter by hex', 'aria-label': 'Filter swatches by hex code', dataset: { tip: 'Shows the swatches whose hex code has these digits (#1a: codes that start with them)' } });
     this.filter.addEventListener('input', () => this.render());
@@ -118,7 +121,7 @@ export class SwatchesPanel implements PanelContent, SwatchesHost {
       }
     });
     this.tools = [];
-    this.el = h('div', { class: 'swatches-panel panel-pad' }, h('div', { class: 'sw-head' }, this.picker.el, this.info, this.live.el, add, more), this.filter, this.grid);
+    this.el = h('div', { class: 'swatches-panel panel-pad' }, h('div', { class: 'sw-head' }, this.picker.el, this.info, this.live.el, this.addBtn, more), this.filter, this.grid);
     app.events.on('colors', () => this.markCurrent());
     // palettes and ramps changed elsewhere (Lospec, Color Ramp, templates) show at once
     let shown = '';
@@ -172,6 +175,9 @@ export class SwatchesPanel implements PanelContent, SwatchesHost {
     const n = fits.filter(Boolean).length;
     this.info.textContent = q ? `${n}/${colors.length}` : `${colors.length}`;
     this.info.dataset.tip = q ? `${n} of ${colors.length} colors` : `${colors.length} colors`;
+    const addTip = docPaletteDoc(this.app) ? 'Add a color to the document’s palette' : 'Add the foreground color to My Swatches';
+    this.addBtn.dataset.tip = addTip;
+    this.addBtn.setAttribute('aria-label', addTip);
     // (an Indexed Color document's palette shows in its order, its places being what files keep)
     const ramps = settings.rampRows !== false && colors.length && !docPaletteDoc(this.app) ? currentRamps() : [];
     this.grid.classList.toggle('as-ramps', ramps.length > 0);

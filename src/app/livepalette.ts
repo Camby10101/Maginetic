@@ -212,6 +212,21 @@ export function addDocSwatch(a: App, c: RGB) {
   setDocPalette(doc, [...doc.palette, toHex(c)], 'Add Swatch', doc.transparentIndex, 'swatches');
 }
 
+/**
+ * The Swatches panel's + for an Indexed Color document: picks a colour to add to its palette, starting from the
+ * foreground colour (which is always one of the palette's already).
+ */
+export async function pickDocSwatch(a: App) {
+  const doc = docPaletteDoc(a);
+  if (!doc) return;
+  if (doc.palette.length >= MAX_INDEXED) {
+    toast(`An Indexed Color palette holds at most ${MAX_INDEXED} colors.`);
+    return;
+  }
+  const c = await pickColor(a.fg, 'Add Swatch');
+  if (c && a.doc === doc) addDocSwatch(a, c);
+}
+
 /** Moves swatch `from` of the document's palette to place `to`. The picture stays as it is. */
 export function moveDocSwatch(a: App, from: number, to: number) {
   const doc = docPaletteDoc(a);

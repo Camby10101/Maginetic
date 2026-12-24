@@ -4833,10 +4833,16 @@ async function palette() {
       check(pal[3] === '#44aa44' && (await hexAt('Body', 21, 3, 1)) === '#44aa44' && (await steps()) === before + 1, `editing a swatch of Indexed Color recolors its pixels on every frame, in one step (${pal.join(' ')})`);
       await page.keyboard.press('Control+z');
       check(!!(await until(page, async () => (await mode()).palette[3] === '#00ff00' && (await hexAt('Body', 21, 3, 1)) === '#00ff00')), 'one undo puts the swatch and its pixels back');
+      // the + picks a color to add (the foreground color is always one of the palette's), here red a second time
+      await page.locator('.swatches-panel [aria-label="Add a color to the document’s palette"]').click();
+      await page.waitForSelector('.color-dialog');
+      await page.locator('.color-dialog .cp-hex').fill('ff0000');
+      await page.locator('.color-dialog .cp-hex').press('Enter');
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const eight = await until(page, async () => { const x = (await mode()).palette; return x.length === 8 && x; });
+      check(eight && eight[7] === '#ff0000' && (await lastStep()) === 'Add Swatch', `the Swatches panel's + adds a color picked for the document's palette (${eight?.join(' ')})`);
       // two swatches with one color: both change, and it says so
-      await page.evaluate(() => window.__maginetic.setFg({ r: 255, g: 0, b: 0 }));
-      await page.locator('.swatches-panel [aria-label="Add the foreground color to My Swatches"]').click();
-      await until(page, async () => (await mode()).palette.length === 8);
       await editSwatch('#ff0000', '#ee2222');
       const two = (await mode()).palette;
       check(two[2] === '#ee2222' && two[7] === '#ee2222' && (await toastSeen('2 swatches had this color')), `a swatch sharing its color with another changes with it, and the app says so (${two.join(' ')})`);
