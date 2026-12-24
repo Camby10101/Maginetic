@@ -1,6 +1,9 @@
 // About, Keyboard Shortcuts, Recover Unsaved Work and Uninstall dialogs.
 import { closeAll, pendingRecovery, recoverRecord } from '../../app/files';
-import { allShortcuts } from '../../app/commands';
+import { allShortcuts, runCommand } from '../../app/commands';
+import { FIXED_KEYS, toolTarget } from '../../app/keymap';
+import { keysOf } from '../../app/keys';
+import '../../styles/keymap.css';
 import { recovery, type RecoveryRecord } from '../../io/autosave';
 import { platform } from '../../platform';
 import { TOOL_GROUPS } from '../../tools/index';
@@ -39,26 +42,6 @@ export async function aboutDialog() {
   await dlg.open();
 }
 
-const EXTRA_KEYS: { label: string; key: string }[] = [
-  { label: 'Pan (hold)', key: 'Space' },
-  { label: 'Pick a color while painting (hold)', key: 'Alt' },
-  { label: 'Move tool (hold)', key: 'Mod' },
-  { label: 'Brush size smaller / bigger', key: '[ / ]' },
-  { label: 'Brush hardness lower / higher', key: 'Shift+[ / Shift+]' },
-  { label: 'Tool opacity 10% … 100%', key: '1 … 0' },
-  { label: 'Straight line on from the last point', key: 'Shift+click' },
-  { label: 'Snap that line to a clean ratio (1:1, 2:1 …)', key: 'Shift+Ctrl+click' },
-  { label: 'Swap colors', key: 'X' },
-  { label: 'Default colors', key: 'D' },
-  { label: 'Show / hide panels', key: 'Tab' },
-  { label: 'Next tool in a group', key: 'Shift+letter' },
-  { label: 'Nudge (Move tool)', key: 'Arrows' },
-  { label: 'Flip the tile to stamp (Tile Stamp)', key: 'Space+X / Space+Y' },
-  { label: 'Pick the tile under the pointer (Tile Stamp)', key: 'Alt+click' },
-  { label: 'Apply / cancel transform or crop', key: 'Enter / Esc' },
-  { label: 'Finish / drop a polygon or curve', key: 'Enter / Esc' },
-];
-
 /** The timeline's mouse actions, listed with the animation keys. */
 const TIMELINE_KEYS: { label: string; key: string }[] = [
   { label: 'Stop playing', key: 'Esc' },
@@ -72,40 +55,53 @@ const TIMELINE_KEYS: { label: string; key: string }[] = [
 /** Animation commands in the order the Animation menu has them. */
 const ANIM_ORDER = ['anim.play', 'anim.first', 'anim.prev', 'anim.next', 'anim.last', 'anim.newFrame', 'anim.newEmptyFrame', 'anim.deleteFrame', 'anim.newTag', 'anim.onion', 'anim.exportSheet', 'anim.exportGif'];
 
+/** Keys written in words in places ("Shift+its key"): only the Ctrl in them is spelled for the platform. */
+const keyText = (k: string) => (k.includes(' ') ? k.replace(/Mod/g, fmtKey('Mod')) : fmtKey(k));
+
+/** Help › Keyboard Shortcuts: the shortcuts as they are now (Edit › Keyboard Shortcuts changes them). */
 export async function shortcutsDialog() {
   const dlg = new Dialog<boolean>('Keyboard Shortcuts', { icon: 'keyboard', width: 640, className: 'shortcuts-dialog' });
   const search = h('input', { class: 'input wide', type: 'text', placeholder: 'Search shortcuts…', spellcheck: false });
   const list = h('div', { class: 'shortcut-list' });
-  const tools = TOOL_GROUPS.map((g) => ({
-    label: g.tools.map((id) => app.tools.get(id)?.name ?? id).join(' / '),
-    key: g.key,
-  }));
-  const menus = allShortcuts().sort((a, b) => a.label.localeCompare(b.label));
+  // tools that share a shortcut go on one line ("Brush / Pencil / Spray  B"), in toolbox order
+  const toolKeys = new Map<string, string[]>();
+  for (const g of TOOL_GROUPS) {
+    for (const id of g.tools) for (const k of keysOf(toolTarget(id))) toolKeys.set(k, [...(toolKeys.get(k) ?? []), app.tools.get(id)?.name ?? id]);
+  }
+  const tools = [...toolKeys].map(([key, names]) => ({ label: names.join(' / '), keys: [key] }));
+  const cmds = allShortcuts().sort((a, b) => a.label.localeCompare(b.label));
   const rank = (id: string) => (ANIM_ORDER.includes(id) ? ANIM_ORDER.indexOf(id) : ANIM_ORDER.length);
-  const anim = menus
+  const anim = cmds
     .filter((m) => m.id.startsWith('anim.'))
     .sort((a, b) => rank(a.id) - rank(b.id))
     .map((m) => (m.id === 'anim.play' ? { ...m, label: 'Play / stop' } : m));
-  const sections: [string, { label: string; key: string }[]][] = [
+  // the colours' and the brush's keys are listed with the keys that work on the canvas
+  const onCanvas = (id: string) => id.startsWith('color.') || id.startsWith('brush.');
+  const one = (x: { label: string; key: string }) => ({ label: x.label, keys: [x.key] });
+  const sections: [string, { label: string; keys: string[] }[]][] = [
     ['Tools', tools],
-    ['Animation', [...anim, ...TIMELINE_KEYS]],
-    ['Menus', menus.filter((m) => !m.id.startsWith('anim.'))],
-    ['Canvas & painting', EXTRA_KEYS],
+    ['Animation', [...anim, ...TIMELINE_KEYS.map(one)]],
+    ['Commands', cmds.filter((m) => !m.id.startsWith('anim.') && !onCanvas(m.id))],
+    ['Canvas & painting', [...cmds.filter((m) => onCanvas(m.id)), ...FIXED_KEYS.filter((f) => !TIMELINE_KEYS.some((t) => t.label === f.label)).map(one)]],
   ];
   const render = () => {
     const q = search.value.trim().toLowerCase();
     const out: HTMLElement[] = [];
     for (const [title, items] of sections) {
-      const hits = items.filter((i) => !q || i.label.toLowerCase().includes(q) || i.key.toLowerCase().includes(q));
+      const hits = items.filter((i) => !q || i.label.toLowerCase().includes(q) || i.keys.some((k) => k.toLowerCase().includes(q) || keyText(k).toLowerCase().includes(q)));
       if (!hits.length) continue;
       out.push(h('div', { class: 'form-section' }, title));
-      for (const i of hits) out.push(h('div', { class: 'shortcut-row' }, h('span', {}, i.label), h('span', { class: 'kbd' }, i.key.includes(' ') ? i.key.replace(/Mod/g, fmtKey('Mod')) : fmtKey(i.key))));
+      for (const i of hits) {
+        out.push(h('div', { class: 'shortcut-row' }, h('span', {}, i.label), h('span', { class: 'kbd-set' }, ...i.keys.map((k) => h('span', { class: 'kbd' }, keyText(k))))));
+      }
     }
     if (!out.length) out.push(h('div', { class: 'panel-empty' }, 'No matching shortcuts'));
     list.replaceChildren(...out);
   };
   search.addEventListener('input', render);
   dlg.add(search, list);
+  // the editor opens once this list has closed
+  dlg.button('Change Shortcuts…', false, { left: true, onClick: () => void setTimeout(() => void runCommand('edit.keyboardShortcuts'), 0) });
   dlg.button('Close', true, { primary: true });
   render();
   await dlg.open();

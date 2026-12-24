@@ -5,6 +5,8 @@ import { icon } from './icons';
 export interface MenuItem {
   label?: string;
   key?: string;
+  /** The command the item runs, when item() made it from one (Edit › Keyboard Shortcuts files commands by their menus). */
+  command?: string;
   icon?: string;
   swatch?: string;
   /**

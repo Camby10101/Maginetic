@@ -1,6 +1,8 @@
 // The toolbox: one button per tool group (with a flyout for grouped tools) and the colour chips.
 import type { App } from '../app/app';
 import { chipMenu } from '../app/colorcodes';
+import { toolTarget } from '../app/keymap';
+import { keysOf } from '../app/keys';
 import { toHex } from '../core/color';
 import { TOOLBOX, type ToolGroup } from '../tools/index';
 import { pickColor } from './colorpicker';
@@ -28,8 +30,8 @@ export class Toolbox {
     }
     this.fgChip = h('div', { class: 'chip fg', dataset: { tip: 'Foreground color', tipSub: 'Click to pick a color · right-click to copy or paste a hex code' } });
     this.bgChip = h('div', { class: 'chip bg', dataset: { tip: 'Background color', tipSub: 'Click to pick a color · right-click to copy or paste a hex code' } });
-    const swap = h('button', { class: 'swap', type: 'button', tabIndex: -1, dataset: { tip: 'Swap colors', tipKey: 'X' } }, icon('swap'));
-    const reset = h('button', { class: 'reset', type: 'button', tabIndex: -1, dataset: { tip: 'Default colors', tipKey: 'D' } }, icon('reset'));
+    const swap = h('button', { class: 'swap', type: 'button', tabIndex: -1, dataset: { tip: 'Swap colors', tipCmd: 'color.swap' } }, icon('swap'));
+    const reset = h('button', { class: 'reset', type: 'button', tabIndex: -1, dataset: { tip: 'Default colors', tipCmd: 'color.reset' } }, icon('reset'));
     swap.addEventListener('click', () => app.swapColors());
     reset.addEventListener('click', () => app.resetColors());
     this.fgChip.addEventListener('click', async () => {
@@ -96,7 +98,7 @@ export class Toolbox {
       return {
         label: t.name,
         icon: t.icon,
-        key: g.key,
+        key: keysOf(toolTarget(id))[0],
         checked: () => this.app.tool.id === id,
         action: () => this.app.setTool(id),
       };
@@ -117,7 +119,8 @@ export class Toolbox {
       b.replaceChildren(...kids);
       b.classList.toggle('active', cur.group === g.id);
       b.dataset.tip = t.name;
-      b.dataset.tipKey = g.key;
+      // the tool's shortcut when the tip shows (Edit › Keyboard Shortcuts can change it)
+      b.dataset.tipCmd = toolTarget(t.id);
       if (g.tools.length > 1) b.dataset.tipSub = 'Hold or right-click for more tools';
       else delete b.dataset.tipSub;
     }

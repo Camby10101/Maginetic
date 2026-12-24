@@ -1,0 +1,200 @@
+/* Edit › Keyboard Shortcuts: every tool and command with its shortcuts as keys to click and change; also the keys of
+   Help › Keyboard Shortcuts and the search box of Edit › Preferences. */
+.keymap-dialog .dialog-body {
+  gap: 8px;
+}
+
+.km-list {
+  display: flex;
+  flex-direction: column;
+  height: 400px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* the section names stay at the top while their rows scroll under them */
+.km-section {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-top: 0;
+  padding-top: 6px;
+  background: var(--c-bg1);
+}
+
+.km-note {
+  padding: 3px 2px 4px;
+  color: var(--c-text-faint);
+  font-size: 11px;
+}
+
+.km-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto 22px;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding: 1px 2px;
+}
+
+.km-row:hover,
+.km-row:focus-within {
+  background: var(--c-bg2);
+}
+
+.km-icon {
+  display: flex;
+  justify-content: center;
+}
+
+.km-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.km-path {
+  margin-left: 8px;
+  color: var(--c-text-faint);
+  font-size: 11px;
+}
+
+/* changed from the shortcuts Maginetic comes with: marked, and the reset arrow shows */
+.km-row.changed .km-label::after {
+  content: ' •';
+  color: var(--c-accent);
+}
+
+.km-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.km-chip {
+  display: inline-flex;
+}
+
+.km-key,
+.km-add,
+.km-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5px;
+  background: var(--c-bg3);
+  color: var(--c-text);
+  border: 1px solid var(--c-line-dark);
+  box-shadow: var(--raised);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+  outline: none;
+}
+
+.km-key {
+  min-width: 22px;
+}
+
+.km-del,
+.km-add {
+  width: 18px;
+  padding: 0;
+  color: var(--c-icon);
+}
+
+.km-del {
+  margin-left: -1px;
+  background: var(--c-bg2);
+}
+
+/* the remove and add buttons show on the row the pointer or the focus is on */
+.km-row:not(:hover):not(:focus-within) .km-del,
+.km-row:not(:hover):not(:focus-within) .km-add:not(.recording) {
+  opacity: 0;
+}
+
+.km-key:hover,
+.km-add:hover,
+.km-del:hover {
+  background: var(--c-bg4);
+}
+
+.km-key:focus-visible,
+.km-add:focus-visible,
+.km-del:focus-visible {
+  outline: 1px dotted var(--c-accent);
+  outline-offset: 1px;
+}
+
+/* waiting for the new keys */
+.km-key.recording,
+.km-add.recording {
+  width: auto;
+  min-width: 90px;
+  padding: 0 6px;
+  background: var(--c-accent);
+  color: var(--c-on-accent);
+  box-shadow: var(--sunken);
+}
+
+.km-reset {
+  width: 20px;
+  height: 20px;
+}
+
+.km-row:not(.changed) .km-reset {
+  visibility: hidden;
+}
+
+.km-row.fixed {
+  color: var(--c-text-dim);
+}
+
+.km-status {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-height: 16px;
+  color: var(--c-text-dim);
+  font-size: 11px;
+}
+
+.km-hint {
+  flex: 1;
+  min-width: 0;
+}
+
+.km-hint.warn {
+  color: var(--c-danger);
+}
+
+.km-count {
+  flex: none;
+  color: var(--c-text-faint);
+}
+
+/* Help › Keyboard Shortcuts: a command's shortcuts side by side */
+.kbd-set {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+/* Edit › Preferences: settings and sections that don't match the search are hidden (rows are grids, so the hidden
+   attribute alone would not hide them) */
+.prefs-search {
+  margin-bottom: 2px;
+}
+
+.prefs-out {
+  display: none !important;
+}
+
+.prefs-dialog .prefs-none {
+  padding: 10px 4px;
+}

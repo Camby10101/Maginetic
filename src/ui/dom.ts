@@ -111,8 +111,8 @@ export function isTyping(): boolean {
 
 export const isMac = /Mac/.test(navigator.platform);
 
-/** Key names shown in words, where the character alone is too small to see in the pixel font. */
-const KEY_WORDS: Record<string, string> = { ',': 'Comma', '.': 'Period' };
+/** Key names shown in words, where the character alone is too small to see in the pixel font, and the mouse's side buttons. */
+const KEY_WORDS: Record<string, string> = { ',': 'Comma', '.': 'Period', MouseX1: 'Mouse X1', MouseX2: 'Mouse X2' };
 
 /** Formats a shortcut like "Ctrl+Shift+S" for display. */
 export function fmtKey(k: string): string {

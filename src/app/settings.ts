@@ -89,6 +89,11 @@ export interface Settings {
   font: { cellW: number; cellH: number; chars: string; mono: boolean; spacing: number; spaceWidth: number; format: 'text' | 'xml'; sample: string };
   /** Last used New Character options: view, sprite size, extra layers and guides. */
   character: { view: CharacterView; w: number; h: number; weapon: boolean; shadow: boolean; guides: boolean; baseBody: boolean };
+  /**
+   * Shortcuts changed in Edit › Keyboard Shortcuts: every shortcut of each command (by id) or tool ("tool:pencil") that
+   * was changed, an empty list for none. The rest keep the shortcuts the code gives them (see app/keymap.ts).
+   */
+  keymap: Record<string, string[]>;
 }
 
 const KEY = 'maginetic.settings';
@@ -142,6 +147,7 @@ export const DEFAULT_SETTINGS: Settings = {
   tiled: { flips: true, layers: 'merged' },
   font: { cellW: 8, cellH: 8, chars: ASCII, mono: false, spacing: 1, spaceWidth: 4, format: 'text', sample: 'The quick brown fox jumps over the lazy dog!' },
   character: { view: 'side', w: 32, h: 32, weapon: false, shadow: true, guides: true, baseBody: false },
+  keymap: {},
 };
 
 function load(): Settings {

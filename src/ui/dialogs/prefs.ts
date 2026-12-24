@@ -8,6 +8,8 @@ import { Dialog, row } from '../dialog';
 import { h } from '../dom';
 import { toast } from '../feedback';
 import { checkbox, Dropdown, NumberField, segmented } from '../widgets';
+import { runCommand } from '../../app/commands';
+import { addSettingsSearch } from './prefsearch';
 
 type Scale = 'system' | 'crisp' | number;
 
@@ -129,11 +131,19 @@ export async function preferencesDialog() {
     180,
   );
 
+  // Edit › Keyboard Shortcuts, from here too (and found by searching for "shortcuts" or "keys")
+  const keys = h('button', { class: 'btn small', type: 'button', dataset: { tip: 'Change the keys of commands and tools' } }, 'Keyboard Shortcuts…');
+  keys.addEventListener('click', () => {
+    dlg.close(true);
+    setTimeout(() => void runCommand('edit.keyboardShortcuts'), 0);
+  });
+
   dlg.add(
     h('div', { class: 'form-section' }, 'Interface'),
     row('Theme', theme.el),
     row('Fonts', fonts.el),
     isElectron ? row('Interface size', scale.el) : null,
+    row('Shortcuts', keys),
     h('div', { class: 'form-section' }, 'Canvas'),
     row('Checkerboard', checker.el),
     row('', checkbox('Show pixel grid when zoomed in', settings.pixelGrid, (v) => {
@@ -163,6 +173,7 @@ export async function preferencesDialog() {
       changed();
     }).el),
   );
+  addSettingsSearch(dlg.body);
   dlg.button('Close', true, { primary: true });
   await dlg.open();
 }
