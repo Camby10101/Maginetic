@@ -470,7 +470,7 @@ export const LESSONS: Lesson[] = [
       {
         title: 'Group the layers',
         text: [
-          'Select the four layers and press `Ctrl+G` (**Layer › Group Layers**), or make an empty group with **Layer › New Group** and drag the layers into it.',
+          'Pick the Base layer and press `Ctrl+G` (**Layer › Group Layers**) to put it in a new group, then drag the Shadow, Highlight and Rim light rows into the group, above the Base. **Layer › New Group** makes an empty group to drag layers into.',
           'The group moves, hides and fades as one: drag it with the Move tool, click its eye or lower its opacity, and every layer in it follows, clipping masks too. Fading the group fades the finished toadstool, where fading each layer on its own would let the layers show through one another.',
         ],
         figures: [{ art: 'clip-toadstool', caption: 'Four layers, one group' }],

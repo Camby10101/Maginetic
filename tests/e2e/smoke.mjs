@@ -62,10 +62,13 @@
 //      a hidden, a faded and a locked group, Pass Through against Normal with a Multiply layer, clipping by Alt+click
 //      and a clipped adjustment layer, nested and empty groups, a group's pixels as a selection, the Move tool on a
 //      group over two frames, folding in the Layers panel and the timeline, and .mgn, Aseprite and PSD round trips.
+//   21. Lessons 0.8.0: the Shading with clipping masks and groups and the Autotiles lessons, every step with its
+//      pictures drawn, and each Try it: the toadstool opened unclipped and clipped, grouped, a new group, Pass Through,
+//      Merge Group, the pieces opened and made into a 47-tile terrain, and the Godot TileSet and Tiled exports.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
-// `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides` or `... groups` runs one scenario.
+// `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides`, `... groups` or `... lessons08` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7812,6 +7815,214 @@ async function groups() {
   }
 }
 
+// ---------- 21. 0.8.0 lessons ----------
+
+async function lessons08() {
+  console.log('\nlessons08');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  const menu = async (top, name) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  /** The document: its layers bottom first as "name", with "[group]", "^" when clipped and ":mode" for a blend mode other than Normal. */
+  const doc = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      if (!d) return null;
+      return {
+        name: d.name,
+        w: d.width,
+        h: d.height,
+        docs: window.__maginetic.docs.length,
+        layers: d.layers.map((l) => `${l.name}${l.kind === 'group' ? ' [group]' : ''}${l.clip ? '^' : ''}${l.blend && l.blend !== 'normal' ? `:${l.blend}` : ''}`),
+        active: d.active?.name ?? null,
+      };
+    });
+  const stepTitle = () => page.locator('.learn .learn-stitle').textContent();
+  /** Every picture of the step on screen has pixels. */
+  const drawn = () =>
+    page.evaluate(() => {
+      const cs = [...document.querySelectorAll('.learn canvas.learn-px')];
+      return (
+        cs.length > 0 &&
+        cs.every((c) => {
+          if (!c.width || !c.height) return false;
+          const g = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          for (let i = 3; i < g.length; i += 4) if (g[i]) return true;
+          return false;
+        })
+      );
+    });
+  const tryIt = (label) => page.locator('.learn .learn-try .btn', { hasText: label }).first();
+  const goTo = async (i) => {
+    await page.locator('.learn .learn-dot').nth(i).click();
+    return until(page, async () => (await page.locator('.learn .learn-dot').nth(i).evaluate((e) => e.classList.contains('on'))) && (await stepTitle()));
+  };
+  /** Opens a lesson from the Tutorials menu and goes through every step, checking each draws its pictures. */
+  const walk = async (title, want) => {
+    if (!(await page.locator('.learn').count())) await page.keyboard.press('Shift+F1');
+    await page.waitForSelector('.learn');
+    await menu('Tutorials', title);
+    const opened = await until(page, async () => (await page.locator('.learn .learn-ltitle').textContent()) === title);
+    check(!!opened, `the Tutorials menu opens "${title}"`);
+    const n = await page.locator('.learn .learn-dot').count();
+    check(n === want.length, `"${title}" has ${want.length} steps (${n})`);
+    for (let i = 0; i < n; i++) {
+      const t = await goTo(i);
+      const pics = await page.locator('.learn canvas.learn-px').count();
+      const ok = pics === 0 || !!(await until(page, drawn));
+      check(t === want[i] && ok, `step ${i + 1}, "${t}", ${pics ? `draws its ${pics} picture${pics > 1 ? 's' : ''}` : 'has no pictures'}`);
+    }
+  };
+  /** Clicks a Try it button of step i and waits for `done` to say it worked. */
+  const tryOn = async (i, label, done) => {
+    await goTo(i);
+    await tryIt(label).click();
+    return until(page, done);
+  };
+  const activate = async (name) => {
+    const id = await page.evaluate((n) => window.__maginetic.doc.layers.find((l) => l.name === n)?.id ?? 'none', name);
+    await page.locator(`.layers-panel .layer-row[data-id="${id}"]`).click();
+    await until(page, async () => (await doc())?.active === name);
+  };
+
+  try {
+    await part('the clipping masks and groups lesson', async () => {
+      await page.locator('.welcome .preset', { hasText: 'Tutorials' }).waitFor();
+      await walk('Shading with clipping masks and groups', [
+        'One layer per job',
+        'Clip the shading to the base',
+        'Shadows on Multiply',
+        'Highlights and a rim light',
+        'Group the layers',
+        'Pass Through or Normal',
+        'Merge the group when it is done',
+      ]);
+    });
+
+    await part('its Try it buttons', async () => {
+      const before = (await doc())?.docs ?? 0;
+      const d = await tryOn(1, 'Open it unclipped', async () => {
+        const x = await doc();
+        return x && x.docs > before && x;
+      });
+      check(d?.w === 32 && d.h === 32 && d.layers.join(', ') === 'Base, Shadow:multiply, Highlight, Rim light', `Try it opens the toadstool unclipped, its Shadow on Multiply (${d?.layers.join(', ')})`);
+      for (const name of ['Shadow', 'Highlight', 'Rim light']) {
+        await activate(name);
+        await tryIt('Create Clipping Mask').click();
+        await until(page, async () => (await doc())?.layers.includes(`${name}^${name === 'Shadow' ? ':multiply' : ''}`));
+      }
+      const clipped = await doc();
+      check(clipped?.layers.join(', ') === 'Base, Shadow^:multiply, Highlight^, Rim light^', `Create Clipping Mask clips Shadow, Highlight and Rim light to the base (${clipped?.layers.join(', ')})`);
+      // nothing of the shading shows past the base now: the composite is clear wherever Base is
+      const spill = await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        const base = d.layers.find((l) => l.name === 'Base');
+        const b = base.ctx.getImageData(0, 0, d.width, d.height).data;
+        let outside = 0;
+        for (const l of d.layers) {
+          if (l === base) continue;
+          const g = l.ctx.getImageData(0, 0, d.width, d.height).data;
+          for (let i = 3; i < g.length; i += 4) if (g[i] && !b[i]) outside++;
+        }
+        return outside;
+      });
+      check(spill > 0, `the shading painted past the base (${spill} pixels) is still on its layers, only hidden by the clipping masks`);
+
+      await goTo(4);
+      await activate('Base');
+      await tryIt('Group Layers').click();
+      const grouped = await until(page, () =>
+        page.evaluate(() => {
+          const d = window.__maginetic.doc;
+          const base = d.layers.find((l) => l.name === 'Base');
+          return base?.parent?.kind === 'group' && d.active === base.parent ? base.parent.name : null;
+        }),
+      );
+      check(!!grouped, `Group Layers puts the Base in a new group (${grouped})`);
+      const groups = (x) => x?.layers.filter((l) => l.endsWith('[group]')).length ?? 0;
+      const g0 = groups(await doc());
+      await tryIt('New Group').click();
+      const more = await until(page, async () => groups(await doc()) > g0);
+      check(!!more, 'New Group adds an empty group');
+
+      const before2 = (await doc())?.docs ?? 0;
+      const p = await tryOn(5, 'Open it on the grass', async () => {
+        const x = await doc();
+        return x && x.docs > before2 && x;
+      });
+      check(p?.layers.join(', ') === 'Ground, Cast shadow:multiply, Base, Shadow:multiply, Highlight, Rim light', `Try it opens the toadstool on the grass with its cast shadow on Multiply (${p?.layers.join(', ')})`);
+      await tryIt('Group Layers').click();
+      const pg = await until(page, async () => {
+        const x = await doc();
+        return groups(x) === 1 && x;
+      });
+      check(!!pg && (await page.evaluate(() => window.__maginetic.doc.active?.blend)) === 'pass-through', `and Group Layers groups it in Pass Through (${pg?.layers.join(', ')})`);
+      const merged = await tryOn(6, 'Merge Group', async () => {
+        const x = await doc();
+        return x && groups(x) === 0 && x;
+      });
+      check(!!merged, `Merge Group merges the group into one layer (${merged?.layers.join(', ')})`);
+    });
+
+    await part('the autotiles lesson', async () => {
+      await walk('Autotiles', ['Tiles that join by themselves', 'Draw the pieces', 'Make the terrain', '47 tiles or 16', 'Paint with the Terrain Brush', 'Into Godot and Tiled']);
+    });
+
+    await part('its Try it buttons', async () => {
+      const before = (await doc())?.docs ?? 0;
+      const d = await tryOn(1, 'Open the pieces', async () => {
+        const x = await doc();
+        return x && x.docs > before && x;
+      });
+      check(d?.w === 32 && d.h === 48 && d.layers.join(', ') === 'Pieces', `Try it opens the six pieces, 32 x 48 px (${d?.w} x ${d?.h}, ${d?.layers.join(', ')})`);
+      const before2 = d?.docs ?? 0;
+      await tryOn(2, 'Open the pieces', async () => ((await doc())?.docs ?? 0) > before2);
+      await tryIt('New Terrain from Pieces…').click();
+      await page.waitForSelector('.dialog');
+      const info = (await page.locator('.dialog .form-hint', { hasText: 'px from the' }).textContent()) ?? '';
+      check(info.startsWith('47 tiles of 16 × 16 px from the 32 × 48 px at 0, 0 on "Pieces"'), `New Terrain from Pieces makes 47 tiles from them (${info})`);
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const t = await until(page, () =>
+        page.evaluate(() => {
+          const l = window.__maginetic.doc.active;
+          const tm = l?.tilemap;
+          return tm?.terrain ? { tiles: tm.terrain.tiles.size, kind: tm.terrain.kind, tool: window.__maginetic.tool.id } : null;
+        }),
+      );
+      check(t?.tiles === 47 && t.kind === 'blob' && t.tool === 'terrain', `Create makes the 47-tile terrain and picks the Terrain Brush (${t ? `${t.tiles} tiles, ${t.kind}, ${t.tool}` : 'none'})`);
+
+      await goTo(5);
+      for (const [label, word] of [
+        ['Export Godot TileSet…', 'Godot'],
+        ['Export for Tiled…', 'Tiled'],
+      ]) {
+        await tryIt(label).click();
+        const shown = await until(page, async () => (await page.locator('.dialog', { hasText: word }).count()) > 0);
+        check(shown, `${label} opens its dialog`);
+        for (let i = 0; i < 4 && (await page.locator('.dialog').count()); i++) await page.keyboard.press('Escape');
+        await page.waitForSelector('.dialog', { state: 'detached' });
+      }
+    });
+  } catch (err) {
+    check(false, `lessons08 stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -7832,6 +8043,7 @@ if (!only || only === 'autotile') await autotile();
 if (!only || only === 'palette') await palette();
 if (!only || only === 'guides') await guides();
 if (!only || only === 'groups') await groups();
+if (!only || only === 'lessons08') await lessons08();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');
