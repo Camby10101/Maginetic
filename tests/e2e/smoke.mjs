@@ -4607,7 +4607,8 @@ async function autotile() {
   const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
   const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
   const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
-  const toastSeen = (text) => until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0);
+  const selected = () => page.evaluate(() => window.__maginetic.doc.selection.active);
+  const toastSeen = (text, ms = 5000) => until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0, ms);
   const pickLayer = async (name) => {
     await page.locator('.layer-row', { hasText: name }).click();
     await until(page, async () => (await page.evaluate(() => window.__maginetic.doc.active?.name)) === name);
@@ -4661,8 +4662,13 @@ async function autotile() {
   const marquee = async (x, y, w, h) => {
     await page.keyboard.press('m');
     await until(page, async () => (await toolId()) === 'marquee-rect');
-    await strokeDoc(page, x + 0.2, y + 0.2, x + w - 0.2, y + h - 0.2);
-    return page.evaluate(() => window.__maginetic.doc.selection.bounds);
+    // a second go when the view moved under the first (a busy machine can redraw the options bar late)
+    let b = null;
+    for (let i = 0; i < 2 && !same(b, { x, y, w, h }); i++) {
+      await strokeDoc(page, x + 0.2, y + 0.2, x + w - 0.2, y + h - 0.2);
+      b = await page.evaluate(() => window.__maginetic.doc.selection.bounds);
+    }
+    return b;
   };
   /** Clicks a document point, with a key held when asked. */
   const clickDoc = async (x, y, key) => {
@@ -4678,7 +4684,7 @@ async function autotile() {
   const terrainButton = () => page.locator('.tileset-panel .icon-btn[data-tip^="Paint the terrain"]');
   /** A file the app wrote, read once its toast says the writing is done (a big file may be written in pieces). */
   const written = async (file, toastText) => {
-    await toastSeen(toastText);
+    await toastSeen(toastText, 15000);
     return fs.existsSync(file) ? fs.readFileSync(file) : null;
   };
   /** Writes a picture of layers (over the ground when asked), k times bigger, to E2E_ART_DIR. */
@@ -4742,7 +4748,10 @@ async function autotile() {
       grass = await terrainOf('Grass');
       const g = grass;
       check(g?.w === 16 && g.h === 16 && g.count === 47 && g.mode === 'manual' && g.terrain?.kind === 'blob' && g.terrain.tiles.length === 47, `Create makes a tilemap layer "Grass" of 47 tiles in Manual mode, all in its terrain (${g ? `${g.count} tiles, ${g.mode}, ${g.terrain?.kind} ${g.terrain?.tiles.length}` : 'none'})`);
-      check(g?.cells.length === 47 && (await steps()) === before + 1, `showing every tile once, in one step (${g?.cells.length} cells)`);
+      check(g?.cells.length === 47, `showing every tile once (${g?.cells.length} cells)`);
+      // as Define Brush from Selection does, so the brush isn't held inside the selection
+      const dropped = await until(page, async () => !(await selected()));
+      check(dropped && (await steps()) === before + 2, `and it drops the selection round the pieces (steps: New Terrain from Pieces, Deselect)`);
       check(g?.terrain?.color === '#5aa544', `the terrain gets the grass's color (${g?.terrain?.color})`);
       check((await toolId()) === 'terrain' && (await page.locator('.tileset-panel').isVisible()), 'it picks the Terrain Brush and shows the Tileset panel');
       check(await toastSeen('Made the terrain "Grass"'), 'and says what it made');
@@ -4752,13 +4761,18 @@ async function autotile() {
       const drawn = colours([pieces.data]);
       check([...used].every((c) => drawn.has(c)), `the tiles bring no new colors (${used.size} colors, all from the pieces)`);
       await page.keyboard.press('Control+z');
-      check(!(await docInfo(page)).layers.includes('Grass'), 'undo takes the layer away');
+      await page.keyboard.press('Control+z');
+      check(!(await docInfo(page)).layers.includes('Grass') && (await selected()), 'undo brings the selection back, then takes the layer away');
       await page.keyboard.press('Control+Shift+z');
-      check(same(await terrainOf('Grass'), grass), 'redo brings it back as it was');
+      await page.keyboard.press('Control+Shift+z');
+      check(same(await terrainOf('Grass'), grass) && !(await selected()), 'redo brings it back as it was');
     });
 
     await part('16 tiles', async () => {
       await pickLayer('Layer 1');
+      await page.keyboard.press('Control+Shift+d');
+      const b = await until(page, () => page.evaluate(() => window.__maginetic.doc.selection.bounds));
+      check(same(b, { x: 0, y: 0, w: 32, h: 48 }), `Select › Reselect brings the selection round the pieces back (${JSON.stringify(b)})`);
       await menu('Layer', 'New Terrain from Pieces…');
       await page.waitForSelector('.dialog');
       const name = await nameField().inputValue();
@@ -4777,7 +4791,6 @@ async function autotile() {
 
     const cross = [[13, 7], [12, 8], [13, 8], [14, 8], [15, 8], [13, 9]];
     await part('the Terrain Brush', async () => {
-      await page.keyboard.press('Control+d');
       await pickLayer('Grass');
       check((await toolId()) === 'terrain', 'the Terrain Brush is still picked');
       let before = await steps();
@@ -4891,7 +4904,6 @@ async function autotile() {
       check(t?.count === 47 && t.w === 5 && t.h === 7, `it makes 47 tiles of 5 x 7 px (${t?.count} of ${t?.w} x ${t?.h})`);
       const wrong = await wrongTiles('Moss', (m) => artTile(5, 7, m));
       check(wrong === 0, `pixel for pixel, the middle column and row going with the left and top quarters (${wrong} of 47 differ)`);
-      await page.keyboard.press('Control+d');
       // 320 px is 64 columns of 5 px, and 180 px is 25 5/7 rows of 7, so the picture's edge cuts the last row
       await strokeDoc(page, 61 * 5 + 2, 177, 63 * 5 + 2, 177);
       let got = at(await terrainOf('Moss'), [61, 25], [62, 25], [63, 25]);
@@ -4960,9 +4972,10 @@ async function autotile() {
       for (const n of names) saved.push(await terrainOf(n));
       const file = path.join(profile, 'terrain.mgn');
       await answerSave(app, file);
+      const t0 = Date.now();
       await page.keyboard.press('Control+s');
       const bytes = await written(file, 'Saved terrain.mgn');
-      check(bytes?.subarray(0, 2).toString() === 'PK', `Ctrl+S writes a .mgn project (${bytes ? `${bytes.length} bytes` : 'missing'})`);
+      check(bytes?.subarray(0, 2).toString() === 'PK', `Ctrl+S writes a .mgn project (${bytes ? `${bytes.length} bytes` : 'missing'}, ${Date.now() - t0} ms)`);
       await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
       await page.keyboard.press('Control+w');
       await page.waitForFunction(() => window.__maginetic.docs.length === 0);

@@ -156,6 +156,8 @@ export class TilesetPanel implements PanelContent {
     // a terrain's name, and the tool that paints it
     if (tm.terrain) {
       info.textContent += ` · terrain "${tm.terrain.name}"`;
+      // (a narrow panel cuts the line short)
+      info.dataset.tip = info.textContent;
       this.head.append(iconButton('terrain', `Paint the terrain "${tm.terrain.name}" with the Terrain Brush`, () => this.app.setTool('terrain')));
     }
     // another layer's tiles start at the top

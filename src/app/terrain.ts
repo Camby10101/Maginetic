@@ -19,7 +19,7 @@ import { h } from '../ui/dom';
 import { toast } from '../ui/feedback';
 import { NumberField, segmented } from '../ui/widgets';
 import { app } from './app';
-import type { Command } from './commands';
+import { runCommand, type Command } from './commands';
 import { defaultTileSize } from './tilemaps';
 
 type From = 'selection' | 'canvas';
@@ -223,6 +223,8 @@ async function newTerrainDialog(d: Doc, showPanel: () => void) {
   const terrainName = name.value.trim().slice(0, 64) || 'Terrain';
   last = { name: terrainName, kind, from };
   const layer = makeTerrainLayer(d, m, tw, th, kind, terrainName);
+  // the selection only showed where the pieces are: drop it (Reselect brings it back), as the brush paints only inside one
+  if (d.selection.active) await runCommand('select.deselect');
   showPanel();
   app.setTool('terrain');
   const sheetW = m.sheet.columns * tw;
