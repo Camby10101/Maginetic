@@ -257,7 +257,7 @@ export interface AseExportOptions {
  * clipped onto, and the masks of the groups it's in. Each gives a shape (alpha) for a frame, in doc coords. Empty
  * when there's nothing to bake.
  */
-function bakes(doc: Doc, l: RasterLayer, warnings: Set<string>): ((f: number) => { canvas: HTMLCanvasElement; x: number; y: number })[] {
+function bakes(doc: Doc, l: Layer, warnings: Set<string>): ((f: number) => { canvas: HTMLCanvasElement; x: number; y: number })[] {
   const out: ((f: number) => { canvas: HTMLCanvasElement; x: number; y: number })[] = [];
   let comp: Compositor | null = null;
   for (const x of [l, ...ancestorsOf(l)]) {
@@ -292,6 +292,35 @@ function bakedCel(c: Cel, shapes: ReturnType<typeof bakes>, f: number): Cel {
   return { ...c, canvas: k.canvas };
 }
 
+/** The pixel layers that show inside group g: its hidden layers and groups (and reference layers) left out. */
+function shownInside(doc: Doc, g: GroupLayer): RasterLayer[] {
+  const out: RasterLayer[] = [];
+  const walk = (p: GroupLayer) => {
+    for (const l of childrenOf(doc.layers, p)) {
+      if (!l.visible) continue;
+      if (isGroup(l)) walk(l);
+      else if (isRaster(l) && !l.reference) out.push(l);
+    }
+  };
+  walk(g);
+  return out;
+}
+
+/** Whether two or more of the layers have a pixel (alpha > 0) in the same place on the same frame. */
+function overlapping(doc: Doc, comp: Compositor, layers: RasterLayer[]): boolean {
+  if (layers.length < 2) return false;
+  for (let f = 0; f < doc.frames.length; f++) {
+    let hits: Uint8Array | null = null;
+    for (const l of layers) {
+      const c = doc.withFrame(f, () => renderAlone(comp, l));
+      const d = c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height).data;
+      hits ??= new Uint8Array(c.width * c.height);
+      for (let i = 0; i < hits.length; i++) if (d[i * 4 + 3] && hits[i]++) return true;
+    }
+  }
+  return false;
+}
+
 /** Saves a document as an Aseprite file (RGBA). */
 export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Array; warnings: string[] } {
   const warnings = new Set<string>();
@@ -310,11 +339,27 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
   // Aseprite puts every group together one way: on their own (header flag 2) when any group here does
   const separate = doc.layers.some((l) => isGroup(l) && l.blend !== 'pass-through');
   if (separate && doc.layers.some((l) => isGroup(l) && l.blend === 'pass-through')) warnings.add('Aseprite composites every group the same way, so Pass Through groups were saved as Normal groups.');
-  // Aseprite's pass-through groups have no opacity: it goes into the layers inside
+  // Aseprite's pass-through groups have no opacity: it goes into the layers inside. Where those layers overlap that
+  // would blend them twice, so such a group is saved as one layer, put together, at the group's opacity.
+  let comp: Compositor | null = null;
+  const flat = new Set<GroupLayer>();
+  const inFlat = (l: Layer) => ancestorsOf(l).some((g) => flat.has(g));
+  if (!separate) {
+    for (const l of order) {
+      if (!isGroup(l) || l.opacity >= 1 || inFlat(l)) continue;
+      comp ??= new Compositor(doc, { live: false, refs: false });
+      if (!overlapping(doc, comp, shownInside(doc, l))) continue;
+      flat.add(l);
+      warnings.add(`The group "${l.name}" was saved as one layer, as its layers overlap and Aseprite's pass-through groups have no opacity of their own.`);
+    }
+    order.splice(0, order.length, ...order.filter((l) => !inFlat(l)));
+  }
   const groupFade = (l: Layer) => (separate ? 1 : ancestorsOf(l).reduce((k, g) => k * g.opacity, 1));
-  if (!separate && doc.layers.some((l) => isGroup(l) && l.opacity < 1)) warnings.add("Group opacity went into the layers inside (Aseprite's pass-through groups have none).");
+  if (!separate && order.some((l) => isGroup(l) && !flat.has(l) && l.opacity < 1)) warnings.add("Group opacity went into the layers inside (Aseprite's pass-through groups have none).");
   const layers: AseWriteLayer[] = order.map((l) =>
-    isGroup(l)
+    flat.has(l as GroupLayer)
+      ? { name: l.name, visible: l.visible, opacity: Math.round(l.opacity * groupFade(l) * 255), blend: 0, locked: l.locked, childLevel: depthOf(l) }
+      : isGroup(l)
       ? {
           name: l.name,
           visible: l.visible,
@@ -341,6 +386,28 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
   const cels: AseWriteCel[] = [];
   const tilesets: AseTilesets = [];
   order.forEach((l, li) => {
+    if (isGroup(l) && flat.has(l)) {
+      // the group's layers put together (with its mask), without its opacity: that is the layer's
+      const shapes = bakes(doc, l, warnings);
+      comp ??= new Compositor(doc, { live: false, refs: false });
+      const c = comp;
+      const grab = (f: number) => {
+        const canvas = doc.withFrame(f, () => renderAlone(c, l));
+        return grabCel(bakedCel({ canvas, x: 0, y: 0, mask: null, kind: 'raster', text: null, opacity: 1 }, shapes, f), warnings);
+      };
+      if (doc.frames.length > 1 && !shapes.length && !shownInside(doc, l).some((x) => x.animated)) {
+        const g = grab(doc.frameIndex);
+        if (!g) return;
+        cels.push({ layer: li, frame: 0, ...g, opacity: 255 });
+        for (let f = 1; f < doc.frames.length; f++) cels.push({ layer: li, frame: f, x: 0, y: 0, width: 0, height: 0, rgba: new Uint8Array(0), linkTo: 0, opacity: 255 });
+        return;
+      }
+      doc.frames.forEach((_, f) => {
+        const g = grab(f);
+        if (g) cels.push({ layer: li, frame: f, ...g, opacity: 255 });
+      });
+      return;
+    }
     if (!isRaster(l)) return;
     if (writeAseTilemap(doc, l, li, layers[li], tilesets, cels, warnings)) return;
     const shapes = bakes(doc, l, warnings);
