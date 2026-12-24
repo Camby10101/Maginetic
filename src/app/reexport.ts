@@ -66,13 +66,33 @@ export function repeatedExportStates(d: Doc) {
   return platform.exportFolders(d.exports.map((e) => ({ path: e.path, folder: e.folder })));
 }
 
+/** The repeated exports running for each document, which a save made meanwhile waits for. */
+const running = new WeakMap<Doc, Promise<void>>();
+
 /**
  * Runs the document's repeated exports after a save of the file `saved`, and says in one message what was saved, what
  * was exported again and what was skipped and why (a folder that has gone is never made again). False when the document
- * has none, and nothing was said.
+ * has none, and nothing was said. A save made while the last save's exports still run waits for them: both would write
+ * the same files, and this way the files end up as the last save left the document.
  */
 export async function repeatExports(d: Doc, saved: string): Promise<boolean> {
   if (!canRepeatExports || !d.exports.length) return false;
+  const earlier = running.get(d);
+  let finished = () => {};
+  const mine = new Promise<void>((resolve) => (finished = () => resolve()));
+  running.set(d, mine);
+  try {
+    await earlier;
+    await runExports(d, saved);
+  } finally {
+    finished();
+    if (running.get(d) === mine) running.delete(d);
+  }
+  return true;
+}
+
+/** Runs the document's repeated exports once, one after another, and says how they went. */
+async function runExports(d: Doc, saved: string) {
   const list = d.exports.slice();
   document.body.classList.add('busy');
   const outcomes = new Map<RememberedExport, RepeatOutcome>();
@@ -97,5 +117,4 @@ export async function repeatExports(d: Doc, saved: string): Promise<boolean> {
   const all = list.map((e) => outcomes.get(e)!);
   const missed = all.some((o) => !o.done);
   toast(repeatMessage(saved, all), missed ? 'info' : 'ok', missed ? 9000 : 4500);
-  return true;
 }
