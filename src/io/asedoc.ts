@@ -162,16 +162,10 @@ export function importAseprite(bytes: Uint8Array, name: string): AseImport {
       return cel;
     };
 
-    const sources = [...Array(frames.length).keys()].map((f) => {
-      const c = cels.get(f);
-      return c ? (c.linkedFrame ?? c.frame) : -1;
-    });
-    const sharedEverywhere = frames.length > 1 && sources.every((s) => s >= 0 && s === sources[0]);
-    if (sharedEverywhere) {
-      // one image on every frame (a background, say): a shared layer, as Maginetic makes them
-      r.animated = false;
-      applyCel(r, celFor(cels.get(0)));
-    } else if (frames.length > 1) {
+    // One image linked on every frame stays linked cels too (not a layer that is the same on all frames), so
+    // Link and Unlink Cels still work on it and a new empty frame stays empty unless it has Link New Frames.
+    // Maginetic saves its own same-on-all-frames layers with Link New Frames, so they go on growing that way.
+    if (frames.length > 1) {
       for (let f = 0; f < frames.length; f++) r.cels.set(frames[f].id, celFor(cels.get(f)));
       applyCel(r, r.cels.get(doc.frame.id)!);
     } else {
@@ -331,7 +325,18 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
           collapsed: l.collapsed,
           childLevel: depthOf(l),
         }
-      : { name: l.name, visible: l.visible, opacity: Math.round(l.opacity * groupFade(l) * 255), blend: aseBlend(l.blend), reference: l.reference, locked: l.locked, childLevel: depthOf(l), continuous: isRaster(l) && l.continuous },
+      : {
+          name: l.name,
+          visible: l.visible,
+          opacity: Math.round(l.opacity * groupFade(l) * 255),
+          blend: aseBlend(l.blend),
+          reference: l.reference,
+          locked: l.locked,
+          childLevel: depthOf(l),
+          // a layer that is the same on all frames is saved as linked cels; "prefer linked cels" keeps new frames
+          // linked to it too, in Aseprite and when the file opens again here (as Link New Frames)
+          continuous: isRaster(l) && (l.continuous || (!l.animated && doc.frames.length > 1 && !l.tilemap)),
+        },
   );
   const cels: AseWriteCel[] = [];
   const tilesets: AseTilesets = [];
