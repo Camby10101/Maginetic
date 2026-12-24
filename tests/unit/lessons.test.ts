@@ -16,8 +16,8 @@ const arts = Object.fromEntries(
   Object.entries(import.meta.glob('../../src/learn/art/*.json', { eager: true, import: 'default' }) as Record<string, Art>).map(([p, a]) => [p.split('/').pop()!.replace(/\.json$/, ''), a]),
 );
 // the commands are defined in code that needs a browser, so their ids are looked up in the source
-const source = import.meta.glob(['../../src/app/actions.ts', '../../src/core/filters.ts'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-const actions = source['../../src/app/actions.ts'];
+const source = import.meta.glob(['../../src/app/actions.ts', '../../src/app/terrain.ts', '../../src/core/filters.ts'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+const actions = source['../../src/app/actions.ts'] + source['../../src/app/terrain.ts'];
 const filters = source['../../src/core/filters.ts'];
 const commandExists = (id: string) =>
   id.startsWith('filter.') ? filters.includes(`id: '${id.slice('filter.'.length)}'`) : actions.includes(`id: '${id}'`);

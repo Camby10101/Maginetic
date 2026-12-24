@@ -414,6 +414,98 @@ export const LESSONS: Lesson[] = [
     ],
   },
   {
+    id: 'clipping',
+    group: 'Light and form',
+    title: 'Shading with clipping masks and groups',
+    blurb: 'Shade on layers clipped to the base, and move, hide and fade them as one group.',
+    steps: [
+      {
+        title: 'One layer per job',
+        text: [
+          'Instead of shading on the layer with the colours, give each job a layer of its own: **Base** holds the flat colours and the outline, **Shadow** the shadows, **Highlight** the lit side and **Rim light** a thin, cool edge on the far side. You can change one without touching the others, and try another light in seconds.',
+          'The light comes from the top left, as in the Shading lesson.',
+        ],
+        figures: [
+          { art: 'clip-toadstool', only: ['Base'], caption: 'Base: flat colours' },
+          { art: 'clip-toadstool', caption: 'All four layers' },
+        ],
+      },
+      {
+        title: 'Clip the shading to the base',
+        text: [
+          'Painted loosely on layers of their own, shadows and highlights spill past the outline. A **clipping mask** stops that: a clipped layer shows only where the layer under it has pixels, so the shading stays inside the base however you paint it.',
+          'In the Layers panel, hold `Alt` and click the line between two layer rows to clip the upper one to the lower, or pick the layer and choose **Layer › Create Clipping Mask**. Clip Shadow, then Highlight, then Rim light: each one clips to the nearest unclipped layer below it, the Base.',
+        ],
+        figures: [
+          { art: 'clip-toadstool-spill', mark: 'bad', caption: 'Not clipped' },
+          { art: 'clip-toadstool', mark: 'good', caption: 'Clipped to the base' },
+        ],
+        try: [
+          { label: 'Open it unclipped', open: 'clip-toadstool-spill' },
+          { label: 'Create Clipping Mask', command: 'layer.clip' },
+        ],
+      },
+      {
+        title: 'Shadows on Multiply',
+        text: [
+          'Set the Shadow layer’s blend mode to **Multiply** and paint it in a light, cool colour such as lavender. Multiply darkens whatever is under it, so one colour shades the red cap, the pale spots and the stem at once, and the shadows lean towards purple: the same hue shift a ramp’s darker colours give.',
+          'Paint a second, deeper colour where hardly any light reaches, such as under the cap. Multiply makes colours that aren’t in the palette: if the game needs the palette, merge the group when it is finished and use **Image › Mode › Indexed Color**.',
+        ],
+        figures: [
+          { art: 'clip-toadstool', only: ['Shadow'], caption: 'What the Shadow layer holds' },
+          { art: 'clip-toadstool', hide: ['Highlight', 'Rim light'], caption: 'Base and Shadow' },
+        ],
+      },
+      {
+        title: 'Highlights and a rim light',
+        text: [
+          'The Highlight layer stays on **Normal**: paint the lit side in the ramps’ lighter colours, with a small, bright highlight where the light hits hardest. Keep it off the outline.',
+          'A **rim light** is a thin line of a cool colour just inside the outline on the shadow side, as if a second light shone from behind. It lifts the shape off a dark background. Keep it one pixel wide, or it eats the outline.',
+        ],
+        figures: [
+          { art: 'clip-toadstool', hide: ['Rim light'], caption: 'No rim light' },
+          { art: 'clip-toadstool', caption: 'With a rim light' },
+        ],
+      },
+      {
+        title: 'Group the layers',
+        text: [
+          'Select the four layers and press `Ctrl+G` (**Layer › Group Layers**), or make an empty group with **Layer › New Group** and drag the layers into it.',
+          'The group moves, hides and fades as one: drag it with the Move tool, click its eye or lower its opacity, and every layer in it follows, clipping masks too. Fading the group fades the finished toadstool, where fading each layer on its own would let the layers show through one another.',
+        ],
+        figures: [{ art: 'clip-toadstool', caption: 'Four layers, one group' }],
+        try: [
+          { label: 'Group Layers', command: 'layer.group' },
+          { label: 'New Group', command: 'layer.newGroup' },
+        ],
+      },
+      {
+        title: 'Pass Through or Normal',
+        text: [
+          'A group’s blend mode starts as **Pass Through**: the layers in it blend with everything below the group, as if there were no group. Here the cast shadow, on Multiply in the group, darkens the grass under the toadstool.',
+          'Set the group to **Normal** and its layers are put together on their own first, then laid over what is below as one picture. The cast shadow has nothing under it to darken and shows as flat paint. Clipped layers look the same either way: use Normal when a group must not change the layers below it.',
+        ],
+        figures: [
+          { art: 'clip-toadstool-pass', mark: 'good', caption: 'Pass Through' },
+          { art: 'clip-toadstool-normal', mark: 'bad', caption: 'Normal' },
+        ],
+        try: [
+          { label: 'Open it on the grass', open: 'clip-toadstool-pass' },
+          { label: 'Group Layers', command: 'layer.group' },
+        ],
+      },
+      {
+        title: 'Merge the group when it is done',
+        text: [
+          'For animation or export the shading can go back into one layer: select the group and choose **Layer › Merge Group** (`Ctrl+E`). The group becomes one layer that looks just the same, with the blend modes and clipping masks applied.',
+          'Save the layered version first if you might want to change the light later.',
+        ],
+        figures: [{ art: 'clip-toadstool', caption: 'One layer, the same picture' }],
+        try: [{ label: 'Merge Group', command: 'layer.mergeDown' }],
+      },
+    ],
+  },
+  {
     id: 'character',
     group: 'Characters',
     title: 'A character, step by step',
@@ -679,6 +771,71 @@ export const LESSONS: Lesson[] = [
           { art: 'tile-water', play: true, tile: 3, caption: 'Repeated' },
         ],
         try: [{ label: 'Open the water', open: 'tile-water' }],
+      },
+    ],
+  },
+  {
+    id: 'autotiles',
+    group: 'The world',
+    title: 'Autotiles',
+    blurb: 'Draw six pieces, get every tile of a terrain and paint it with the Terrain Brush.',
+    steps: [
+      {
+        title: 'Tiles that join by themselves',
+        text: [
+          'A patch of grass on dirt needs a different tile for every edge, corner and inside corner: 47 of them to cover every way its neighbours can fall. **Autotiles** make them from six pieces you draw, and the **Terrain Brush** picks the right tile as you paint.',
+        ],
+        figures: [{ art: 'autotile-map', caption: 'Painted with one brush' }],
+      },
+      {
+        title: 'Draw the pieces',
+        text: [
+          'Draw the pieces in a block two tiles wide and three high: 32 × 48 px for 16 × 16 tiles. The **bottom four** tiles are a 2 × 2 patch of grass with its whole border round it. **Top right** is the inner corners: grass filling the tile, with a notch cut into each corner where the border turns inwards. **Top left** is the ground outside, which only the 16-tile set uses; leave it clear to lay the terrain over another layer.',
+          'Each tile is put together from quarters of these, so draw the middle of the patch to repeat, keep the border the same all the way along, and cut the notches as deep as the border.',
+        ],
+        figures: [{ art: 'autotile-pieces', caption: 'The six pieces' }],
+        try: [{ label: 'Open the pieces', open: 'autotile-pieces' }],
+      },
+      {
+        title: 'Make the terrain',
+        text: [
+          'Select the layer the pieces are on and choose **Layer › New Terrain from Pieces…**. Pick **47 tiles**, check the tile size, and the preview shows every tile before you create them.',
+          'The tiles go on a new tilemap layer in Manual tile mode, so touching up a tile changes it everywhere it is used.',
+        ],
+        figures: [{ art: 'autotile-blob', caption: '47 tiles from six pieces' }],
+        try: [
+          { label: 'Open the pieces', open: 'autotile-pieces' },
+          { label: 'New Terrain from Pieces…', command: 'layer.newTerrain' },
+        ],
+      },
+      {
+        title: '47 tiles or 16',
+        text: [
+          'The **47-tile** set matches tiles on their sides and corners, so paths one tile wide and inner corners come out right. The **16-tile** set matches on corners only: fewer tiles, made with the Outside piece too, but a strip of terrain must be at least two tiles wide.',
+        ],
+        figures: [
+          { art: 'autotile-blob', caption: '47 tiles' },
+          { art: 'autotile-corner', caption: '16 tiles' },
+        ],
+      },
+      {
+        title: 'Paint with the Terrain Brush',
+        text: [
+          'New Terrain from Pieces picks the **Terrain Brush** for you. Paint on the tilemap layer and it lays the terrain a cell at a time, changing the tiles round each one so the borders join. Hold `Alt` to erase, and `Shift`-click to paint a straight line from the last cell.',
+          'Keep the ground on a layer below, here dirt, so the terrain layer holds only the grass.',
+        ],
+        figures: [{ art: 'autotile-map', caption: 'Grass on its own layer over the dirt' }],
+      },
+      {
+        title: 'Into Godot and Tiled',
+        text: [
+          '**Pixel › Export Godot TileSet…** writes a Godot 4 TileSet with the terrain set up: Match Corners and Sides for the 47-tile set, Match Corners for the 16-tile one, ready to paint with in Godot’s TileMap editor.',
+          '**Pixel › Export for Tiled…** writes the map, its tileset and the terrain as a Wang set, so Tiled’s Terrain Brush paints with it too.',
+        ],
+        try: [
+          { label: 'Export Godot TileSet…', command: 'pixel.exportGodotTiles' },
+          { label: 'Export for Tiled…', command: 'pixel.exportTiled' },
+        ],
       },
     ],
   },
