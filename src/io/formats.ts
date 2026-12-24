@@ -1,12 +1,13 @@
 // File formats: the .mgn project format (a zip of PNGs plus JSON), PSD import/export,
 // image decoding and the export encoders (PNG, indexed PNG, JPEG, WebP, QOI).
-import { readPsd, writePsd, type Layer as PsdLayer, type Psd } from 'ag-psd';
+import { readPsd, writePsd, type Color as PsdColor, type Layer as PsdLayer, type LayerEffectsInfo, type Psd } from 'ag-psd';
 import { strFromU8, strToU8, unzipSync, zipSync, zlibSync } from 'fflate';
 import { ADJ_DEFS } from '../core/adjust';
 import { canvasToBlob, cloneCanvas, createCanvas } from '../core/canvas';
 import { linkFirsts, sharedLinks } from '../core/cellinks';
 import { Doc, flattenToCanvas, TAG_COLORS, type Frame, type Tag, type TagDir, type TagGroup } from '../core/doc';
 import { uid } from '../core/events';
+import { anyEffect, defaultEffects, effectsFromJSON, type LayerEffects, type OverlayBlend } from '../core/effects';
 import { normalizeTree } from '../core/groups';
 import {
   AdjustmentLayer,
@@ -151,6 +152,8 @@ interface MgnLayer {
   collapsed?: boolean;
   /** New Frame links the layer's new cel to the one it copies (0.8, see RasterLayer.continuous). */
   continuous?: boolean;
+  /** Live layer effects: outline, drop shadow, glow and color overlay (0.8); missing: none. */
+  effects?: LayerEffects;
 }
 
 interface MgnDoc {
@@ -226,6 +229,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
     if (l.reference) e.reference = true;
     if (l.parent) e.parent = doc.layers.indexOf(l.parent);
     if (l.clip) e.clip = true;
+    if (anyEffect(l.effects) && l.kind !== 'adjustment') e.effects = l.effects;
     let mask = l.mask;
     if (isRaster(l)) {
       const c0 = l.animated ? (l.cels.get(doc.frames[0].id) ?? celOf(l)) : celOf(l);
@@ -438,6 +442,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     if (layer.blend === 'pass-through' && !isGroup(layer)) layer.blend = 'normal';
     layer.reference = e.reference === true;
     layer.clip = e.clip === true;
+    layer.effects = layer.kind === 'adjustment' ? null : effectsFromJSON(e.effects);
     doc.layers.push(layer);
     doc.layerCounter++;
   }
@@ -552,6 +557,72 @@ function adjFromPsd(a: NonNullable<PsdLayer['adjustment']>): AdjustmentSpec | nu
   }
 }
 
+const psdColor = (hex: string): PsdColor => {
+  const c = parseInt(hex.slice(1, 7), 16) || 0;
+  return { r: (c >> 16) & 255, g: (c >> 8) & 255, b: c & 255 };
+};
+
+const hexOfPsd = (c: PsdColor | undefined, def: string): string => {
+  const o = c as { r?: number; g?: number; b?: number } | undefined;
+  if (!o || typeof o.r !== 'number' || typeof o.g !== 'number' || typeof o.b !== 'number') return def;
+  const h = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  return `#${h(o.r)}${h(o.g)}${h(o.b)}`;
+};
+
+const px = (value: number) => ({ units: 'Pixels' as const, value });
+
+/**
+ * A layer's effects as Photoshop's layer style: Outline as a Stroke, Drop Shadow (its offset as an angle and distance,
+ * spread as a hard size), Outer Glow, and Color Overlay. Only the effects switched on go in.
+ */
+export function psdEffects(fx: LayerEffects | null): LayerEffectsInfo | undefined {
+  if (!anyEffect(fx)) return undefined;
+  const on = { present: true, showInDialog: true, enabled: true };
+  const e: LayerEffectsInfo = {};
+  if (fx.outline.on) e.stroke = [{ ...on, size: px(fx.outline.width), position: fx.outline.position, fillType: 'color', blendMode: 'normal', opacity: 1, color: psdColor(fx.outline.color) }];
+  if (fx.shadow.on) {
+    const s = fx.shadow;
+    // Photoshop's angle is where the light comes from: the shadow falls the other way
+    const angle = s.x || s.y ? (Math.atan2(s.y, -s.x) * 180) / Math.PI : 120;
+    e.dropShadow = [
+      { ...on, color: psdColor(s.color), opacity: s.opacity, blendMode: 'normal', angle, useGlobalLight: false, distance: px(Math.hypot(s.x, s.y)), size: px(s.spread), choke: px(s.spread ? 100 : 0), antialiased: false, layerConceals: true },
+    ];
+  }
+  if (fx.glow.on) e.outerGlow = { ...on, color: psdColor(fx.glow.color), opacity: fx.glow.opacity, blendMode: 'normal', size: px(fx.glow.size), technique: 'softer', source: 'edge' };
+  if (fx.overlay.on) e.solidFill = [{ ...on, color: psdColor(fx.overlay.color), opacity: fx.overlay.opacity, blendMode: fx.overlay.blend }];
+  return e;
+}
+
+/** A Photoshop layer style as effects: its stroke, drop shadow, outer glow and color overlay (anything else is left out). */
+export function effectsFromPsd(e: LayerEffectsInfo | undefined, warnings: Set<string>): LayerEffects | null {
+  if (!e || e.disabled) return null;
+  const fx = defaultEffects();
+  const live = <T extends { enabled?: boolean }>(x: T | T[] | undefined): T | undefined => (Array.isArray(x) ? x.find((i) => i.enabled !== false) : x && x.enabled !== false ? x : undefined);
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(v)));
+  const st = live(e.stroke);
+  if (st) {
+    fx.outline = { on: true, color: hexOfPsd(st.color, '#000000'), position: st.position ?? 'outside', width: clamp(st.size?.value ?? 1, 1, 4), corners: 'square' };
+    if ((st.size?.value ?? 1) > 4) warnings.add('Strokes wider than 4 px became 4 px outlines.');
+  }
+  const sh = live(e.dropShadow);
+  if (sh) {
+    const d = sh.distance?.value ?? 0;
+    const a = ((sh.angle ?? 120) * Math.PI) / 180;
+    const spread = (sh.choke?.value ?? 0) >= 50 ? clamp(sh.size?.value ?? 0, 0, 4) : 0;
+    fx.shadow = { on: true, color: hexOfPsd(sh.color, '#000000'), opacity: sh.opacity ?? 0.75, x: clamp(-d * Math.cos(a), -64, 64), y: clamp(d * Math.sin(a), -64, 64), spread };
+  }
+  const gl = live(e.outerGlow);
+  if (gl) fx.glow = { on: true, color: hexOfPsd(gl.color, '#ffe08a'), opacity: gl.opacity ?? 0.75, size: clamp(gl.size?.value ?? 4, 1, 16) };
+  const so = live(e.solidFill);
+  if (so) {
+    const blend = (['normal', 'multiply', 'screen', 'overlay'] as OverlayBlend[]).find((b) => b === so.blendMode);
+    if (!blend) warnings.add('Color Overlay blend modes other than Normal, Multiply, Screen and Overlay became Normal.');
+    fx.overlay = { on: true, color: hexOfPsd(so.color, '#ff4040'), opacity: so.opacity ?? 1, blend: blend ?? 'normal' };
+  }
+  if (e.innerShadow || e.innerGlow || e.bevel || e.satin || e.gradientOverlay || e.patternOverlay) warnings.add('Layer styles other than Stroke, Drop Shadow, Outer Glow and Color Overlay were left out.');
+  return anyEffect(fx) ? fx : null;
+}
+
 export function importPSD(bytes: Uint8Array, name: string): { doc: Doc; warnings: string[] } {
   const warnings = new Set<string>();
   let psd: Psd;
@@ -590,6 +661,7 @@ export function importPSD(bytes: Uint8Array, name: string): { doc: Doc; warnings
       }
       layer.parent = parent;
       layer.clip = !!l.clipping;
+      layer.effects = layer.kind === 'adjustment' ? null : effectsFromPsd(l.effects, warnings);
       layer.visible = !l.hidden;
       layer.opacity = l.opacity ?? 1;
       const bm = l.blendMode ? FROM_PSD[l.blendMode] : 'normal';
@@ -660,6 +732,7 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
         opened: !l.collapsed,
         clipping: l.clip,
         children: listOf(l),
+        effects: psdEffects(l.effects),
       };
       if (l.mask) pg.mask = { left: 0, top: 0, defaultColor: 255, disabled: !l.mask.enabled, imageData: maskToGray(l.mask.canvas) };
       listOf(l.parent).push(pg);
@@ -682,6 +755,7 @@ export function exportPSD(doc: Doc): { bytes: Uint8Array; warnings: string[] } {
       transparencyProtected: l.alphaLocked,
       imageData: img,
       clipping: l.clip,
+      effects: psdEffects(l.effects),
     };
     if (l.mask) {
       pl.mask = { left: l.x, top: l.y, defaultColor: 255, disabled: !l.mask.enabled, imageData: maskToGray(l.mask.canvas) };

@@ -4,7 +4,9 @@ import { adjustRegion } from './adjust';
 import { alphaBounds, cloneCanvas, createCanvas, cropCanvas, readPixels } from './canvas';
 import type { RGB } from './color';
 import type { Doc } from './doc';
+import { anyEffect, applyOverlay, effectReach, renderEffects, type FxOptions, type LayerEffects } from './effects';
 import { FnEntry } from './history';
+import { modeState } from './indexsync';
 import { apply, boundsOfPoints, inflate, intersect, multiply, snapOut, union, type Mat, type Point, type Rect } from './geom';
 import { blockOf, clipBase, clippedOn, duplicateBlock, hasTree, hiddenBy, isShown, landsInClip, lockedBy, rendersIn, siblingBelow } from './groups';
 import {
@@ -775,6 +777,37 @@ export function pixelsWithMask(l: RasterLayer): HTMLCanvasElement {
   return c.canvas;
 }
 
+/** How a document's effects keep to its color mode (Indexed Color, Grayscale): its colors, solid or clear. */
+export function fxOptions(doc: Doc): FxOptions {
+  const mode = modeState(doc);
+  return mode ? { color: (c) => mode.color(c), hard: true } : {};
+}
+
+/**
+ * A pixel layer's pixels as they show before its opacity and blend mode: its mask applied and its effects drawn in
+ * ('overlay': only its color overlay), on a canvas grown to hold them, and where that lies.
+ */
+export function shownPixels(doc: Doc, l: RasterLayer, which: 'all' | 'overlay' | 'none' = 'all'): { canvas: HTMLCanvasElement; x: number; y: number } {
+  const src = pixelsWithMask(l);
+  const fx = l.effects;
+  if (which === 'none' || !anyEffect(fx)) return { canvas: src, x: l.x, y: l.y };
+  const m = which === 'all' ? effectReach(fx) : 0;
+  const c = createCanvas(src.width + 2 * m, src.height + 2 * m, true);
+  c.ctx.drawImage(src, m, m);
+  const img = c.ctx.getImageData(0, 0, c.canvas.width, c.canvas.height);
+  if (which === 'all') renderEffects(img, fx, fxOptions(doc));
+  else applyOverlay(img, fx.overlay, fxOptions(doc));
+  c.ctx.putImageData(img, 0, 0);
+  return { canvas: c.canvas, x: l.x - m, y: l.y - m };
+}
+
+/** A clipping base's effects once its color overlay went into its pixels: the rest stay live (null when none are left). */
+function withoutOverlay(fx: LayerEffects | null): LayerEffects | null {
+  if (!fx) return null;
+  const rest = { ...fx, overlay: { ...fx.overlay, on: false } };
+  return anyEffect(rest) ? rest : null;
+}
+
 export function mergeDown(doc: Doc) {
   const upper = doc.active;
   if (!upper) fail('Select a layer first.');
@@ -804,14 +837,18 @@ export function mergeDown(doc: Doc) {
     () => {
       // the result differs per frame when either layer does
       if (isRaster(up) && up.animated && !lo.animated && doc.frames.length > 1) doc.makeAnimated(lo, true);
+      // the effects of both go into the pixels; onto its base a clipped layer leaves the base's own (bar its color
+      // overlay, now under the merged pixels) live, as they're made from the base's shape, which stays
+      const loFx = atop ? 'overlay' : 'all';
       if (lo.animated) {
         // a linked cel stays one cel only where what lands on it is the same on all its frames, and merges once
         unevenLinks(doc, lo, up);
         const once = doc.linkOnce();
         doc.eachFrame(() => {
-          if (once(lo)) mergeInto(doc, up, lo, atop);
+          if (once(lo)) mergeInto(doc, up, lo, atop, loFx);
         });
-      } else mergeInto(doc, up, lo, atop);
+      } else mergeInto(doc, up, lo, atop, loFx);
+      lo.effects = atop ? withoutOverlay(lo.effects) : null;
       // merging gives ordinary pixels, as with type layers
       changeTilemap(lo, null);
       doc.layers.splice(doc.layers.indexOf(up), 1);
@@ -836,9 +873,8 @@ function mergeClipped(doc: Doc, base: RasterLayer, clipped: Layer[]) {
     'Merge Clipping Mask',
     () => {
       if (!base.animated && doc.frames.length > 1 && clipped.some((l) => isRaster(l) && l.animated)) doc.makeAnimated(base, true);
-      const all = () => {
-        for (const up of clipped) mergeInto(doc, up, base, true);
-      };
+      // (the base's color overlay goes in under the first; its other effects stay live)
+      const all = () => clipped.forEach((up, i) => mergeInto(doc, up, base, true, i ? 'none' : 'overlay'));
       if (base.animated) {
         // linked cels: split where the clipped layers differ between their frames, then merge into each link once
         for (const up of clipped) unevenLinks(doc, base, up);
@@ -847,6 +883,7 @@ function mergeClipped(doc: Doc, base: RasterLayer, clipped: Layer[]) {
           if (once(base)) all();
         });
       } else all();
+      base.effects = withoutOverlay(base.effects);
       changeTilemap(base, null);
       doc.layers = doc.layers.filter((l) => !clipped.includes(l));
       doc.activeId = base.id;
@@ -885,14 +922,17 @@ function unevenLinks(doc: Doc, lo: RasterLayer, up: Layer) {
  * Draws `up` (with its mask, opacity and blend, or its adjustment) into `lo`. `atop`: up is clipped onto lo, so it
  * keeps to lo's pixels, the way the compositor draws a clipping mask.
  */
-function mergeInto(doc: Doc, up: Layer, lo: RasterLayer, atop = false) {
-  const lb = lo.bounds();
-  const ub = isRaster(up) ? intersect(up.bounds(), inflate(doc.rect, Math.max(doc.width, doc.height))) : null;
+function mergeInto(doc: Doc, up: Layer, lo: RasterLayer, atop = false, loFx: 'all' | 'overlay' | 'none' = 'all') {
+  // both layers as they show, effects drawn in
+  const low = shownPixels(doc, lo, loFx);
+  const upp = isRaster(up) ? shownPixels(doc, up) : null;
+  const lb = { x: low.x, y: low.y, w: low.canvas.width, h: low.canvas.height };
+  const ub = upp ? intersect({ x: upp.x, y: upp.y, w: upp.canvas.width, h: upp.canvas.height }, inflate(doc.rect, Math.max(doc.width, doc.height))) : null;
   const nb = ub ? union(lb, ub)! : lb;
   const c = createCanvas(nb.w, nb.h);
   // the lower cel's own opacity goes into its pixels, so what lands on top keeps its full strength
   c.ctx.globalAlpha = lo.celOpacity;
-  c.ctx.drawImage(pixelsWithMask(lo), lb.x - nb.x, lb.y - nb.y);
+  c.ctx.drawImage(low.canvas, lb.x - nb.x, lb.y - nb.y);
   c.ctx.globalAlpha = 1;
   lo.celOpacity = 1;
   if (isRaster(up) && atop) {
@@ -901,7 +941,7 @@ function mergeInto(doc: Doc, up: Layer, lo: RasterLayer, atop = false) {
     const s = op === 'source-over' ? c : cloneCanvas(c.canvas);
     s.ctx.globalAlpha = up.opacity * up.celOpacity;
     s.ctx.globalCompositeOperation = op === 'source-over' ? 'source-atop' : op;
-    s.ctx.drawImage(pixelsWithMask(up), up.x - nb.x, up.y - nb.y);
+    s.ctx.drawImage(upp!.canvas, upp!.x - nb.x, upp!.y - nb.y);
     s.ctx.globalAlpha = 1;
     s.ctx.globalCompositeOperation = 'source-over';
     if (s !== c) {
@@ -912,7 +952,7 @@ function mergeInto(doc: Doc, up: Layer, lo: RasterLayer, atop = false) {
   } else if (isRaster(up)) {
     c.ctx.globalAlpha = up.opacity * up.celOpacity;
     c.ctx.globalCompositeOperation = blendOp(up.blend);
-    c.ctx.drawImage(pixelsWithMask(up), up.x - nb.x, up.y - nb.y);
+    c.ctx.drawImage(upp!.canvas, upp!.x - nb.x, upp!.y - nb.y);
     c.ctx.globalAlpha = 1;
     c.ctx.globalCompositeOperation = 'source-over';
   } else if (up.kind === 'adjustment') {
