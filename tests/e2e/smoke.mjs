@@ -4945,7 +4945,7 @@ async function linkedCels() {
     });
 
     await part('images dropped on the timeline', async () => {
-      /** Drops PNG files ([name, colour]) on the frame strip, x pixels from its left. */
+      /** Drops files on the frame strip, x pixels from its left: [name, colour] a 4×4 PNG of that colour, [name, bytes] those bytes. */
       const drop = (files, x) =>
         page.evaluate(async ([files, x]) => {
           const png = async (color) => {
@@ -4957,7 +4957,10 @@ async function linkedCels() {
             return new Uint8Array(await (await new Promise((done) => c.toBlob(done))).arrayBuffer());
           };
           const dt = new DataTransfer();
-          for (const [name, color] of files) dt.items.add(new File([await png(color)], name, { type: 'image/png' }));
+          for (const [name, what] of files) {
+            const bytes = typeof what === 'string' ? await png(what) : new Uint8Array(what);
+            dt.items.add(new File([bytes], name, { type: name.endsWith('.gif') ? 'image/gif' : 'image/png' }));
+          }
           const r = document.querySelector('.timeline .tl-cells').getBoundingClientRect();
           const init = { clientX: r.left + x, clientY: r.top + 20, bubbles: true, cancelable: true, dataTransfer: dt };
           const target = document.elementFromPoint(init.clientX, init.clientY);
@@ -4984,6 +4987,27 @@ async function linkedCels() {
       check(one && one.frames === 3 && same(on, [false, true, false]), `one image dropped on frame 2 is a new layer, "coin", with the image on that frame (${show(on)})`);
       await page.keyboard.press('Control+z');
       await until(page, async () => (await docInfo(page)).layers.length === layers);
+      // an animated GIF of one pixel, red then blue for 100 ms each, made by hand
+      const gif = [
+        ...[0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0, 0x80, 0, 0, 255, 0, 0, 0, 0, 255],
+        ...[0x21, 0xff, 0x0b, ...Buffer.from('NETSCAPE2.0'), 3, 1, 0, 0, 0],
+        ...[0x21, 0xf9, 4, 4, 10, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0],
+        ...[0x21, 0xf9, 4, 4, 10, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4c, 0x01, 0],
+        0x3b,
+      ];
+      await drop([['spin.gif', gif]], 3 * 56 - 3);
+      const anim = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.frames === 5 && x.layers.includes('spin') && x;
+      });
+      const spun = (await colorsAt(16, 16)).slice(3).map((p) => p.join(','));
+      const times = await page.evaluate(() => window.__maginetic.doc.frames.slice(3).map((f) => f.duration));
+      check(anim && same(spun, ['255,0,0,255', '0,0,255,255']) && same(times, [100, 100]), `an animated GIF dropped after the last frame adds its frames there, with their durations, on a new layer "spin" (${spun.join(' ')}; ${times.join(', ')} ms)`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => {
+        const x = await docInfo(page);
+        return x.frames === 3 && x.layers.length === layers;
+      });
     });
 
     await part('Onion Skin Settings', async () => {
