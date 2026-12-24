@@ -3,6 +3,7 @@
 // Layout: https://github.com/aseprite/aseprite/blob/main/docs/ase-file-specs.md (little-endian throughout).
 import { strFromU8, strToU8, unzlibSync, zlibSync } from 'fflate';
 import { grayOf, indexPixels } from '../core/indexed';
+import { cleanUserData, userColorOf, type UserData } from '../core/userdata';
 
 export type AseDirection = 'forward' | 'reverse' | 'pingpong' | 'pingpong-reverse';
 
@@ -31,6 +32,8 @@ export interface AseLayer {
   tileset?: number;
   /** A group folded shut in Aseprite's timeline (layer flag 32). */
   collapsed?: boolean;
+  /** The layer's User Data. */
+  data?: UserData;
 }
 
 export interface AseCel {
@@ -46,6 +49,10 @@ export interface AseCel {
   rgba: Uint8Array;
   /** When the file stored a linked cel: the frame it links to (rgba and size are copied from that cel). */
   linkedFrame?: number;
+  /** The cel's z-index (Aseprite 1.3): it moves up or down among the layers on its frame. Missing: 0. */
+  z?: number;
+  /** The cel's User Data. */
+  data?: UserData;
 }
 
 /** A tileset of tilemap layers. */
@@ -84,6 +91,8 @@ export interface AseTag {
   repeat: number;
   /** '#rrggbb' */
   color: string;
+  /** The text of the tag's User Data (its color is the tag's own, as in Aseprite 1.3). */
+  data?: UserData;
 }
 
 /** A slice key: the box from this frame on, until the next key. A 0 × 0 box hides the slice. */
@@ -105,6 +114,8 @@ export interface AseSlice {
   color: string;
   /** Sorted by frame, one per frame. */
   keys: AseSliceKey[];
+  /** The text of the slice's User Data (its color is the slice's own, as in Aseprite). */
+  data?: UserData;
 }
 
 export interface AseFile {
@@ -320,7 +331,7 @@ class Reader {
 }
 
 /** A cel as stored: pixels still in the file's colour depth, links not yet followed. */
-type StoredCel = { layer: number; frame: number; x: number; y: number; opacity: number } & (
+type StoredCel = { layer: number; frame: number; x: number; y: number; opacity: number; z: number; user?: UserData } & (
   | { kind: 'image'; w: number; h: number; data: Uint8Array }
   | { kind: 'link'; link: number }
   | { kind: 'tilemap'; w: number; h: number; cells: Uint32Array }
@@ -358,6 +369,8 @@ class Parser {
   private nextTag = -1;
   /** The slice the next user data chunk belongs to, or null. */
   private nextSlice: AseSlice | null = null;
+  /** Keeps the next user data chunk for the layer or cel just read, or null. */
+  private nextOwner: ((d: UserData) => void) | null = null;
 
   constructor(
     private readonly depth: 8 | 16 | 32,
@@ -373,6 +386,7 @@ class Parser {
     if (OWNS_USER_DATA.has(type)) {
       this.nextTag = -1;
       this.nextSlice = null;
+      this.nextOwner = null;
     }
     try {
       switch (type) {
@@ -477,7 +491,7 @@ class Parser {
     const own = !background && (type !== GROUP_LAYER || !!(this.flags & GROUP_BLEND_VALID));
     const known = blend < ASE_BLEND_MODES.length;
     if (own && !known) this.warn(WARN.blend);
-    this.layers.push({
+    const al: AseLayer = {
       name,
       type,
       childLevel,
@@ -489,7 +503,10 @@ class Parser {
       opacity: own && this.flags & LAYER_OPACITY_VALID ? opacity : 255,
       ...(tileset !== undefined ? { tileset } : {}),
       ...(type === GROUP_LAYER && flags & COLLAPSED ? { collapsed: true } : {}),
-    });
+    };
+    this.layers.push(al);
+    // the user data chunk that may follow is the layer's
+    this.nextOwner = (d) => (al.data = d);
   }
 
   private cel(r: Reader, frame: number) {
@@ -500,8 +517,9 @@ class Parser {
     const type = r.u16();
     const zIndex = r.i16();
     r.skip(5);
-    if (zIndex) this.warn(WARN.zIndex);
-    const at = { layer, frame, x, y, opacity };
+    // (tilemap layers keep no z-index)
+    if (zIndex && type === TILEMAP_CEL) this.warn(WARN.zIndex);
+    const at = { layer, frame, x, y, opacity, z: zIndex };
     if (type === LINKED_CEL) {
       this.cels.push({ ...at, kind: 'link', link: r.u16() });
     } else if (type === RAW_CEL || type === COMPRESSED_CEL) {
@@ -517,6 +535,9 @@ class Parser {
       this.warn(WARN.celKind);
       this.cels.push({ ...at, kind: 'none' });
     }
+    // the user data chunk that may follow is the cel's
+    const stored = this.cels[this.cels.length - 1];
+    this.nextOwner = (d) => (stored.user = d);
   }
 
   /** A compressed tilemap's tiles, in this reader's own bit layout (see AseTilemap), or null when empty or damaged. */
@@ -654,23 +675,30 @@ class Parser {
   }
 
   private userData(r: Reader) {
+    const flags = r.u32();
+    const text = flags & 1 ? r.str() : undefined;
+    const rgba = flags & 2 ? [r.u8(), r.u8(), r.u8(), r.u8()] : null;
+    // (properties come last, and aren't needed)
     const slice = this.nextSlice;
     if (slice) {
       // a slice has one user data chunk, with its colour
       this.nextSlice = null;
-      const flags = r.u32();
-      if (flags & 1) r.str(); // text
-      if (flags & 2) slice.color = hexRGB(r.u8(), r.u8(), r.u8());
+      if (rgba) slice.color = hexRGB(rgba[0], rgba[1], rgba[2]);
+      if (text) slice.data = { text };
       return;
     }
     const tag = this.tags[this.nextTag];
-    // user data of the sprite, a layer, a cel…: nothing to carry over
-    if (!tag) return;
-    this.nextTag = this.nextTag + 1 < this.tags.length ? this.nextTag + 1 : -1;
-    const flags = r.u32();
-    if (flags & 1) r.str(); // text
-    if (flags & 2) tag.color = hexRGB(r.u8(), r.u8(), r.u8());
-    // (properties come last, and aren't needed)
+    if (tag) {
+      this.nextTag = this.nextTag + 1 < this.tags.length ? this.nextTag + 1 : -1;
+      if (rgba) tag.color = hexRGB(rgba[0], rgba[1], rgba[2]);
+      if (text) tag.data = { text };
+      return;
+    }
+    // a layer's or a cel's (the sprite's own has nothing to carry over); a colour with no alpha is none, as in Aseprite
+    const owner = this.nextOwner;
+    this.nextOwner = null;
+    const data = owner && cleanUserData({ text, color: rgba && rgba[3] ? userColorOf(rgba[0], rgba[1], rgba[2], rgba[3]) : undefined });
+    if (owner && data) owner(data);
   }
 
   finish(head: Pick<AseFile, 'width' | 'height' | 'transparentIndex' | 'grid'>): AseFile {
@@ -739,6 +767,10 @@ class Parser {
         rgba: this.toRGBA(src.data, src.w * src.h, layer.background, this.palettes[c.frame], src === c, luts),
       };
       if (src !== c) cel.linkedFrame = src.frame;
+      // each frame keeps its own z-index; a linked cel shares its user data, as in Aseprite
+      if (c.z) cel.z = c.z;
+      const user = c.user ?? src.user;
+      if (user) cel.data = user;
       out.push(cel);
     }
     return out;
@@ -905,6 +937,8 @@ export interface AseWriteLayer {
   childLevel?: number;
   /** A group folded shut. */
   collapsed?: boolean;
+  /** User Data, written in a user data chunk after the layer's. */
+  data?: UserData;
 }
 
 export interface AseWriteCel {
@@ -920,6 +954,10 @@ export interface AseWriteCel {
   linkTo?: number;
   /** A tilemap layer's cel: tile numbers as in AseTilemap, with (x, y) the first tile's place (rgba is ignored). */
   tiles?: { width: number; height: number; cells: Uint32Array };
+  /** The cel's z-index (Aseprite 1.3); missing: 0. */
+  z?: number;
+  /** User Data, written in a user data chunk after the cel's. */
+  data?: UserData;
 }
 
 export interface AseWriteInput {
@@ -932,7 +970,7 @@ export interface AseWriteInput {
   groupsSeparate?: boolean;
   cels: AseWriteCel[];
   /** `repeat` is how many times the tag plays (0 or missing: forever). */
-  tags: { name: string; from: number; to: number; direction: AseDirection; color: string; repeat?: number }[];
+  tags: { name: string; from: number; to: number; direction: AseDirection; color: string; repeat?: number; text?: string }[];
   /** Slices, written in the first frame with a user data chunk each for the colour. Keys past the last frame are left out. */
   slices?: AseSlice[];
   /** Up to 256 '#rrggbb' colours, written as a palette chunk (and an old 0x0004 chunk for old readers). Optional. */
@@ -1122,6 +1160,17 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
       out.setU16(at + 4, type);
       chunks++;
     };
+    /** A user data chunk (for the chunk just written): text and a colour, each if there is one. */
+    const userData = (text: string | undefined, color: string | undefined) =>
+      chunk(USER_DATA_CHUNK, () => {
+        out.u32((text ? 1 : 0) | (color ? 2 : 0));
+        if (text) out.str(text);
+        if (color) for (const b of parseColor(color)) out.u8(b);
+      });
+    const ownData = (d: UserData | undefined) => {
+      const u = cleanUserData(d);
+      if (u) userData(u.text, u.color);
+    };
 
     if (f === 0) {
       chunk(COLOR_PROFILE_CHUNK, () => {
@@ -1189,6 +1238,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
           out.str(l.name);
           if (l.tileset !== undefined && !l.group) out.u32(l.tileset);
         });
+        ownData(l.data);
       }
       if (tags.length) {
         chunk(TAGS_CHUNK, () => {
@@ -1209,17 +1259,8 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
             out.str(t.name);
           }
         });
-        // one user data chunk per tag, in the same order, with the colour newer readers use
-        for (const t of tags) {
-          chunk(USER_DATA_CHUNK, () => {
-            const [r, g, b] = parseColor(t.color);
-            out.u32(2); // has a colour
-            out.u8(r);
-            out.u8(g);
-            out.u8(b);
-            out.u8(255);
-          });
-        }
+        // one user data chunk per tag, in the same order, with the colour newer readers use (and the tag's text)
+        for (const t of tags) userData(t.text || undefined, parseColor(t.color).slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('').replace(/^/, '#'));
       }
       for (const sl of input.slices ?? []) {
         const byFrame = new Map<number, AseSliceKey>();
@@ -1256,14 +1297,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
             }
           }
         });
-        chunk(USER_DATA_CHUNK, () => {
-          const [r, g, b] = parseColor(sl.color);
-          out.u32(2); // has a colour
-          out.u8(r);
-          out.u8(g);
-          out.u8(b);
-          out.u8(255);
-        });
+        userData(cleanUserData(sl.data)?.text, `#${parseColor(sl.color).slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('')}`);
       }
     }
 
@@ -1275,7 +1309,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
         out.i16(Math.round(c.y));
         out.u8(toByte(c.opacity ?? 255));
         out.u16(link !== undefined ? LINKED_CEL : c.tiles ? TILEMAP_CEL : COMPRESSED_CEL);
-        out.i16(0); // z-index
+        out.i16(clampInt(c.z ?? 0, -0x8000, 0x7fff)); // z-index (Aseprite 1.3)
         out.zeros(5);
         if (link !== undefined) {
           out.u16(link);
@@ -1299,6 +1333,7 @@ export function writeAseprite(input: AseWriteInput): Uint8Array {
           out.bytes(zlibSync(pixelsOut(c.rgba.subarray(0, c.width * c.height * 4), c.width, c.height)));
         }
       });
+      ownData(c.data);
     }
 
     out.setU32(start, out.pos - start);

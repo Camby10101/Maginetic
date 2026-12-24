@@ -4,6 +4,7 @@
 import type { Img } from '../core/pixelscale';
 import { playOrder, repeatOrder } from '../core/playback';
 import { remapSlices, scaleSlices, slicesJSON, type Slice } from '../core/slices';
+import { userColorJSON, type UserData } from '../core/userdata';
 import type { GodotAnim, GodotRegion } from './gamedata';
 import { extrudeEdges, nextPowerOfTwo, packFrames, packItems, type Box, type Pixels } from './sheetpack';
 
@@ -20,6 +21,8 @@ export interface SheetTag {
   repeat?: number;
   /** The name of the tag group the tag is in, written into the JSON's frameTags (missing: in no group). */
   group?: string;
+  /** User Data: its color stands for the tag's in frameTags, and its text goes in "data", as Aseprite writes them. */
+  data?: UserData;
 }
 
 export interface SheetOptions {
@@ -294,7 +297,8 @@ export function sheetData(plan: SheetPlan, o: SheetDataOptions): Record<string, 
     .map((t, ti) => {
       const s = slotsOf(t, ti);
       const times = repeatOf(t);
-      return s && { name: t.name, from: s.from, to: s.to, direction: t.direction, ...(times ? { repeat: String(times) } : {}), color: tagColor(t.color), ...(t.group ? { group: t.group } : {}) };
+      const color = t.data?.color ? userColorJSON(t.data.color) : tagColor(t.color);
+      return s && { name: t.name, from: s.from, to: s.to, direction: t.direction, ...(times ? { repeat: String(times) } : {}), color, ...(t.data?.text ? { data: t.data.text } : {}), ...(t.group ? { group: t.group } : {}) };
     })
     .filter((t): t is NonNullable<typeof t> => !!t);
   const name = (i: number) => String(i);

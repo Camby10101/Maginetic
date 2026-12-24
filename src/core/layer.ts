@@ -3,6 +3,7 @@ import type { RGB } from './color';
 import { uid } from './events';
 import { contains, union, type Rect } from './geom';
 import type { Tilemap } from './tilemap';
+import type { UserData } from './userdata';
 
 export type BlendMode =
   | 'normal'
@@ -154,6 +155,8 @@ export abstract class LayerBase {
    * base) has pixels. With no such layer it draws as usual.
    */
   clip = false;
+  /** User Data (Layer Properties): a note and a color kept in files for scripts and game engines. Null: none. */
+  data: UserData | null = null;
   abstract readonly kind: LayerKind;
 
   constructor(name: string) {
@@ -209,6 +212,13 @@ export class RasterLayer extends LayerBase {
   continuous = false;
   /** A tilemap layer's tileset and tile numbers, kept in step with the pixels (see tilesync.ts). */
   tilemap: Tilemap | null = null;
+  /**
+   * Each frame's cel z-index (Cel Properties), keyed by frame id; missing: 0. It moves the layer up or down among its
+   * neighbours on that frame only (see zindex.ts). Frames keep their own, linked or not, as in Aseprite.
+   */
+  celZ = new Map<string, number>();
+  /** Each frame's cel User Data (Cel Properties), keyed by frame id; missing: none. */
+  celData = new Map<string, UserData>();
 
   constructor(name: string, w: number, h: number, x = 0, y = 0) {
     super(name);
@@ -306,10 +316,12 @@ export interface LayerProps {
   clip?: boolean;
   /** New frames link this layer's cel (see RasterLayer.continuous). */
   continuous?: boolean;
+  /** User Data (null: none). Never changed in place, so copies may share it. */
+  data?: UserData | null;
 }
 
 export function getProps(l: Layer): LayerProps {
-  const p: LayerProps = { name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend, reference: l.reference, clip: l.clip };
+  const p: LayerProps = { name: l.name, visible: l.visible, locked: l.locked, opacity: l.opacity, blend: l.blend, reference: l.reference, clip: l.clip, data: l.data };
   if (isRaster(l)) p.alphaLocked = l.alphaLocked;
   if (isRaster(l)) p.continuous = l.continuous;
   return p;
@@ -325,6 +337,7 @@ export function setProps(l: Layer, p: Partial<LayerProps>) {
   if (p.reference !== undefined) l.reference = p.reference;
   if (p.clip !== undefined) l.clip = p.clip;
   if (p.continuous !== undefined && isRaster(l)) l.continuous = p.continuous;
+  if (p.data !== undefined) l.data = p.data;
 }
 
 /**
@@ -371,6 +384,8 @@ export function duplicateLayer(l: Layer): Layer {
   }
   // tilemaps never change in place, so the copy can share its tiles
   d.tilemap = l.tilemap;
+  d.celZ = new Map(l.celZ);
+  d.celData = new Map(l.celData);
   d.parent = l.parent;
   return d;
 }

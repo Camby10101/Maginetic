@@ -42,6 +42,7 @@ import { toast } from '../feedback';
 import { checkbox, Dropdown, NumberField, segmented, sliderField } from '../widgets';
 import { repeatOption } from './reexport';
 import { groupPicker } from './taggroups';
+import { userDataFields } from './userdata';
 
 // ---------- shared ----------
 
@@ -213,7 +214,7 @@ function previewFrames(d: Doc, maxW: number, maxH: number): (i: number) => HTMLC
 }
 
 const sheetTags = (d: Doc): SheetTag[] =>
-  d.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color, repeat: t.repeat, group: d.tagGroups.find((g) => g.id === t.group)?.name }));
+  d.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, direction: t.dir, color: t.color, repeat: t.repeat, group: d.tagGroups.find((g) => g.id === t.group)?.name, data: t.data }));
 
 /** A frame's pixels, read from its canvas the first time they're asked for. */
 function pixelReader(frames: Map<number, HTMLCanvasElement>): (i: number) => ImageData {
@@ -982,6 +983,7 @@ export async function tagDialog(d: Doc, tag: Tag | null, range?: [number, number
   repeat.el.dataset.tip = 'How many times the tag plays';
   repeat.el.dataset.tipSub = 'Then it stops on its last frame. Sprite sheet data keeps it for game engines. With ping-pong, each way counts as one.';
   const group = groupPicker(d, tag);
+  const ud = userDataFields(tag?.data);
   dlg.add(
     row('Name', name),
     row('Frames', from.el, h('span', { class: 'unit' }, 'to'), to.el, h('span', { class: 'form-hint inline' }, `of ${n}`)),
@@ -989,6 +991,7 @@ export async function tagDialog(d: Doc, tag: Tag | null, range?: [number, number
     row('Plays', dir.el),
     row('Repeat', repeat.el),
     row('Group', group.el),
+    ...ud.els,
   );
   if (tag) dlg.button('Delete Tag', 'delete', { left: true, danger: true });
   dlg.button('Cancel', null);
@@ -1005,8 +1008,9 @@ export async function tagDialog(d: Doc, tag: Tag | null, range?: [number, number
   const times = o.repeat > 0 ? o.repeat : undefined;
   // the group, and a new one made for it, go in the same undo step as the rest
   const g = group.value(nm || tag?.name || '');
-  if (tag) d.updateTag(tag.id, { name: nm || tag.name, from: a, to: b, color: o.color, dir: o.dir, repeat: times, group: g.group }, 'Tag Properties', g.newGroup);
-  else d.addTag(a, b, nm || undefined, { color: o.color, dir: o.dir, repeat: times, group: g.group }, g.newGroup);
+  const data = ud.value();
+  if (tag) d.updateTag(tag.id, { name: nm || tag.name, from: a, to: b, color: o.color, dir: o.dir, repeat: times, group: g.group, data }, 'Tag Properties', g.newGroup);
+  else d.addTag(a, b, nm || undefined, { color: o.color, dir: o.dir, repeat: times, group: g.group, ...(data ? { data } : {}) }, g.newGroup);
 }
 
 // ---------- frame duration ----------

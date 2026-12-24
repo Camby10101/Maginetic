@@ -30,6 +30,7 @@ import { Dialog, row } from '../dialog';
 import { h, replace as fill } from '../dom';
 import { toast } from '../feedback';
 import { checkbox, Dropdown, NumberField, segmented } from '../widgets';
+import { userDataFields } from './userdata';
 
 const KIND_ORDER: SliceKind[] = ['hitbox', 'hurtbox', 'pivot', 'nine', 'box'];
 const KIND_SHORT: Record<SliceKind, string> = { hitbox: 'Hitbox', hurtbox: 'Hurtbox', pivot: 'Pivot', nine: '9-Slice', box: 'Box' };
@@ -423,6 +424,13 @@ export async function slicesDialog(d: Doc): Promise<void> {
       );
     }
 
+    const ud = userDataFields(s.data, () => {
+      const next: Slice = { ...latest() };
+      const v = ud.value();
+      if (v) next.data = v;
+      else delete next.data;
+      replace(next);
+    });
     fill(
       props,
       row('Name', name),
@@ -437,6 +445,7 @@ export async function slicesDialog(d: Doc): Promise<void> {
       h('div', { class: 'slc-toggle' }, pivotBox.el),
       pivot ? pivotRow : null,
       h('div', { class: 'slc-note' }, 'The middle and the pivot are measured from the box’s top-left corner and are the same on every frame. The pivot is a point between pixels: Feet puts it on the bottom edge.'),
+      ...ud.els,
     );
   };
 

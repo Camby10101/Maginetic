@@ -39,6 +39,8 @@ import {
 import { Selection, type SelSnapshot } from './selection';
 import { settleTilemaps } from './tilesync';
 import type { ColorMode } from './indexed';
+import { cleanUserData, sameUserData, type UserData } from './userdata';
+import { cleanZ } from './zindex';
 import { settlePalette } from './indexsync';
 
 /** A stroke being painted: dabs accumulate in `buffer` (doc coords) and are previewed live. */
@@ -136,6 +138,8 @@ export interface Tag {
   repeat?: number;
   /** The id of the tag group the tag is in; a tag is in one group at most. */
   group?: string;
+  /** User Data (Tag Properties): a note and a color for scripts and game engines. Never changed in place. */
+  data?: UserData;
 }
 
 /** A named set of tags (all of one direction's moves, say) that folds into one row of the timeline. */
@@ -199,6 +203,8 @@ interface LayerSnapshot {
   cels?: [string, Cel][];
   celOpacity?: number;
   celLink?: string | null;
+  celZ?: [string, number][];
+  celData?: [string, UserData][];
 }
 
 export interface DocState {
@@ -713,20 +719,68 @@ export class Doc {
     const v = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 1));
     const list = [...new Set(indices)].filter((i) => !!this.frames[i] && this.celOpacityAt(l, i) !== v);
     if (!list.length || !this.layers.includes(l)) return false;
+    this.structural(label, () => this.putCelOpacity(l, list, v), 'film', 0);
+    return true;
+  }
+
+  /** Sets the opacity of a layer's cels on frames `list` (see setCelOpacity). For use inside structural. */
+  private putCelOpacity(l: RasterLayer, list: number[], v: number) {
+    const links = new Set<string>();
+    for (const i of l.animated ? list : [this.frameIndex]) {
+      const f = this.frames[i];
+      const c = l.cels.get(f.id);
+      // cels are never changed in place: history states share them. A linked cel has one opacity, on every frame
+      // of its link (the current cel's partners take it when the document stashes).
+      if (!l.animated || f.id === this.loaded || (c?.link && c.link === l.celLink)) l.celOpacity = v;
+      else if (c?.link) links.add(c.link);
+      else l.cels.set(f.id, { ...(c ?? emptyCel()), opacity: v });
+    }
+    for (const [id, c] of l.cels) if (c.link && links.has(c.link)) l.cels.set(id, { ...c, opacity: v });
+    l.touch();
+  }
+
+  /** The z-index of a layer's cel on frame i (see RasterLayer.celZ): 0 when it has none. */
+  celZAt(l: RasterLayer, i: number): number {
+    const f = this.frames[i];
+    return f ? (l.celZ.get(f.id) ?? 0) : 0;
+  }
+
+  /** The User Data of a layer's cel on frame i (see RasterLayer.celData), or undefined. */
+  celDataAt(l: RasterLayer, i: number): UserData | undefined {
+    const f = this.frames[i];
+    return f ? l.celData.get(f.id) : undefined;
+  }
+
+  /**
+   * Cel Properties: the opacity, z-index and User Data of a layer's cels on the given frames, as one undoable step.
+   * Opacity is set as setCelOpacity does; each frame keeps a z-index and User Data of its own. Returns false when
+   * nothing changes.
+   */
+  setCelProperties(l: RasterLayer, indices: number[], p: { opacity?: number; z?: number; data?: UserData | null }, label = 'Cel Properties'): boolean {
+    const list = [...new Set(indices)].filter((i) => !!this.frames[i]);
+    if (!list.length || !this.layers.includes(l)) return false;
+    const v = p.opacity === undefined ? undefined : Math.max(0, Math.min(1, Number.isFinite(p.opacity) ? p.opacity : 1));
+    const z = p.z === undefined ? undefined : cleanZ(p.z);
+    const data = p.data === undefined ? undefined : (cleanUserData(p.data) ?? null);
+    const opacityChanges = v !== undefined && list.some((i) => this.celOpacityAt(l, i) !== v);
+    const zChanges = z !== undefined && list.some((i) => this.celZAt(l, i) !== z);
+    const dataChanges = data !== undefined && list.some((i) => !sameUserData(this.celDataAt(l, i), data));
+    if (!opacityChanges && !zChanges && !dataChanges) return false;
     this.structural(
       label,
       () => {
-        const links = new Set<string>();
-        for (const i of l.animated ? list : [this.frameIndex]) {
-          const f = this.frames[i];
-          const c = l.cels.get(f.id);
-          // cels are never changed in place: history states share them. A linked cel has one opacity, on every frame
-          // of its link (the current cel's partners take it when the document stashes).
-          if (!l.animated || f.id === this.loaded || (c?.link && c.link === l.celLink)) l.celOpacity = v;
-          else if (c?.link) links.add(c.link);
-          else l.cels.set(f.id, { ...(c ?? emptyCel()), opacity: v });
+        if (opacityChanges) this.putCelOpacity(l, list, v!);
+        for (const i of list) {
+          const id = this.frames[i].id;
+          if (zChanges) {
+            if (z) l.celZ.set(id, z);
+            else l.celZ.delete(id);
+          }
+          if (dataChanges) {
+            if (data) l.celData.set(id, data);
+            else l.celData.delete(id);
+          }
         }
-        for (const [id, c] of l.cels) if (c.link && links.has(c.link)) l.cels.set(id, { ...c, opacity: v });
         l.touch();
       },
       'film',
@@ -748,7 +802,13 @@ export class Doc {
         const src = this.frame;
         const f: Frame = { id: uid('F'), duration: src.duration };
         for (const l of this.layers) {
-          if (!isRaster(l) || !l.animated) continue;
+          if (!isRaster(l)) continue;
+          // the new frame starts with the z-index and User Data of the one it comes from
+          const z = l.celZ.get(src.id);
+          if (copy && z) l.celZ.set(f.id, z);
+          const u = l.celData.get(src.id);
+          if (copy && u) l.celData.set(f.id, u);
+          if (!l.animated) continue;
           const c = l.cels.get(src.id);
           l.cels.set(f.id, copy && c ? this.celCopy(l, src.id) : emptyCel());
         }
@@ -986,7 +1046,7 @@ export class Doc {
    * Adds a tag over frames from..to (one undo step) and returns it. `o.group` puts it in a tag group by id; `newGroup`
    * is a group made in the same step (the tag's `o.group` then names it).
    */
-  addTag(from: number, to: number, name?: string, o: { color?: string; dir?: TagDir; repeat?: number; group?: string } = {}, newGroup?: TagGroup): Tag {
+  addTag(from: number, to: number, name?: string, o: { color?: string; dir?: TagDir; repeat?: number; group?: string; data?: UserData } = {}, newGroup?: TagGroup): Tag {
     const lo = Math.max(0, Math.min(from, to));
     const hi = Math.min(this.frames.length - 1, Math.max(from, to));
     const used = new Set(this.tags.map((t) => t.color));
@@ -995,6 +1055,7 @@ export class Doc {
     const repeat = Math.round(o.repeat ?? 0);
     if (repeat > 0) t.repeat = Math.min(65535, repeat);
     if (o.group) t.group = o.group;
+    if (o.data) t.data = o.data;
     this.structural(
       'New Tag',
       () => {
@@ -1022,6 +1083,7 @@ export class Doc {
       () => {
         const i = this.tags.indexOf(t);
         const n = { ...t, ...patch };
+        if (!n.data) delete n.data;
         n.from = Math.max(0, Math.min(this.frames.length - 1, Math.min(n.from, n.to)));
         n.to = Math.max(n.from, Math.min(this.frames.length - 1, Math.max(patch.from ?? t.from, patch.to ?? t.to)));
         this.tags[i] = n;
@@ -1369,6 +1431,8 @@ export class Doc {
           s.cels = [...layer.cels].map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]);
           s.celOpacity = layer.celOpacity;
           s.celLink = layer.celLink;
+          s.celZ = [...layer.celZ];
+          s.celData = [...layer.celData];
         } else if (layer.kind === 'adjustment') {
           s.adj = JSON.parse(JSON.stringify(layer.adj));
         }
@@ -1410,6 +1474,8 @@ export class Doc {
         l.cels = new Map((ls.cels ?? []).map(([id, c]): [string, Cel] => [id, celWithOwnText(c)]));
         l.celOpacity = ls.celOpacity ?? 1;
         l.celLink = ls.celLink ?? null;
+        l.celZ = new Map(ls.celZ ?? []);
+        l.celData = new Map(ls.celData ?? []);
       } else if (ls.adj && l.kind === 'adjustment') {
         l.adj = JSON.parse(JSON.stringify(ls.adj));
         l.touch();

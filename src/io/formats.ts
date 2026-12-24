@@ -31,6 +31,8 @@ import { indexPixels, planIndexed, type IndexedPlan, type Pixels } from '../core
 import { indexedExport } from '../core/indexsync';
 import { readExports, type RememberedExport } from '../core/repeatexports';
 import { validSlices, type Slice } from '../core/slices';
+import { cleanUserData, type UserData } from '../core/userdata';
+import { cleanZ } from '../core/zindex';
 import { guidesJSON, validGuides, type Guide } from '../core/guides';
 import { isAseprite } from './aseprite';
 import { decodeQOI, encodeQOI, isQOI } from './qoi';
@@ -150,6 +152,10 @@ interface MgnLayer {
   collapsed?: boolean;
   /** New Frame links the layer's new cel to the one it copies (0.8, see RasterLayer.continuous). */
   continuous?: boolean;
+  /** User Data (0.8): a note and a color. */
+  data?: UserData;
+  /** Cel Properties set on frames (0.8): each frame's cel z-index (`z`, missing: 0) and User Data (missing: none). */
+  celProps?: { frame: number; z?: number; data?: UserData }[];
 }
 
 interface MgnDoc {
@@ -165,7 +171,7 @@ interface MgnDoc {
   frames?: { duration: number }[];
   /** The current frame. */
   frame?: number;
-  tags?: { name: string; from: number; to: number; color: string; dir: TagDir; repeat?: number; group?: number }[];
+  tags?: { name: string; from: number; to: number; color: string; dir: TagDir; repeat?: number; group?: number; data?: UserData }[];
   /** The palette an opened Aseprite file carried. */
   palette?: string[];
   /** Guides across the canvas (0.8.0): 'h' at y = pos, 'v' at x = pos. */
@@ -223,6 +229,7 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
     if (l.reference) e.reference = true;
     if (l.parent) e.parent = doc.layers.indexOf(l.parent);
     if (l.clip) e.clip = true;
+    if (l.data) e.data = l.data;
     let mask = l.mask;
     if (isRaster(l)) {
       const c0 = l.animated ? (l.cels.get(doc.frames[0].id) ?? celOf(l)) : celOf(l);
@@ -255,6 +262,12 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
         }
       }
       if (l.tilemap) e.tilemap = await saveMgnTiles(doc, l, i, files, encodePNG);
+      const props = doc.frames.flatMap((fr, f) => {
+        const z = l.celZ.get(fr.id);
+        const data = l.celData.get(fr.id);
+        return z || data ? [{ frame: f, ...(z ? { z } : {}), ...(data ? { data } : {}) }] : [];
+      });
+      if (props.length) e.celProps = props;
     } else if (l.kind === 'adjustment') {
       e.adj = l.adj;
     } else if (l.collapsed) {
@@ -275,14 +288,14 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
     layers,
     frames: doc.frames.map((f) => ({ duration: f.duration })),
     frame: doc.frameIndex,
-    tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, color: t.color, dir: t.dir, ...(t.repeat ? { repeat: t.repeat } : {}) })),
+    tags: doc.tags.map((t) => ({ name: t.name, from: t.from, to: t.to, color: t.color, dir: t.dir, ...(t.repeat ? { repeat: t.repeat } : {}), ...(t.data ? { data: t.data } : {}) })),
   };
   if (doc.palette?.length) meta.palette = doc.palette;
   if (doc.colorMode === 'grayscale') meta.colorMode = 'grayscale';
   else if (doc.colorMode === 'indexed' && doc.palette?.length) meta.colorMode = 'indexed';
   if (doc.transparentIndex !== null) meta.transparentIndex = doc.transparentIndex;
   if (doc.guides.length) meta.guides = guidesJSON(doc.guides);
-  if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
+  if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys, data }) => ({ name, color, keys, ...(data ? { data } : {}) }));
   if (doc.lighting) meta.lighting = lightingToJSON(doc.lighting, doc.layers.map((l) => l.id));
   if (doc.tagGroups.length) {
     meta.tagGroups = doc.tagGroups.map(({ name, color, folded }) => ({ name, color, ...(folded ? { folded } : {}) }));
@@ -344,6 +357,8 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     const tag: Tag = { id: uid('T'), name: String(t?.name ?? `Tag ${k + 1}`).slice(0, 64), from, to, color, dir };
     const repeat = Math.round(Number(t?.repeat) || 0);
     if (repeat > 0) tag.repeat = Math.min(65535, repeat);
+    const data = cleanUserData(t?.data);
+    if (data) tag.data = data;
     return [tag];
   });
   // tag groups (0.8): a tag names its group by the group's place in the list; groups left with no tags are dropped
@@ -424,6 +439,14 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
         applyCel(r, c0);
       }
       if (e.tilemap) await openMgnTiles(doc, r, e.tilemap, files, (b) => canvasFromPNG(b));
+      for (const p of Array.isArray(e.celProps) ? e.celProps : []) {
+        const fr = frames[Number(p?.frame)];
+        if (!fr) continue;
+        const z = cleanZ(p.z);
+        if (z) r.celZ.set(fr.id, z);
+        const data = cleanUserData(p.data);
+        if (data) r.celData.set(fr.id, data);
+      }
       layer = r;
     }
     layer.visible = e.visible !== false;
@@ -433,6 +456,7 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     if (layer.blend === 'pass-through' && !isGroup(layer)) layer.blend = 'normal';
     layer.reference = e.reference === true;
     layer.clip = e.clip === true;
+    layer.data = cleanUserData(e.data) ?? null;
     doc.layers.push(layer);
     doc.layerCounter++;
   }

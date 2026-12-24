@@ -5,6 +5,7 @@ import { hasTree, isInside } from './groups';
 import { blendOp, isGroup, isRaster, maskOrigin, type AdjustmentLayer, type GroupLayer, type Layer, type RasterLayer } from './layer';
 import type { Selection } from './selection';
 import { previewOnPalette } from './indexsync';
+import { zOf, zOrder } from './zindex';
 
 /**
  * Applies an adjustment layer to the composite inside rect `r`. Returns a canvas whose top-left
@@ -151,7 +152,7 @@ export class Compositor {
     const layers = this.doc.layers;
     if (!hasTree(layers)) {
       // no groups and no clipping: every layer straight onto the canvas, as it always was
-      for (const layer of layers) if (this.shows(layer)) this.drawLayer(main, layer, R);
+      for (const layer of this.zList(layers)) if (this.shows(layer)) this.drawLayer(main, layer, R);
     } else {
       this.kids = treeOf(layers);
       try {
@@ -202,8 +203,18 @@ export class Compositor {
     else this.drawAdjustment(t, l, R);
   }
 
-  /** Draws one group's layers (or the top level's), bottom to top, taking clipping masks into account. */
-  private drawList(t: Target, list: readonly Layer[], R: Rect) {
+  /**
+   * Sibling layers in the order they draw on the frame the layers hold: moved by their cels' z-indexes (see zindex.ts).
+   * The list itself when no cel there has one, so documents without z-indexes take the plain path.
+   */
+  private zList(list: readonly Layer[]): readonly Layer[] {
+    const id = this.doc.loadedFrameId;
+    return list.some((l) => isRaster(l) && l.celZ.size > 0) ? zOrder(list, (l) => zOf(l, id)) : list;
+  }
+
+  /** Draws one group's layers (or the top level's), bottom to top, taking clipping masks and z-indexes into account. */
+  private drawList(t: Target, all: readonly Layer[], R: Rect) {
+    const list = this.zList(all);
     for (let i = 0; i < list.length; i++) {
       const base = list[i];
       let j = i + 1;

@@ -118,3 +118,17 @@
 .tl-drop.tl-filedrop {
   width: 3px;
 }
+
+/* a cel's z-index (Cel Properties): a small badge such as ↑2 or ↓1 */
+.tl-cel.has-z {
+  position: relative;
+}
+.tl-cel-z {
+  position: absolute;
+  right: 2px;
+  top: 0;
+  font-size: 8px;
+  line-height: 10px;
+  font-weight: 700;
+  pointer-events: none;
+}

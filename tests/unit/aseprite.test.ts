@@ -548,8 +548,8 @@ describe('readAseprite', () => {
     const file = readAseprite(bytes);
     expect(file.tags).toEqual([
       { name: 'Walk', from: 0, to: 1, direction: 'forward', repeat: 0, color: '#ff0000' },
-      { name: 'Run', from: 1, to: 2, direction: 'reverse', repeat: 2, color: '#040506' },
-      { name: 'Jump', from: 2, to: 3, direction: 'pingpong', repeat: 0, color: '#0000ff' },
+      { name: 'Run', from: 1, to: 2, direction: 'reverse', repeat: 2, color: '#040506', data: { text: 'no colour here' } },
+      { name: 'Jump', from: 2, to: 3, direction: 'pingpong', repeat: 0, color: '#0000ff', data: { text: 'all three' } },
       { name: 'Fall', from: 3, to: 3, direction: 'pingpong-reverse', repeat: 1, color: '#0a0b0c' },
     ]);
     expect(file.warnings).toEqual([]);
@@ -664,11 +664,12 @@ describe('readAseprite', () => {
     });
     const file = readAseprite(bytes);
     expect(file.cels.map((c) => c.layer)).toEqual([1]);
+    // the cel keeps its z-index (Aseprite 1.3)
+    expect(file.cels[0].z).toBe(2);
     expect(file.layers[1].blend).toBe(0);
     expect(file.warnings).toEqual([
       'Non-square pixels were not kept.',
       'Some blend modes are not supported and were set to normal.',
-      'Cel z-index (per-frame layer order) was not kept.',
       'Some cels of an unknown kind were left out.',
       'Some cels were not on an image layer and were left out.',
     ]);
@@ -699,6 +700,7 @@ describe('readAseprite', () => {
       {
         name: 'feet',
         color: '#0a141e',
+        data: { text: 'note' },
         keys: [
           { frame: 0, x: -3, y: 4, w: 5, h: 6, pivot: { x: 2, y: 6 } },
           { frame: 1, x: 0, y: 0, w: 0, h: 0 },
