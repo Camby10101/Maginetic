@@ -819,14 +819,25 @@ export interface ExportOptions {
   matte: string;
   colors: number;
   dither: Dither;
+  /** Stretches each pixel by the document's pixel ratio first (Image › Pixel Aspect Ratio), as hard pixels. */
+  ratio?: boolean;
+}
+
+/** A canvas with each pixel stretched to `r.w` × `r.h`, as hard pixels (nearest neighbour). */
+export function stretchCanvas(src: HTMLCanvasElement, r: PixelRatio): HTMLCanvasElement {
+  if (isSquare(r)) return src;
+  const c = createCanvas(src.width * r.w, src.height * r.h);
+  c.ctx.imageSmoothingEnabled = false;
+  c.ctx.drawImage(src, 0, 0, c.canvas.width, c.canvas.height);
+  return c.canvas;
 }
 
 /** Renders the flattened document at the export size. */
-export function exportCanvas(doc: Doc, o: Pick<ExportOptions, 'scale' | 'smooth'>): HTMLCanvasElement {
-  const flat = flattenToCanvas(doc);
+export function exportCanvas(doc: Doc, o: Pick<ExportOptions, 'scale' | 'smooth' | 'ratio'>): HTMLCanvasElement {
+  const flat = o.ratio ? stretchCanvas(flattenToCanvas(doc), doc.pixelRatio) : flattenToCanvas(doc);
   if (o.scale === 1) return flat;
-  const w = Math.max(1, Math.round(doc.width * o.scale));
-  const h = Math.max(1, Math.round(doc.height * o.scale));
+  const w = Math.max(1, Math.round(flat.width * o.scale));
+  const h = Math.max(1, Math.round(flat.height * o.scale));
   const c = createCanvas(w, h);
   c.ctx.imageSmoothingEnabled = o.smooth;
   c.ctx.imageSmoothingQuality = 'high';

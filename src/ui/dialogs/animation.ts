@@ -6,6 +6,7 @@ import { checkerPattern, cloneCanvas, createCanvas } from '../../core/canvas';
 import { createDocument, TAG_COLORS, type Doc, type Frame, type Tag, type TagDir } from '../../core/doc';
 import { uid } from '../../core/events';
 import { applyCel, type Cel } from '../../core/layer';
+import { isSquare, ratioLabel } from '../../core/pixelratio';
 import { normalMap } from '../../core/normalmap';
 import { imgCanvas } from '../../core/ops';
 import type { Img } from '../../core/pixelscale';
@@ -575,6 +576,10 @@ export async function gifDialog(d: Doc) {
   if (o.format !== 'apng') o.format = 'gif';
   const choices = frameChoices(d);
   let choice: FrameChoice = { kind: 'all' };
+  // Apply pixel ratio: each pixel stretched as the canvas shows it (not kept between exports)
+  let stretch = false;
+  const rw = () => (stretch ? d.pixelRatio.w : 1);
+  const rh = () => (stretch ? d.pixelRatio.h : 1);
   const dlg = new Dialog<boolean>('Export Animation', { icon: 'gif', width: 420 });
   const info = h('div', { class: 'form-hint' });
   const hint = h('div', { class: 'form-hint' });
@@ -600,7 +605,7 @@ export async function gifDialog(d: Doc) {
     const ms = shown.reduce((s, i) => s + d.frames[i].duration, 0);
     // a ping-pong tag plays its middle frames twice, so the file has more frames than the tag
     const how = shown.length !== indices.length ? ` (${indices.length} played ping-pong)` : tag?.dir === 'reverse' ? ' (reversed)' : '';
-    info.textContent = `${d.width * o.scale} × ${d.height * o.scale} px · ${shown.length} frames${how} · ${(ms / 1000).toFixed(2)} s${o.loop ? ', looping' : ''}`;
+    info.textContent = `${d.width * o.scale * rw()} × ${d.height * o.scale * rh()} px · ${shown.length} frames${how} · ${(ms / 1000).toFixed(2)} s${o.loop ? ', looping' : ''}`;
     hint.textContent = FORMAT_HINTS[o.format];
     step = 0;
     tick();
@@ -624,10 +629,18 @@ export async function gifDialog(d: Doc) {
     row('Frames', which.el),
     row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels')),
     row('Loop', loop.el),
-    preview.el,
-    info,
-    hint,
   );
+  if (!isSquare(d.pixelRatio)) {
+    // off at first: an export keeps the document's own pixels unless asked
+    const ratio = checkbox(
+      `Apply pixel ratio (${ratioLabel(d.pixelRatio)})`,
+      false,
+      (v) => ((stretch = v), update()),
+      'Stretches each pixel the way the canvas shows it (Image › Pixel Aspect Ratio), as hard pixels.',
+    );
+    dlg.add(row('', ratio.el));
+  }
+  dlg.add(preview.el, info, hint);
   dlg.button('Cancel', false);
   dlg.button('Export…', true, { primary: true });
   update();
@@ -649,8 +662,8 @@ export async function gifDialog(d: Doc) {
   if (!target) return;
   document.body.classList.add('busy');
   try {
-    const w = d.width * o.scale;
-    const hh = d.height * o.scale;
+    const w = d.width * o.scale * rw();
+    const hh = d.height * o.scale * rh();
     const rendered = renderFrames(d, order);
     const c = createCanvas(w, hh, true);
     c.ctx.imageSmoothingEnabled = false;

@@ -3,6 +3,7 @@ import { app } from '../../app/app';
 import { saveSettings, settings } from '../../app/settings';
 import { parseHex, toHex } from '../../core/color';
 import type { Doc } from '../../core/doc';
+import { isSquare, ratioLabel } from '../../core/pixelratio';
 import { indexedExport } from '../../core/indexsync';
 import type { Dither } from '../../core/palette';
 import { encodeExport, EXPORT_EXT, type ExportOptions } from '../../io/formats';
@@ -11,7 +12,7 @@ import { pickColor } from '../colorpicker';
 import { Dialog, row } from '../dialog';
 import { fmtBytes, h } from '../dom';
 import { toast } from '../feedback';
-import { Dropdown, segmented, sliderField } from '../widgets';
+import { checkbox, Dropdown, segmented, sliderField } from '../widgets';
 
 type Format = ExportOptions['format'];
 
@@ -80,8 +81,9 @@ export async function exportDialog() {
   const sizeInfo = h('div', { class: 'form-hint' });
   const specific = h('div', { class: 'export-specific' });
   const info = () => {
-    const w = Math.max(1, Math.round(doc.width * o.scale));
-    const hh = Math.max(1, Math.round(doc.height * o.scale));
+    const r = o.ratio ? doc.pixelRatio : { w: 1, h: 1 };
+    const w = Math.max(1, Math.round(doc.width * r.w * o.scale));
+    const hh = Math.max(1, Math.round(doc.height * r.h * o.scale));
     sizeInfo.textContent = `Output: ${w} × ${hh} px`;
   };
   const renderSpecific = () => {
@@ -147,7 +149,18 @@ export async function exportDialog() {
     (v) => (o.smooth = v),
   );
   if (!SCALES.includes(o.scale)) o.scale = 1;
-  dlg.add(row('Format', fmt.el), row('Scale', scale.el), row('Resample', resample.el), specific, sizeInfo);
+  dlg.add(row('Format', fmt.el), row('Scale', scale.el), row('Resample', resample.el));
+  if (!isSquare(doc.pixelRatio)) {
+    // off at first: an export keeps the document's own pixels unless asked
+    const ratio = checkbox(
+      `Apply pixel ratio (${ratioLabel(doc.pixelRatio)})`,
+      false,
+      (v) => ((o.ratio = v), info()),
+      'Stretches each pixel the way the canvas shows it (Image › Pixel Aspect Ratio), as hard pixels, before scaling.',
+    );
+    dlg.add(row('', ratio.el));
+  }
+  dlg.add(specific, sizeInfo);
   if (doc.frames.length > 1) {
     dlg.add(h('div', { class: 'form-hint' }, `Saves frame ${doc.frameIndex + 1} of ${doc.frames.length}. For every frame, use Animation › Export Sprite Sheet or Export Animation.`));
   }

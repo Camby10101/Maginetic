@@ -98,6 +98,7 @@ export class PreviewPanel implements PanelContent {
     app.onDoc('frame', () => {
       if (!this.playing()) this.repaintSoon(0);
     });
+    app.onDoc('pixelRatio', () => this.repaintSoon(0));
     app.onDoc('pixels', () => {
       if (!this.playing() || this.showing === this.app.doc?.frameIndex) this.repaintSoon(40);
     });
@@ -281,12 +282,15 @@ export class PreviewPanel implements PanelContent {
     const tiled = !!d.view.tilePreview;
     // Tile Preview fits two tiles across, so the seams around the middle copy show
     const span = tiled ? 2 : 1;
-    const fit = Math.min((W - 8 * dpr) / (d.width * span), (H - 8 * dpr) / (d.height * span));
+    // each pixel stretched by the document's pixel ratio, as on the canvas
+    const rw = d.pixelRatio.w;
+    const rh = d.pixelRatio.h;
+    const fit = Math.min((W - 8 * dpr) / (d.width * rw * span), (H - 8 * dpr) / (d.height * rh * span));
     const z = settings.preview.zoom;
     // whole device pixels per image pixel keep pixel art crisp
     const s = z > 0 ? Math.max(1, Math.round(z * dpr)) : fit >= 1 ? Math.floor(fit) : fit;
-    const dw = Math.max(1, Math.round(d.width * s));
-    const dh = Math.max(1, Math.round(d.height * s));
+    const dw = Math.max(1, Math.round(d.width * s * rw));
+    const dh = Math.max(1, Math.round(d.height * s * rh));
     const ox = Math.round((W - dw) / 2);
     const oy = Math.round((H - dh) / 2);
     const checker = (cx: CanvasRenderingContext2D) =>
