@@ -64,7 +64,7 @@
 //      group over two frames, folding in the Layers panel and the timeline, and .mgn, Aseprite and PSD round trips.
 //   21. Pixel aspect ratio: Image › Pixel Aspect Ratio's checks, double-wide pixels as one undo step, the view (fit,
 //      100%, the pointer, the status bar, the brush outline, guides from the rulers), .mgn and Aseprite round trips,
-//      Export As and Export Animation with Apply pixel ratio, double-high pixels and square pixels again.
+//      Export As, Export Animation and Export Sprite Sheet with Apply pixel ratio, double-high pixels and square pixels again.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
@@ -8091,6 +8091,21 @@ async function pixelRatio() {
       const gif = await waitForFile(page, gifFile);
       const gs = gif ? `${gif.readUInt16LE(6)} x ${gif.readUInt16LE(8)}` : 'no file';
       check(gs === '64 x 32', `Export Animation stretches the GIF too, when asked (${gs})`);
+      await page.waitForSelector('.dialog', { state: 'detached' });
+
+      const sheetFile = path.join(profile, 'wide-sheet.png');
+      await answerSave(app, sheetFile);
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog label.check', { hasText: 'Apply pixel ratio (2:1)' }).click();
+      await dialogButton('Export…').click();
+      const sheet = await waitForFile(page, sheetFile);
+      let data = null;
+      try {
+        data = JSON.parse((await waitForFile(page, path.join(profile, 'wide-sheet.json')))?.toString() ?? 'null');
+      } catch { /* checked below */ }
+      const f0 = data ? Object.values(data.frames ?? {})[0] : null;
+      check(pngSize(sheet) === '64 x 32' && f0?.frame?.w === 64 && f0?.sourceSize?.w === 64 && f0?.frame?.h === 32, `Export Sprite Sheet stretches the frames and its JSON gives their stretched size, when asked (${pngSize(sheet)}, frame ${f0?.frame?.w} x ${f0?.frame?.h})`);
       await page.waitForSelector('.dialog', { state: 'detached' });
     });
 

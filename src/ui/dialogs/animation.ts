@@ -6,14 +6,14 @@ import { checkerPattern, cloneCanvas, createCanvas } from '../../core/canvas';
 import { createDocument, TAG_COLORS, type Doc, type Frame, type Tag, type TagDir } from '../../core/doc';
 import { uid } from '../../core/events';
 import { applyCel, type Cel } from '../../core/layer';
-import { isSquare, ratioLabel } from '../../core/pixelratio';
+import { isSquare, ratioLabel, stretchSlices } from '../../core/pixelratio';
 import { normalMap } from '../../core/normalmap';
 import { imgCanvas } from '../../core/ops';
 import type { Img } from '../../core/pixelscale';
 import { zipSync } from 'fflate';
 import { encodeAPNG } from '../../io/apng';
 import { encodeGIF } from '../../io/gif';
-import { decodeImage, encodeDocPalettePNG, encodePNG } from '../../io/formats';
+import { decodeImage, encodeDocPalettePNG, encodePNG, stretchCanvas } from '../../io/formats';
 import { indexedExport } from '../../core/indexsync';
 import { godotSpriteFrames } from '../../io/gamedata';
 import {
@@ -234,9 +234,15 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
   if (!choices.some((c) => c.value === valueOf(choice))) choice = { kind: 'all' };
 
   const dlg = new Dialog<boolean>('Export Sprite Sheet', { icon: 'sheet', width: 560 });
-  const frames = renderFrames(d, d.frames.map((_, i) => i));
+  const plainFrames = renderFrames(d, d.frames.map((_, i) => i));
+  // Apply pixel ratio: each frame stretched as the canvas shows it (not kept between exports)
+  let stretch = false;
+  let frames = plainFrames;
   // the packed layout trims and compares the frames' pixels
-  const pixels = pixelReader(frames);
+  let pixels = pixelReader(frames);
+  /** A frame's size on the sheet before scaling: stretched by the pixel ratio when asked. */
+  const frameW = () => d.width * (stretch ? d.pixelRatio.w : 1);
+  const frameH = () => d.height * (stretch ? d.pixelRatio.h : 1);
   const preview = previewBox(520, 200);
   const info = h('div', { class: 'form-hint anim-info' });
   // a second line: which tag each row holds ("Row per tag"), or what packing saved
@@ -251,7 +257,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     const indices = o.ignoreEmpty ? framesWithPixels(chosen, pixels) : chosen;
     const packed = o.layout === 'packed';
     const lay = { layout: o.layout, columns: o.columns, spacing: o.spacing, border: o.border, scale: o.scale };
-    const base = packed ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude, pow2: o.pow2 }) : layoutSheet(indices, d.width, d.height, lay, sheetTags(d));
+    const base = packed ? packSheet(indices, pixels, { ...lay, trim: o.trim, merge: o.merge, extrude: o.extrude, pow2: o.pow2 }) : layoutSheet(indices, frameW(), frameH(), lay, sheetTags(d));
     plan = o.pow2 ? powerOfTwoPlan(base) : base;
     ok = plan.width > 0 && plan.width <= MAX_SIDE && plan.height <= MAX_SIDE && plan.width * plan.height <= MAX_AREA;
     if (ok && packed) {
@@ -280,13 +286,13 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       preview.show(null);
     }
     const files = (o.data === 'none' ? 'PNG' : o.data === 'godot' ? 'PNG + Godot .tres' : 'PNG + JSON') + (o.normals ? ' + normal map' : '');
-    const fw = d.width * o.scale;
-    const fh = d.height * o.scale;
+    const fw = frameW() * o.scale;
+    const fh = frameH() * o.scale;
     let size = `${plan.width} × ${plan.height} px`;
     if (plan.width !== base.width || plan.height !== base.height) size += ` (padded from ${base.width} × ${base.height})`;
     if (packed) {
       // against the near-square grid of whole frames that the sheet would otherwise be
-      const whole = layoutSheet(indices, d.width, d.height, { ...lay, layout: 'grid', columns: 0 });
+      const whole = layoutSheet(indices, frameW(), frameH(), { ...lay, layout: 'grid', columns: 0 });
       const grid = o.pow2 ? powerOfTwoPlan(whole) : whole;
       const saved = pct(grid.width * grid.height - plan.width * plan.height, grid.width * grid.height);
       size += saved > 0 ? `, ${saved}% smaller than a grid` : saved < 0 ? `, ${-saved}% larger than a grid` : '';
@@ -367,6 +373,23 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     columnsRow,
     packRow,
     row('Scale', scale.el, h('span', { class: 'form-hint inline' }, 'hard pixels'), h('span', { class: 'gap' }), pow2.el),
+    // off at first: an export keeps the document's own pixels unless asked
+    isSquare(d.pixelRatio)
+      ? null
+      : row(
+          '',
+          checkbox(
+            `Apply pixel ratio (${ratioLabel(d.pixelRatio)})`,
+            false,
+            (v) => {
+              stretch = v;
+              frames = v ? new Map([...plainFrames].map(([i, c]) => [i, stretchCanvas(c, d.pixelRatio)])) : plainFrames;
+              pixels = pixelReader(frames);
+              build();
+            },
+            'Stretches each frame the way the canvas shows it (Image › Pixel Aspect Ratio), as hard pixels. The data file gives the stretched sizes.',
+          ).el,
+        ),
     row('Spacing', spacing.el, h('span', { class: 'unit' }, 'px'), h('span', { class: 'gap' }), h('span', { class: 'opt-label' }, 'Border'), border.el, h('span', { class: 'unit' }, 'px')),
     row(
       'Data file',
@@ -425,7 +448,7 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
     if (o.data === 'godot') {
       const tres = godotSpriteFrames({
         image: target.name,
-        regions: godotRegions(plan, d.width, d.height, o.scale),
+        regions: godotRegions(plan, frameW(), frameH(), o.scale),
         animations: godotAnimations(plan, sheetTags(d), d.frames.map((f) => f.duration)),
       });
       const gt = platform.companion(target, 'tres');
@@ -436,13 +459,13 @@ export async function spriteSheetDialog(d: Doc, preset?: FrameChoice) {
       const json = sheetData(plan, {
         image: target.name,
         format: o.data,
-        frameW: d.width,
-        frameH: d.height,
+        frameW: frameW(),
+        frameH: frameH(),
         scale: o.scale,
         durations: d.frames.map((f) => f.duration),
         tags: sheetTags(d),
         appVersion: info.version,
-        slices: d.slices,
+        slices: stretch ? stretchSlices(d.slices, d.pixelRatio) : d.slices,
       });
       const jt = platform.companion(target, 'json');
       await platform.writeTo(jt, new TextEncoder().encode(JSON.stringify(json, null, 1)));

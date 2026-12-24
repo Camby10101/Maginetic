@@ -1,6 +1,7 @@
 // Pixel aspect ratio (Image › Pixel Aspect Ratio), as Aseprite's Sprite Properties has it: each document pixel
 // shows `w` wide by `h` high on screen, for art made for screens whose pixels weren't square. The image keeps its
 // pixels; only the view (and exports that ask for it) stretch them. No DOM.
+import type { SliceKey } from './slices';
 
 /** How wide and how high each document pixel shows, in whole numbers (2:1 is twice as wide as tall). */
 export interface PixelRatio {
@@ -62,6 +63,24 @@ export function fitZoom(width: number, height: number, r: PixelRatio, roomW: num
   const s = stretchedSize(width, height, r);
   const z = Math.min(roomW / s.width, roomH / s.height);
   return z >= 1 ? Math.max(1, Math.floor(z)) : z;
+}
+
+/**
+ * Slices with their boxes, 9-slice middles and pivots stretched by the ratio, for a sprite sheet whose pixels are.
+ * Square pixels give the same list back.
+ */
+export function stretchSlices<S extends { keys: SliceKey[] }>(slices: S[], r: PixelRatio): S[] {
+  if (isSquare(r)) return slices;
+  const box = (b: { x: number; y: number; w: number; h: number }) => ({ x: b.x * r.w, y: b.y * r.h, w: b.w * r.w, h: b.h * r.h });
+  return slices.map((s) => ({
+    ...s,
+    keys: s.keys.map((k) => ({
+      ...k,
+      ...box(k),
+      ...(k.center ? { center: box(k.center) } : {}),
+      ...(k.pivot ? { pivot: { x: k.pivot.x * r.w, y: k.pivot.y * r.h } } : {}),
+    })),
+  }));
 }
 
 /**

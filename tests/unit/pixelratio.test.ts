@@ -12,6 +12,7 @@ import {
   SQUARE_PIXELS,
   stretchedSize,
   stretchPixels,
+  stretchSlices,
 } from '../../src/core/pixelratio';
 import { readAseprite, writeAseprite } from '../../src/io/aseprite';
 
@@ -94,6 +95,25 @@ describe('stretchPixels', () => {
   it('leaves square pixels as they are', () => {
     const src = new Uint8ClampedArray([1, 2, 3, 4, 5, 6, 7, 8]);
     expect([...stretchPixels(src, 1, 2, SQUARE_PIXELS)]).toEqual([...src]);
+  });
+});
+
+describe('stretchSlices', () => {
+  const slices = [
+    { name: 'hit', color: '#ff0000', keys: [{ frame: 0, x: 2, y: 3, w: 4, h: 5, center: { x: 1, y: 1, w: 2, h: 3 }, pivot: { x: 2, y: 5 } }, { frame: 2, x: 1, y: 1, w: 2, h: 2 }] },
+  ];
+
+  it('stretches boxes, 9-slice middles and pivots across or down', () => {
+    expect(stretchSlices(slices, WIDE)).toEqual([
+      { name: 'hit', color: '#ff0000', keys: [{ frame: 0, x: 4, y: 3, w: 8, h: 5, center: { x: 2, y: 1, w: 4, h: 3 }, pivot: { x: 4, y: 5 } }, { frame: 2, x: 2, y: 1, w: 4, h: 2 }] },
+    ]);
+    expect(stretchSlices(slices, HIGH)[0].keys[1]).toEqual({ frame: 2, x: 1, y: 2, w: 2, h: 4 });
+    // the document's own slices stay as they were
+    expect(slices[0].keys[0].x).toBe(2);
+  });
+
+  it('gives square pixels the same list', () => {
+    expect(stretchSlices(slices, SQUARE_PIXELS)).toBe(slices);
   });
 });
 
