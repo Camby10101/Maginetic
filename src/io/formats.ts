@@ -3,7 +3,7 @@
 import { readPsd, writePsd, type Color as PsdColor, type Layer as PsdLayer, type LayerEffectsInfo, type Psd } from 'ag-psd';
 import { strFromU8, strToU8, unzipSync, zipSync, zlibSync } from 'fflate';
 import { ADJ_DEFS } from '../core/adjust';
-import { canvasToBlob, cloneCanvas, createCanvas } from '../core/canvas';
+import { canvasBytes, cloneCanvas, createCanvas } from '../core/canvas';
 import { linkFirsts, sharedLinks } from '../core/cellinks';
 import { Doc, flattenToCanvas, TAG_COLORS, type Frame, type Tag, type TagDir, type TagGroup } from '../core/doc';
 import { uid } from '../core/events';
@@ -43,7 +43,7 @@ import { openMgnTiles, saveMgnTiles, type MgnTilemap } from './tilemaps';
 // ---------- basics ----------
 
 export async function encodePNG(canvas: HTMLCanvasElement): Promise<Uint8Array> {
-  return new Uint8Array(await (await canvasToBlob(canvas, 'image/png')).arrayBuffer());
+  return canvasBytes(canvas, 'image/png');
 }
 
 /** The message for a file no reader understands (the browser's own, "The source image could not be decoded", says little). */
@@ -1023,8 +1023,7 @@ export async function encodeExport(doc: Doc, o: ExportOptions): Promise<{ bytes:
     m.ctx.fillRect(0, 0, c.width, c.height);
   }
   m.ctx.drawImage(c, 0, 0);
-  const blob = await canvasToBlob(m.canvas, o.format === 'jpeg' ? 'image/jpeg' : 'image/webp', o.quality / 100);
-  return { bytes: new Uint8Array(await blob.arrayBuffer()) };
+  return { bytes: await canvasBytes(m.canvas, o.format === 'jpeg' ? 'image/jpeg' : 'image/webp', o.quality / 100) };
 }
 
 export const EXPORT_EXT: Record<ExportOptions['format'], string> = { png: 'png', png8: 'png', jpeg: 'jpg', webp: 'webp', qoi: 'qoi' };

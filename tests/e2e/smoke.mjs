@@ -64,7 +64,8 @@
 //      group over two frames, folding in the Layers panel and the timeline, and .mgn, Aseprite and PSD round trips.
 //   21. Exports: three tags with two in a tag group, folded and unfolded in the timeline and kept in a .mgn file, New
 //      Character's groups by direction, a sprite sheet split by group, Export Layers, Tags and Slices with a pattern
-//      and 9-slice data, and a sheet exported again on each save, skipped when its folder has gone, after a restart too.
+//      and 9-slice data, and a sheet exported again on each save, skipped when its folder has gone, after a restart too,
+//      and in seconds while the window is never idle.
 //   22. Linked cels: three frames linked from the timeline, a pixel painted on one showing on all (undo, redo), Unlink
 //      Cel, a linked cel growing past its edge, Link New Frames, frames deleted, reversed, inserted and moved inside a
 //      link, Free Transform, a filter on all frames and cel opacity on a linked cel, frames and cels copied, cut and
@@ -150,6 +151,15 @@ function killTree(app) {
 }
 
 /** Closes the app without ever waiting on a save prompt; kills it if it won't go. */
+/** Removes a test folder, giving an app that is still closing a moment to let go of its files (a folder left in Temp is harmless). */
+function removeDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (err) {
+    console.log(`note: could not remove ${dir} (${err.code})`);
+  }
+}
+
 async function shutdown(app) {
   if (!app) return;
   const win = app.windows()[0];
@@ -377,7 +387,7 @@ async function coreFlow() {
   } finally {
     await restoreClipboard().catch((e) => console.error('could not restore the clipboard:', e.message));
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -461,7 +471,7 @@ async function crashRecovery() {
     check(false, `crash recovery stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -619,7 +629,7 @@ async function animation() {
     check(false, `animation stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -922,7 +932,7 @@ async function gameArt() {
     check(false, `game art stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -1211,7 +1221,7 @@ async function spriteTools() {
     check(false, `sprite tools stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -1358,7 +1368,7 @@ async function tutorials() {
     check(false, `tutorials stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -1844,7 +1854,7 @@ async function drawing() {
     check(false, `drawing tools stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -2440,7 +2450,7 @@ async function celsText() {
     check(false, `cels and text stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -3102,8 +3112,8 @@ async function filesWorkflow() {
     check(false, `the command line stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(second?.app);
-    fs.rmSync(fresh, { recursive: true, force: true });
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(fresh);
+    removeDir(profile);
   }
 }
 
@@ -3401,7 +3411,7 @@ async function tilemaps() {
     check(false, `tilemaps stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -3843,7 +3853,7 @@ async function rampTools() {
     check(false, `ramps stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -4144,7 +4154,7 @@ async function shading() {
     check(false, `shading stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -4832,8 +4842,8 @@ async function guides() {
     check(false, `guides stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
-    if (spare) fs.rmSync(spare, { recursive: true, force: true });
+    removeDir(profile);
+    if (spare) removeDir(spare);
   }
 }
 
@@ -5152,8 +5162,8 @@ async function brushes() {
     check(false, `brushes stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
-    fs.rmSync(work, { recursive: true, force: true });
+    removeDir(profile);
+    removeDir(work);
   }
 }
 
@@ -5705,7 +5715,7 @@ async function lightPreview() {
     check(false, `light preview stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -5997,7 +6007,7 @@ async function colorWheel() {
     check(false, `color wheel stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -6271,8 +6281,8 @@ async function keymap() {
     check(false, `keyboard shortcuts stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
-    fs.rmSync(work, { recursive: true, force: true });
+    removeDir(profile);
+    removeDir(work);
   }
 }
 
@@ -6873,7 +6883,7 @@ async function autotile() {
     check(false, `autotile stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -7416,7 +7426,7 @@ async function palette() {
     check(false, `palette stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -7864,7 +7874,7 @@ async function groups() {
     check(false, `groups stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -8120,7 +8130,7 @@ async function exportsFlow() {
       const why = msg ? '' : await page.evaluate(() => `; unsaved ${window.__maginetic.doc?.dirty}, file ${window.__maginetic.doc?.filePath}, busy ${document.body.classList.contains('busy')}, last step ${window.__maginetic.doc?.history.entries.at(-1)?.label}, tool ${window.__maginetic.tool?.id}${window.__maginetic.tool?.pressed ? ' (pressed)' : ''}, focus ${document.activeElement?.tagName}.${document.activeElement?.className}, dialog "${document.querySelector('.dialog')?.textContent ?? ''}", messages "${[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')}"`);
       check(!!msg && msg.includes('Saved hero.mgn') && msg.includes('hero-sheet.png') && !!second && !second.equals(first), `Ctrl+S saves and exports the sheet again, in one message (${msg}${why})`);
       // its folder gone: the export is skipped and named, the save still happens and no folder is made
-      fs.rmSync(againDir, { recursive: true, force: true });
+      removeDir(againDir);
       await strokeDoc(page, 27, 4, 4, 27);
       const before = fs.statSync(mgn).mtimeMs;
       await page.keyboard.press('Control+s');
@@ -8158,12 +8168,37 @@ async function exportsFlow() {
       const msg = await toastWith('exported again');
       check(!!msg && fs.existsSync(againSheet) && fs.existsSync(path.join(againDir, 'hero-sheet.json')), `and repeats it after a restart, once its folder is back (${msg})`);
     });
+
+    await part('saving while the window is never idle', async () => {
+      // the page kept busy all the time, as a playing animation or a slow machine can: canvas.toBlob waits for an idle moment and,
+      // finding none, gives up only after about a second for each image, so saving a document of many cels took minutes
+      await strokeDoc(page, 4, 24, 27, 24);
+      await readyToSave();
+      const mtime = () => fs.statSync(againSheet, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+      const before = mtime();
+      await page.evaluate(() => {
+        const ch = new MessageChannel();
+        window.__keepBusy = true;
+        ch.port1.onmessage = () => {
+          const t = performance.now();
+          while (performance.now() - t < 8);
+          if (window.__keepBusy) ch.port2.postMessage(0);
+        };
+        ch.port2.postMessage(0);
+      });
+      const start = Date.now();
+      await page.keyboard.press('Control+s');
+      const done = await until(page, async () => mtime() > before && page.evaluate(() => window.__maginetic.doc?.dirty === false && !document.body.classList.contains('busy')), 30000);
+      const ms = Date.now() - start;
+      await page.evaluate(() => (window.__keepBusy = false));
+      check(!!done && ms < 15000, `Ctrl+S on a window that is never idle still saves and exports in seconds (${done ? `${ms} ms` : 'not done after 30 s'})`);
+    });
   } catch (err) {
     check(false, `exports stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
-    fs.rmSync(work, { recursive: true, force: true });
+    removeDir(profile);
+    removeDir(work);
   }
 }
 
@@ -8879,7 +8914,7 @@ async function linkedCels() {
         .catch((e) => console.error('could not restore the clipboard:', e.message));
     }
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -9203,7 +9238,7 @@ async function pixelRatio() {
     check(false, `pixel aspect ratio stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -9483,7 +9518,7 @@ async function effects() {
     check(false, `effects stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -9691,7 +9726,7 @@ async function lessons08() {
     check(false, `lessons08 stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 
@@ -9841,8 +9876,8 @@ async function batchExport() {
     check(false, `batch stopped: ${err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
-    fs.rmSync(work, { recursive: true, force: true });
+    removeDir(profile);
+    removeDir(work);
   }
 }
 
@@ -9923,7 +9958,7 @@ async function userData() {
     check(false, `user data stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
   } finally {
     await shutdown(app);
-    fs.rmSync(profile, { recursive: true, force: true });
+    removeDir(profile);
   }
 }
 

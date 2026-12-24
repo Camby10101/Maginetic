@@ -103,10 +103,49 @@ export function checkerPattern(ctx: Ctx, size: number, a: string, b: string): Ca
   return ctx.createPattern(checkerTile, 'repeat')!;
 }
 
-export function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/png', quality?: number): Promise<Blob> {
+/**
+ * Above this many pixels an image is left to canvas.toBlob, which encodes it a little at a time while the window is idle rather
+ * than all at once (at this size, up to about a quarter of a second).
+ */
+const ENCODE_NOW_MAX = 2048 * 2048;
+
+/**
+ * Encodes a canvas straight away with the browser's own encoder; null when it can't (a very large or empty canvas, or a type
+ * the browser doesn't write). canvas.toBlob waits for the window to be idle and, when it isn't (an animation playing, a busy
+ * or slow machine), only gives up waiting after about a second, for every image: saving a document with sixty cels then took
+ * over a minute. toDataURL runs the same encoder without waiting.
+ */
+function encodeNow(canvas: HTMLCanvasElement, type: string, quality?: number): Uint8Array | null {
+  if (canvas.width * canvas.height > ENCODE_NOW_MAX) return null;
+  let url: string;
+  try {
+    url = canvas.toDataURL(type, quality);
+  } catch {
+    return null;
+  }
+  const head = `data:${type};base64,`;
+  if (!url.startsWith(head)) return null;
+  const bin = atob(url.slice(head.length));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function encodeWhenIdle(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob> {
   return new Promise((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not encode image'))), type, quality),
   );
+}
+
+/** Encodes a canvas as an image file (PNG for a type the browser can't write). */
+export async function canvasToBlob(canvas: HTMLCanvasElement, type = 'image/png', quality?: number): Promise<Blob> {
+  const now = encodeNow(canvas, type, quality);
+  return now ? new Blob([now as BlobPart], { type }) : encodeWhenIdle(canvas, type, quality);
+}
+
+/** Encodes a canvas as the bytes of an image file, as canvasToBlob does. */
+export async function canvasBytes(canvas: HTMLCanvasElement, type = 'image/png', quality?: number): Promise<Uint8Array> {
+  return encodeNow(canvas, type, quality) ?? new Uint8Array(await (await encodeWhenIdle(canvas, type, quality)).arrayBuffer());
 }
 
 export async function blobToCanvas(blob: Blob): Promise<CanvasPair> {
