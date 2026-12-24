@@ -11,6 +11,7 @@ import {
   mapToPalette,
   mergeDuplicates,
   moveSwatch,
+  newColorsFor,
   onPalette,
   openedPalette,
   PaletteIndex,
@@ -164,6 +165,15 @@ describe('palette edits', () => {
     const counts = new Map([[0x111111, 5], [0x222222, 50], [0x000000, 9], [0x333333, 7]]);
     expect(colorsToAdd(['#000000'], counts)).toEqual({ add: ['#222222', '#333333', '#111111'], left: 0 });
     expect(colorsToAdd(['#000000', '#ffffff'], counts, 3)).toEqual({ add: ['#222222'], left: 2 });
+  });
+
+  it('adds new colours in their own order, once each, as many as fit', () => {
+    const red = { r: 255, g: 0, b: 0 };
+    const green = { r: 0, g: 255, b: 0 };
+    const blue = { r: 0, g: 0, b: 255 };
+    expect(newColorsFor(['#00FF00'], [blue, green, red, blue])).toEqual({ add: ['#0000ff', '#ff0000'], left: 0 });
+    expect(newColorsFor(['#000000', '#ffffff'], [blue, green, red], 3)).toEqual({ add: ['#0000ff'], left: 2 });
+    expect(newColorsFor(['#ff0000'], [red])).toEqual({ add: [], left: 0 });
   });
 });
 

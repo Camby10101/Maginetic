@@ -489,6 +489,19 @@ export function colorsToAdd(palette: readonly string[], counts: ReadonlyMap<numb
   return { add: off.slice(0, room).map(([c]) => hexOf(c)), left: Math.max(0, off.length - room) };
 }
 
+/**
+ * Colours to add to a palette (a harmony's, say), in their order and once each, leaving out the ones it has, as many
+ * as fit under `max`. Returns them and how many new colours were left out.
+ */
+export function newColorsFor(palette: readonly string[], colors: readonly RGB[], max = MAX_INDEXED): { add: string[]; left: number } {
+  const rank = new Map<number, number>();
+  colors.forEach((c, i) => {
+    const k = packRGB(c);
+    if (!rank.has(k)) rank.set(k, colors.length - i);
+  });
+  return colorsToAdd(palette, rank, max);
+}
+
 // ---------- writing palette places ----------
 
 /** How to write pixels as palette places: the palette, and the place that stands for clear pixels. */
