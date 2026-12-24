@@ -8191,7 +8191,7 @@ async function linkedCels() {
   const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
   const toolId = () => page.evaluate(() => window.__maginetic.tool.id);
   const cell = (i) => page.locator(`.timeline .tl-cell[data-i="${i}"]`);
-  const chip = (i) => page.locator(`.timeline .tl-cel[data-i="${i}"]`);
+  const chip = (i) => page.locator(`.timeline .tl-celrow .tl-cel[data-i="${i}"]`);
   const frameIndex = () => page.evaluate(() => window.__maginetic.doc.frameIndex);
   const toFrame = async (i) => {
     await cell(i).click();
@@ -8255,7 +8255,7 @@ async function linkedCels() {
       });
     });
   /** How the timeline marks each cel of the active layer. */
-  const chipMarks = () => page.locator('.timeline .tl-cel').evaluateAll((els) => els.map((e) => ['link', 'join-l', 'join-r', 'partner'].filter((c) => e.classList.contains(c)).join(' ')));
+  const chipMarks = () => page.locator('.timeline .tl-celrow .tl-cel').evaluateAll((els) => els.map((e) => ['link', 'join-l', 'join-r', 'partner'].filter((c) => e.classList.contains(c)).join(' ')));
   const opacities = () =>
     page.evaluate((name) => {
       const d = window.__maginetic.doc;
@@ -8472,7 +8472,7 @@ async function linkedCels() {
         return x[1] === 0.5 && x;
       });
       check(same(o, [0.5, 0.5, 1]) && /frame 1 changes too/.test(hint), `Cel Properties on frame 2 gives linked frame 1 the same opacity, and says so first (${o?.join(', ')}; "${hint}")`);
-      check(same(await page.locator('.timeline .tl-cel').allTextContents(), ['50%', '50%', '']), 'the timeline shows it on both cels');
+      check(same(await page.locator('.timeline .tl-celrow .tl-cel').allTextContents(), ['50%', '50%', '']), 'the timeline shows it on both cels');
       await page.keyboard.press('Control+z');
       await until(page, async () => same(await opacities(), [1, 1, 1]));
     });
@@ -8780,10 +8780,8 @@ async function linkedCels() {
     });
 
     await part('a .mgn round trip', async () => {
-      // Aseprite files don't bring Link New Frames back (Aseprite's continuous layer flag isn't read or written yet),
-      // so it is turned on again for the .mgn, from the Layer menu this time
-      await menu('Layer', 'Link New Frames');
-      await until(page, async () => (await cels()).continuous);
+      // the Aseprite file brought Link New Frames back (Aseprite's "prefer linked cels" layer flag)
+      check((await cels()).continuous === true, 'the Aseprite file keeps Link New Frames');
       const before = await cels();
       const pixels = await framePixels();
       const file = path.join(profile, 'linked.mgn');

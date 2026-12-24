@@ -10,7 +10,7 @@ import { icon } from '../icons';
 import { checkbox, iconButton } from '../widgets';
 
 /** Each kind of export's icon, as its menu command has it. */
-const ICONS: Record<ExportKind, string> = { sheet: 'sheet', frames: 'film', animation: 'gif', tiled: 'tile', font: 'text', parts: 'export-parts' };
+const ICONS: Record<ExportKind, string> = { sheet: 'sheet', frames: 'film', animation: 'gif', tiled: 'tile', font: 'text', parts: 'export-parts', godot: 'tile' };
 
 /**
  * The "Export again when saving" box of an export dialog, in a row of its own: checked to start with. The row is left out

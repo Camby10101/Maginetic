@@ -3,7 +3,7 @@
 // each save the user makes (app/reexport.ts). Pure: no DOM.
 
 /** The export dialogs that can repeat on save. */
-export type ExportKind = 'sheet' | 'frames' | 'animation' | 'tiled' | 'font' | 'parts';
+export type ExportKind = 'sheet' | 'frames' | 'animation' | 'tiled' | 'font' | 'parts' | 'godot';
 
 export interface RememberedExport {
   kind: ExportKind;
@@ -15,7 +15,7 @@ export interface RememberedExport {
   settings: Record<string, unknown>;
 }
 
-const KINDS: ExportKind[] = ['sheet', 'frames', 'animation', 'tiled', 'font', 'parts'];
+const KINDS: ExportKind[] = ['sheet', 'frames', 'animation', 'tiled', 'font', 'parts', 'godot'];
 
 /** What each kind of export is called in the list of exports repeated on save. */
 export const EXPORT_NAMES: Record<ExportKind, string> = {
@@ -25,6 +25,7 @@ export const EXPORT_NAMES: Record<ExportKind, string> = {
   tiled: 'Tiled map',
   font: 'Bitmap font',
   parts: 'Layers, tags and slices',
+  godot: 'Godot TileSet',
 };
 
 /** A document keeps this many repeated exports at most. */
