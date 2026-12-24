@@ -62,10 +62,14 @@
 //      a hidden, a faded and a locked group, Pass Through against Normal with a Multiply layer, clipping by Alt+click
 //      and a clipped adjustment layer, nested and empty groups, a group's pixels as a selection, the Move tool on a
 //      group over two frames, folding in the Layers panel and the timeline, and .mgn, Aseprite and PSD round trips.
+//   21. Exports: three tags with two in a tag group, folded and unfolded in the timeline and kept in a .mgn file, New
+//      Character's groups by direction, a sprite sheet split by group, Export Layers, Tags and Slices with a pattern
+//      and 9-slice data, and a sheet exported again on each save, skipped when its folder has gone, after a restart too.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
-// `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides` or `... groups` runs one scenario.
+// `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides`, `... groups` or `... exports` runs one
+// scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7812,6 +7816,294 @@ async function groups() {
   }
 }
 
+// ---------- 14. tag groups and exports ----------
+async function exportsFlow() {
+  console.log('\nexports');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  // the documents and everything exported
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-exports-'));
+  let { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  /** Runs a command by typing into the command palette. */
+  const palette = async (text) => {
+    await page.keyboard.press('Control+Shift+p');
+    await page.locator('.cmdp-input').fill(text);
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.cmdp-layer', { state: 'detached' });
+  };
+  const cell = (i) => page.locator(`.timeline .tl-cell[data-i="${i}"]`);
+  const tagBar = (name) => page.locator('.timeline .tl-tag:not(.tl-group)', { hasText: name });
+  const shownTags = () => page.locator('.timeline .tl-tag:not(.tl-group)').count();
+  /** Each tag group: its name, whether it is folded, and its tags. */
+  const groups = () =>
+    page.evaluate(() => {
+      const d = window.__maginetic.doc;
+      return d ? d.tagGroups.map((g) => `${g.name}${g.folded ? ' (folded)' : ''}: ${d.tags.filter((t) => t.group === g.id).map((t) => t.name).join(', ')}`) : [];
+    });
+  const tagRanges = () => page.evaluate(() => window.__maginetic.doc.tags.map((t) => `${t.name} ${t.from}-${t.to}`));
+  const exportsOf = () => page.evaluate(() => window.__maginetic.doc.exports.map((e) => `${e.kind} ${e.path}`));
+  /** The text of the last message holding `text`, once there is one (null after a minute: saving and exporting can be slow on a busy machine). */
+  const toastWith = (text) => until(page, async () => (await page.locator('.toast', { hasText: text }).count()) > 0 && page.locator('.toast', { hasText: text }).last().textContent(), 60000);
+  const savedDoc = () => page.waitForFunction(() => window.__maginetic.doc?.dirty === false, null, { timeout: 60000 });
+  const files = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
+  const sheetDir = path.join(work, 'sheets');
+  const partsDir = path.join(work, 'parts');
+  const againDir = path.join(work, 'again');
+  const againSheet = path.join(againDir, 'hero-sheet.png');
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+
+    await part('tag groups in the timeline', async () => {
+      await page.locator('.welcome .btn.preset').first().click();
+      await page.waitForSelector('.timeline:not(.hidden)');
+      await drawLine(page, 60, 30);
+      for (let i = 0; i < 5; i++) await page.keyboard.press('Alt+n');
+      await until(page, async () => (await frameState(page)).frames === 6, 15000);
+      for (const [a, b, name] of [
+        [0, 1, 'idle-down'],
+        [2, 3, 'walk-down'],
+        [4, 5, 'jump'],
+      ]) {
+        await cell(a).click();
+        await cell(b).click({ modifiers: ['Shift'] });
+        await page.keyboard.press('Alt+t');
+        await page.waitForSelector('.dialog');
+        await page.locator('.dialog input.input:not(.num)').fill(name);
+        await page.locator('.dialog input.input:not(.num)').press('Enter');
+        await page.waitForSelector('.dialog', { state: 'detached' });
+      }
+      check(same(await tagRanges(), ['idle-down 0-1', 'walk-down 2-3', 'jump 4-5']), `three tags (${(await tagRanges()).join(', ')})`);
+      // the two "down" tags: click one, Shift-click the other, and group them from the tag's menu
+      await tagBar('idle-down').click();
+      await tagBar('walk-down').click({ modifiers: ['Shift'] });
+      await tagBar('walk-down').click({ button: 'right' });
+      await page.getByRole('menuitem', { name: /^New Tag Group…/ }).click();
+      await page.waitForSelector('.dialog');
+      const suggested = await page.locator('.dialog input.input').first().inputValue();
+      await dialogButton('OK').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const g = await until(page, async () => (await groups()).length && groups(), 15000);
+      check(same(g, ['down: idle-down, walk-down']) && suggested === 'down', `New Tag Group groups the selected tags, named after their direction (${g}; suggested "${suggested}")`);
+      check((await page.locator('.timeline .tl-group').count()) === 1 && (await shownTags()) === 3, 'the timeline shows the group as a row over its tags');
+      await page.locator('.timeline .tl-group .tl-group-fold').click();
+      const folded = await until(page, async () => (await shownTags()) === 1 && (await page.locator('.timeline .tl-group.folded').count()) === 1, 15000);
+      check(folded && same(await groups(), ['down (folded): idle-down, walk-down']), 'folded, the group is one bar over its tags’ frames, and its tags are hidden');
+      await page.keyboard.press('Control+z');
+      const undone = await until(page, async () => (await shownTags()) === 3, 15000);
+      await page.keyboard.press('Control+Shift+z');
+      const redone = await until(page, async () => (await shownTags()) === 1, 15000);
+      check(undone && redone, 'folding is undone and redone like any change');
+      await page.locator('.timeline .tl-group .tl-group-fold').click();
+      check(!!(await until(page, async () => (await shownTags()) === 3, 15000)), 'and the arrow unfolds it again');
+      // a frame added inside the group stretches its tag, and the group keeps both tags
+      await cell(1).click();
+      await page.keyboard.press('Alt+n');
+      const grown = await until(page, async () => (await frameState(page)).frames === 7 && tagRanges(), 15000);
+      check(same(grown, ['idle-down 0-2', 'walk-down 3-4', 'jump 5-6']) && same(await groups(), ['down: idle-down, walk-down']), `a frame added inside a grouped tag keeps the group right (${grown})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await frameState(page)).frames === 6, 15000);
+    });
+
+    await part('tag groups in a .mgn file', async () => {
+      await page.locator('.timeline .tl-group .tl-group-fold').click();
+      await until(page, async () => (await shownTags()) === 1, 15000);
+      const mgn = path.join(work, 'groups.mgn');
+      await answerSave(app, mgn);
+      await page.keyboard.press('Control+s');
+      // (saving waits on the save dialog's answer, which can take a while on a busy machine)
+      await until(page, async () => fs.existsSync(mgn) && (await page.evaluate(() => window.__maginetic.doc?.dirty === false)), 15000);
+      check((await waitForFile(page, mgn))?.subarray(0, 2).toString() === 'PK', 'Ctrl+S saves the grouped tags as .mgn');
+      await page.keyboard.press('Control+w');
+      await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+      await answerOpen(app, mgn);
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'groups.mgn');
+      const back = await groups();
+      check(same(back, ['down (folded): idle-down, walk-down']) && same(await tagRanges(), ['idle-down 0-1', 'walk-down 2-3', 'jump 4-5']), `the .mgn reopens with the group, its tags and its fold (${back})`);
+      check(!!(await until(page, async () => (await page.locator('.timeline .tl-group.folded').count()) === 1, 15000)), 'and the timeline shows it folded');
+    });
+
+    await part('New Character groups moves by direction', async () => {
+      await page.locator('.menu-btn', { hasText: 'File' }).click();
+      await page.getByRole('menuitem', { name: 'New Character…' }).click();
+      await page.waitForSelector('.chr-dialog');
+      await page.locator('.chr-dialog input.input[type="text"]').first().fill('Hero');
+      await page.locator('.chr-dialog button', { hasText: /^Top-down 4$/ }).first().click();
+      await dialogButton('Next').click();
+      await dialogButton('Create Character').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'Hero');
+      const g = await groups();
+      const dirs = ['down', 'left', 'right', 'up'];
+      const ok = g.length === 4 && dirs.every((dir) => g.some((x) => x.startsWith(`${dir}: `) && x.slice(dir.length + 2).split(', ').every((t) => t.endsWith(`-${dir}`))));
+      check(ok, `a top-down character gets a tag group for each direction, holding its moves (${g.join(' / ')})`);
+    });
+
+    await part('a sprite sheet split by tag group', async () => {
+      fs.mkdirSync(sheetDir, { recursive: true });
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog label.check', { hasText: 'Split by tag group' }).click();
+      // this one isn't repeated on save
+      await page.locator('.dialog label.check', { hasText: 'Export again when saving' }).click();
+      const info = await page.locator('.dialog .anim-info').textContent();
+      await answerOpen(app, sheetDir);
+      await dialogButton('Export…').click();
+      const want = ['Hero-down', 'Hero-left', 'Hero-right', 'Hero-up'].flatMap((n) => [`${n}.json`, `${n}.png`]);
+      const got = await until(page, async () => (files(sheetDir).length >= want.length ? files(sheetDir) : null), 15000);
+      check(same(got, want), `Split by tag group writes a sheet and a JSON file for each group (${got?.join(' ')}; ${info})`);
+      await page.waitForTimeout(300);
+      const json = JSON.parse(fs.readFileSync(path.join(sheetDir, 'Hero-left.json'), 'utf8'));
+      const tags = json.meta.frameTags;
+      check(tags.length > 0 && tags.every((t) => t.name.endsWith('-left') && t.group === 'left') && tags[0].from === 0 && json.meta.image === 'Hero-left.png', `each sheet's JSON has its group's tags, numbered on that sheet, with their group (${tags.map((t) => `${t.name} ${t.from}-${t.to} ${t.group}`).join(', ')})`);
+      check((await exportsOf()).length === 0, 'with Export again when saving unchecked, the document remembers nothing');
+    });
+
+    await part('Export Layers, Tags and Slices', async () => {
+      // the first document: three tags of two frames, two of them in the group "down"
+      await page.evaluate(() => {
+        const a = window.__maginetic;
+        a.setDoc(a.docs.find((d) => d.name === 'groups.mgn') ?? null);
+      });
+      fs.mkdirSync(partsDir, { recursive: true });
+      await palette('Export Layers, Tags and Slices');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog button', { hasText: /^Tags$/ }).click();
+      await page.locator('.dialog button', { hasText: /^PNG per frame$/ }).click();
+      await page.locator('.dialog input.parts-pattern').fill('{group}_{tag}_{frame:00}');
+      await page.locator('.dialog label.check', { hasText: 'Export again when saving' }).click();
+      const listed = await page.locator('.dialog .parts-names span').allTextContents();
+      await answerOpen(app, partsDir);
+      await dialogButton('Choose Folder…').click();
+      const want = ['down_idle-down_00.png', 'down_idle-down_01.png', 'down_walk-down_00.png', 'down_walk-down_01.png', 'jump_00.png', 'jump_01.png'];
+      await toastWith('Exported 6 files');
+      const got = files(partsDir);
+      check(same(got, want), `a PNG for each frame of each tag, named by the pattern, a token with nothing to stand for dropped (${got.join(' ')})`);
+      check(same(listed, want), `the dialog lists the names it will write (${listed.join(', ')})`);
+      await page.evaluate(() => {
+        const a = window.__maginetic;
+        a.setDoc(a.docs.find((d) => d.name === 'Hero') ?? null);
+      });
+    });
+
+    await part('9-slice data', async () => {
+      // a picture of one frame
+      await page.keyboard.press('Control+n');
+      await page.waitForSelector('.dialog');
+      await dialogButton('Create').click();
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      await page.evaluate(() => {
+        const d = window.__maginetic.doc;
+        d.addSlice({ id: 'S9', name: 'panel', color: '#3c8cff', keys: [{ frame: 0, x: 2, y: 3, w: 20, h: 12, center: { x: 4, y: 3, w: 10, h: 5 }, pivot: { x: 10, y: 12 } }] });
+      });
+      const nine = path.join(work, 'nine');
+      fs.mkdirSync(nine);
+      await palette('Export Layers, Tags and Slices');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog button', { hasText: /^Slices$/ }).click();
+      await page.locator('.dialog button', { hasText: /^PNG per frame$/ }).click();
+      await page.locator('.dialog input.parts-pattern').fill('{slice}');
+      await page.locator('.dialog label.check', { hasText: 'Export again when saving' }).click();
+      await answerOpen(app, nine);
+      await dialogButton('Choose Folder…').click();
+      const got = await until(page, async () => (files(nine).length >= 2 ? files(nine) : null), 15000);
+      await page.waitForTimeout(300);
+      const data = got ? JSON.parse(fs.readFileSync(path.join(nine, 'panel.json'), 'utf8')) : {};
+      const png = got ? fs.readFileSync(path.join(nine, 'panel.png')) : null;
+      check(same(got, ['panel.json', 'panel.png']) && png?.readUInt32BE(16) === 20 && png.readUInt32BE(20) === 12, `a slice exports as a PNG of its box (${got?.join(' ')}; ${png?.readUInt32BE(16)} × ${png?.readUInt32BE(20)})`);
+      check(
+        data.patch_margin_left === 4 && data.patch_margin_top === 3 && data.patch_margin_right === 6 && data.patch_margin_bottom === 4 && same(data.center, { x: 4, y: 3, w: 10, h: 5 }) && same(data.pivot, { x: 10, y: 12 }) && data.image === 'panel.png',
+        `with its 9-slice data in a JSON file: centre, NinePatchRect margins and pivot (${JSON.stringify(data)})`,
+      );
+      await page.evaluate(() => window.__maginetic.doc.markSaved());
+      await page.keyboard.press('Control+w');
+      await page.evaluate(() => {
+        const a = window.__maginetic;
+        a.setDoc(a.docs.find((d) => d.name === 'Hero') ?? null);
+      });
+    });
+
+    await part('exports repeated on save', async () => {
+      fs.mkdirSync(againDir, { recursive: true });
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'Hero');
+      await page.keyboard.press('Control+Alt+e');
+      await page.waitForSelector('.dialog');
+      const split = page.locator('.dialog label.check', { hasText: 'Split by tag group' });
+      if (await split.evaluate((el) => el.classList.contains('on'))) await split.click();
+      const again = await page.locator('.dialog label.check', { hasText: 'Export again when saving' }).evaluate((el) => el.classList.contains('on'));
+      await answerSave(app, againSheet);
+      await dialogButton('Export…').click();
+      const first = await waitForFile(page, againSheet);
+      const remembered = await until(page, async () => ((await exportsOf()).length ? exportsOf() : null), 15000);
+      check(again && !!first && remembered?.length === 1 && remembered[0] === `sheet ${againSheet}`, `"Export again when saving" starts checked, and the untitled document remembers the export (${remembered})`);
+      const step = await page.evaluate(() => window.__maginetic.doc.history.entries.at(-1)?.label);
+      check(step === 'Export Again on Save', `as an undo step (${step})`);
+      // paint, save: the sheet is written again
+      await page.evaluate(() => window.__maginetic.doc.gotoFrame(0));
+      await strokeDoc(page, 4, 4, 27, 27);
+      const mgn = path.join(work, 'hero.mgn');
+      await answerSave(app, mgn);
+      await page.keyboard.press('Control+s');
+      const msg = await toastWith('exported again');
+      const second = fs.existsSync(againSheet) ? fs.readFileSync(againSheet) : null;
+      // when there is no message, what the document and the window show says why
+      const why = msg ? '' : await page.evaluate(() => `; unsaved ${window.__maginetic.doc?.dirty}, dialog "${document.querySelector('.dialog')?.textContent ?? ''}", messages "${[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')}"`);
+      check(!!msg && msg.includes('Saved hero.mgn') && msg.includes('hero-sheet.png') && !!second && !second.equals(first), `Ctrl+S saves and exports the sheet again, in one message (${msg}${why})`);
+      // its folder gone: the export is skipped and named, the save still happens and no folder is made
+      fs.rmSync(againDir, { recursive: true, force: true });
+      await strokeDoc(page, 27, 4, 4, 27);
+      const before = fs.statSync(mgn).mtimeMs;
+      await page.keyboard.press('Control+s');
+      const skipped = await toastWith('Skipped');
+      check(!!skipped && skipped.includes('hero-sheet.png') && /no longer exists/.test(skipped) && !fs.existsSync(againDir), `with its folder gone, the message names the skipped export and no folder is made (${skipped})`);
+      await savedDoc();
+      check(fs.statSync(mgn).mtimeMs > before && !(await page.locator('.toast.error').count()), 'and the document is still saved, without errors');
+      // the list, with a way to remove each export (undoable)
+      await palette('Exports Repeated on Save');
+      await page.waitForSelector('.dialog .rx-row');
+      const state = await page.locator('.dialog .rx-row .rx-state').textContent().catch(() => '');
+      await page.locator('.dialog .rx-row .icon-btn').click();
+      const gone = await until(page, async () => (await page.locator('.dialog .rx-row').count()) === 0 && (await exportsOf()).length === 0, 15000);
+      await dialogButton('Close').click();
+      await page.keyboard.press('Control+z');
+      const back = await until(page, async () => (await exportsOf()).length === 1, 15000);
+      check(state === 'folder missing' && gone && back, `File › Export › Exports Repeated on Save lists it (${state}) and removes it, undoably`);
+      await page.keyboard.press('Control+s');
+      await savedDoc();
+    });
+
+    await part('after a restart', async () => {
+      await shutdown(app);
+      fs.mkdirSync(againDir, { recursive: true });
+      ({ app, page } = await launch(profile));
+      await page.waitForSelector('.welcome', { timeout: 20000 });
+      await answerOpen(app, path.join(work, 'hero.mgn'));
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => window.__maginetic.doc?.name === 'hero.mgn', null, { timeout: 30000 });
+      check(same(await exportsOf(), [`sheet ${againSheet}`]), 'the .mgn remembers its repeated export');
+      await page.evaluate(() => window.__maginetic.doc.gotoFrame(0));
+      await strokeDoc(page, 4, 16, 27, 16);
+      await page.keyboard.press('Control+s');
+      const msg = await toastWith('exported again');
+      check(!!msg && fs.existsSync(againSheet) && fs.existsSync(path.join(againDir, 'hero-sheet.json')), `and repeats it after a restart, once its folder is back (${msg})`);
+    });
+  } catch (err) {
+    check(false, `exports stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -7832,6 +8124,7 @@ if (!only || only === 'autotile') await autotile();
 if (!only || only === 'palette') await palette();
 if (!only || only === 'guides') await guides();
 if (!only || only === 'groups') await groups();
+if (!only || only === 'exports') await exportsFlow();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');

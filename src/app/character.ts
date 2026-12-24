@@ -88,6 +88,8 @@ export interface PlannedAnim {
   dir: TagDir;
   /** The move it belongs to, for grouping its directions. */
   move: string;
+  /** The way a directional move faces in a top-down view ("down", "up-left"…): its tag group. Missing for the rest. */
+  facing?: string;
 }
 
 /** A move's starting settings for a view. */
@@ -171,7 +173,12 @@ export function planAnimations(view: CharacterView, picks: MovePick[], taken: st
     const ms = clampInt(p.ms, 10, 2000);
     const dirs = p.directional ? DIRECTIONS[view] : [];
     const names = dirs.length ? dirs.map((d) => `${base}-${d}`) : [base];
-    for (const n of names) out.push({ name: unique(n), frames, ms, repeat: p.loop ? 0 : 1, dir: p.dir ?? 'forward', move: p.id });
+    names.forEach((n, k) => {
+      const a: PlannedAnim = { name: unique(n), frames, ms, repeat: p.loop ? 0 : 1, dir: p.dir ?? 'forward', move: p.id };
+      // each direction's moves go in a tag group named after it
+      if (dirs.length) a.facing = dirs[k];
+      out.push(a);
+    });
   }
   return out;
 }

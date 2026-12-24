@@ -4,7 +4,7 @@ import { readPsd, writePsd, type Layer as PsdLayer, type Psd } from 'ag-psd';
 import { strFromU8, strToU8, unzipSync, zipSync, zlibSync } from 'fflate';
 import { ADJ_DEFS } from '../core/adjust';
 import { canvasToBlob, cloneCanvas, createCanvas } from '../core/canvas';
-import { Doc, flattenToCanvas, TAG_COLORS, type Frame, type Tag, type TagDir } from '../core/doc';
+import { Doc, flattenToCanvas, TAG_COLORS, type Frame, type Tag, type TagDir, type TagGroup } from '../core/doc';
 import { uid } from '../core/events';
 import { normalizeTree } from '../core/groups';
 import {
@@ -28,6 +28,7 @@ import { lightingFromJSON, lightingToJSON, type LightingJSON } from '../core/lig
 import { countColors, medianCut, quantize, type Dither } from '../core/palette';
 import { indexPixels, planIndexed, type IndexedPlan, type Pixels } from '../core/indexed';
 import { indexedExport } from '../core/indexsync';
+import { readExports, type RememberedExport } from '../core/repeatexports';
 import { validSlices, type Slice } from '../core/slices';
 import { guidesJSON, validGuides, type Guide } from '../core/guides';
 import { isAseprite } from './aseprite';
@@ -156,7 +157,7 @@ interface MgnDoc {
   frames?: { duration: number }[];
   /** The current frame. */
   frame?: number;
-  tags?: { name: string; from: number; to: number; color: string; dir: TagDir; repeat?: number }[];
+  tags?: { name: string; from: number; to: number; color: string; dir: TagDir; repeat?: number; group?: number }[];
   /** The palette an opened Aseprite file carried. */
   palette?: string[];
   /** Guides across the canvas (0.8.0): 'h' at y = pos, 'v' at x = pos. */
@@ -169,6 +170,10 @@ interface MgnDoc {
   colorMode?: 'indexed' | 'grayscale';
   /** The transparent index of the indexed file the document came from, kept for saving it back. */
   transparentIndex?: number;
+  /** Tag groups (0.8). A tag in a group has `group`, the group's place in this list. */
+  tagGroups?: { name: string; color: string; folded?: boolean }[];
+  /** Exports run again each time the document is saved, with their settings and where they write (0.8). */
+  exports?: RememberedExport[];
 }
 
 /** FNV-1a, to spot frames whose pixels are identical. */
@@ -267,6 +272,15 @@ export async function saveMGN(doc: Doc, appVersion: string): Promise<Uint8Array>
   if (doc.guides.length) meta.guides = guidesJSON(doc.guides);
   if (doc.slices.length) meta.slices = doc.slices.map(({ name, color, keys }) => ({ name, color, keys }));
   if (doc.lighting) meta.lighting = lightingToJSON(doc.lighting, doc.layers.map((l) => l.id));
+  if (doc.tagGroups.length) {
+    meta.tagGroups = doc.tagGroups.map(({ name, color, folded }) => ({ name, color, ...(folded ? { folded } : {}) }));
+    const at = new Map(doc.tagGroups.map((g, k) => [g.id, k]));
+    doc.tags.forEach((t, k) => {
+      const g = t.group ? at.get(t.group) : undefined;
+      if (g !== undefined) meta.tags![k].group = g;
+    });
+  }
+  if (doc.exports.length) meta.exports = doc.exports;
   files['document.json'] = strToU8(JSON.stringify(meta, null, 1));
   // small preview for file browsers and the recovery list
   const flat = flattenToCanvas(doc);
@@ -320,7 +334,20 @@ export async function loadMGN(bytes: Uint8Array, name: string): Promise<Doc> {
     if (repeat > 0) tag.repeat = Math.min(65535, repeat);
     return [tag];
   });
-  doc.initFrames(frames, Math.round(Number(meta.frame) || 0), tags);
+  // tag groups (0.8): a tag names its group by the group's place in the list; groups left with no tags are dropped
+  const groups: TagGroup[] = (Array.isArray(meta.tagGroups) ? meta.tagGroups : []).slice(0, 1024).map((g, k) => ({
+    id: uid('G'),
+    name: String(g?.name ?? `Group ${k + 1}`).slice(0, 64),
+    color: typeof g?.color === 'string' && /^#[0-9a-f]{6}$/i.test(g.color) ? g.color : TAG_COLORS[k % TAG_COLORS.length],
+    folded: g?.folded === true,
+  }));
+  (Array.isArray(meta.tags) ? meta.tags : []).forEach((t, k) => {
+    const at: unknown = t?.group;
+    const g = typeof at === 'number' ? groups[at] : undefined;
+    if (g && tags[k]) tags[k].group = g.id;
+  });
+  doc.initFrames(frames, Math.round(Number(meta.frame) || 0), tags, groups);
+  doc.exports = readExports(meta.exports);
   doc.slices = validSlices(meta.slices)
     .map((sl) => ({ ...sl, keys: sl.keys.filter((k) => k.frame <= last) }))
     .filter((sl) => sl.keys.length);

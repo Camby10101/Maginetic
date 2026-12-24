@@ -87,8 +87,8 @@ export interface Settings {
   onion: { on: boolean; before: number; after: number; opacity: number; tint: boolean };
   /** Playback stays inside the tag the current frame is in. */
   playTag: boolean;
-  /** Last used sprite sheet export options. Packed sheets can trim frames to their content, store repeated frames once and extrude edges. Any sheet can leave out empty frames (ignoreEmpty) and be padded to power-of-two sides (pow2). */
-  sheet: { layout: 'horizontal' | 'vertical' | 'grid' | 'tags' | 'packed'; columns: number; spacing: number; border: number; scale: number; data: 'none' | 'hash' | 'array' | 'godot'; normals: boolean; trim: boolean; merge: boolean; extrude: number; ignoreEmpty: boolean; pow2: boolean };
+  /** Last used sprite sheet export options. Packed sheets can trim frames to their content, store repeated frames once and extrude edges. Any sheet can leave out empty frames (ignoreEmpty), be padded to power-of-two sides (pow2) and be split into a sheet per tag group (splitGroups). */
+  sheet: { layout: 'horizontal' | 'vertical' | 'grid' | 'tags' | 'packed'; columns: number; spacing: number; border: number; scale: number; data: 'none' | 'hash' | 'array' | 'godot'; normals: boolean; trim: boolean; merge: boolean; extrude: number; ignoreEmpty: boolean; pow2: boolean; splitGroups: boolean };
   /** Last used animation export options: scale, looping and GIF or animated PNG. */
   gif: { scale: number; loop: boolean; format: 'gif' | 'apng' };
   /** Strokes wrap around the canvas edges while Tile Preview is on. */
@@ -114,6 +114,8 @@ export interface Settings {
    * was changed, an empty list for none. The rest keep the shortcuts the code gives them (see app/keymap.ts).
    */
   keymap: Record<string, string[]>;
+  /** Last used Export Layers, Tags and Slices options; pattern '' is the split's own (io/exportparts.ts defaultPattern). */
+  parts: { split: 'layers' | 'tags' | 'slices' | 'layers-tags'; output: 'frames' | 'sheet'; layout: 'horizontal' | 'grid'; scale: number; trim: boolean; hidden: boolean; pattern: string; start: number };
 }
 
 const KEY = 'maginetic.settings';
@@ -165,7 +167,7 @@ export const DEFAULT_SETTINGS: Settings = {
   colorWheel: { view: 'square', model: 'rgb', harmony: 'none', discrete: false, flipY: false },
   onion: { on: false, before: 1, after: 1, opacity: 0.4, tint: true },
   playTag: true,
-  sheet: { layout: 'horizontal', columns: 0, spacing: 0, border: 0, scale: 1, data: 'hash', normals: false, trim: true, merge: true, extrude: 0, ignoreEmpty: false, pow2: false },
+  sheet: { layout: 'horizontal', columns: 0, spacing: 0, border: 0, scale: 1, data: 'hash', normals: false, trim: true, merge: true, extrude: 0, ignoreEmpty: false, pow2: false, splitGroups: false },
   gif: { scale: 1, loop: true, format: 'gif' },
   wrapPaint: true,
   brushes: [],
@@ -177,6 +179,7 @@ export const DEFAULT_SETTINGS: Settings = {
   font: { cellW: 8, cellH: 8, chars: ASCII, mono: false, spacing: 1, spaceWidth: 4, format: 'text', sample: 'The quick brown fox jumps over the lazy dog!' },
   character: { view: 'side', w: 32, h: 32, weapon: false, shadow: true, guides: true, baseBody: false },
   keymap: {},
+  parts: { split: 'layers', output: 'frames', layout: 'horizontal', scale: 1, trim: false, hidden: false, pattern: '', start: 0 },
 };
 
 function load(): Settings {
@@ -187,7 +190,7 @@ function load(): Settings {
     const base = structuredClone(DEFAULT_SETTINGS);
     const out = { ...base, ...s };
     // nested option groups keep defaults for keys added in later versions
-    for (const k of ['onion', 'sheet', 'gif', 'lastNew', 'preview', 'seq', 'tiled', 'font', 'character'] as const) {
+    for (const k of ['onion', 'sheet', 'gif', 'lastNew', 'preview', 'seq', 'tiled', 'font', 'character', 'parts'] as const) {
       const v = s[k];
       if (v && typeof v === 'object') (out as Record<string, unknown>)[k] = { ...base[k], ...v };
     }

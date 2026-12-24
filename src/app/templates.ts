@@ -1,6 +1,6 @@
 // Game templates: documents set up for a kind of game art, with frames, tags, layers, a palette
 // and a tile grid ready, so a walk cycle or a tileset starts with the right shape.
-import { createDocument, TAG_COLORS, type Doc, type Frame, type Tag, type TagDir } from '../core/doc';
+import { createDocument, TAG_COLORS, type Doc, type Frame, type Tag, type TagDir, type TagGroup } from '../core/doc';
 import { uid } from '../core/events';
 import type { RGB } from '../core/color';
 import { RasterLayer } from '../core/layer';
@@ -15,6 +15,8 @@ export interface TemplateTag {
   dir?: TagDir;
   /** Plays this many times and stops (1 = once); loops when missing. */
   repeat?: number;
+  /** The tag group it goes in, by name (the character creator groups moves by the way they face). */
+  group?: string;
 }
 
 export interface GameTemplate {
@@ -150,19 +152,25 @@ export const GAME_TEMPLATES: GameTemplate[] = [
 
 export const templateById = (id: string) => GAME_TEMPLATES.find((t) => t.id === id);
 
-/** Frames, durations and tags for a template's animations. */
-export function templateFrames(t: GameTemplate): { frames: Frame[]; tags: Tag[] } {
+/** Frames, durations, tags and tag groups for a template's animations. */
+export function templateFrames(t: GameTemplate): { frames: Frame[]; tags: Tag[]; groups: TagGroup[] } {
   const frames: Frame[] = [];
   const tags: Tag[] = [];
+  const groups: TagGroup[] = [];
   for (const [k, a] of (t.tags ?? []).entries()) {
     const from = frames.length;
     for (let i = 0; i < a.frames; i++) frames.push({ id: uid('F'), duration: a.ms });
     const tag: Tag = { id: uid('T'), name: a.name, from, to: frames.length - 1, color: TAG_COLORS[k % TAG_COLORS.length], dir: a.dir ?? 'forward' };
     if (a.repeat && a.repeat > 0) tag.repeat = a.repeat;
+    if (a.group) {
+      let g = groups.find((x) => x.name === a.group);
+      if (!g) groups.push((g = { id: uid('G'), name: a.group, color: TAG_COLORS[groups.length % TAG_COLORS.length], folded: false }));
+      tag.group = g.id;
+    }
     tags.push(tag);
   }
   if (!frames.length) frames.push({ id: uid('F'), duration: 100 });
-  return { frames, tags };
+  return { frames, tags, groups };
 }
 
 /** Frames, tags and layers of a template, in words ("18 frames in 5 tags (idle, run…), 2 layers"); the note covers the rest. */
@@ -181,8 +189,8 @@ export function templateSummary(t: GameTemplate): string {
  */
 export function documentFromTemplate(t: GameTemplate, name: string, w = t.w, h = t.h, background: RGB | 'transparent' = 'transparent'): Doc {
   const doc = createDocument(name, w, h, 'transparent');
-  const { frames, tags } = templateFrames(t);
-  doc.initFrames(frames, 0, tags);
+  const { frames, tags, groups } = templateFrames(t);
+  doc.initFrames(frames, 0, tags, groups);
   const names = t.layers?.length ? t.layers : ['Sprite'];
   doc.layers[0].name = names[0];
   for (const n of names.slice(1)) doc.layers.push(new RasterLayer(n, w, h));

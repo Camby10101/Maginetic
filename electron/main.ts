@@ -57,6 +57,64 @@ const writablePaths = new Set<string>();
 // Folders picked in a folder dialog: the renderer may write files of FOLDER_EXT straight into them.
 const writableDirs = new Set<string>();
 
+// ---------- exports repeated on save ----------
+// A document can export again each time it is saved ("Export again when saving"), also in a later session, when the
+// approvals above are gone. So the approvals such an export needs are kept in a file and loaded at start. Only paths the
+// user picked in a save or folder dialog can be kept: the renderer asks, and this checks they were approved.
+const KEPT_MAX = 2000;
+const keptFile = () => path.join(app.getPath('userData'), 'export-approvals.json');
+let kept: { files: string[]; dirs: string[] } = { files: [], dirs: [] };
+
+function loadKeptApprovals() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(keptFile(), 'utf8')) as { files?: unknown; dirs?: unknown };
+    const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && path.isAbsolute(x)).slice(-KEPT_MAX) : []);
+    kept = { files: strings(raw.files), dirs: strings(raw.dirs) };
+  } catch {
+    kept = { files: [], dirs: [] };
+  }
+  for (const f of kept.files) writablePaths.add(f.toLowerCase());
+  for (const d of kept.dirs) writableDirs.add(d.toLowerCase());
+}
+
+function keepApprovals(files: unknown, dirs: unknown) {
+  const add = (list: string[], v: unknown, approved: Set<string>) => {
+    if (!Array.isArray(v)) return list;
+    const next = list.slice();
+    for (const p of v) {
+      if (typeof p !== 'string' || !p) continue;
+      const full = path.resolve(p).toLowerCase();
+      if (!approved.has(full)) continue;
+      const i = next.indexOf(full);
+      if (i >= 0) next.splice(i, 1);
+      next.push(full);
+    }
+    return next.slice(-KEPT_MAX);
+  };
+  kept = { files: add(kept.files, files, writablePaths), dirs: add(kept.dirs, dirs, writableDirs) };
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(keptFile(), JSON.stringify(kept));
+  } catch {
+    /* best effort: the export still repeats in this session */
+  }
+}
+
+/**
+ * Whether an export's folder is there ('ok'), has gone ('missing'), or may not be written to ('denied'). Only approved
+ * paths are looked up, so the renderer can't use this to find out what is on the disk.
+ */
+function exportFolderState(t: { path?: unknown; folder?: unknown }): 'ok' | 'missing' | 'denied' {
+  if (!t || typeof t.path !== 'string' || !t.path) return 'denied';
+  const full = path.resolve(t.path);
+  if (!(t.folder === true ? writableDirs : writablePaths).has(full.toLowerCase())) return 'denied';
+  try {
+    return fs.statSync(t.folder === true ? full : path.dirname(full)).isDirectory() ? 'ok' : 'missing';
+  } catch {
+    return 'missing';
+  }
+}
+
 function filesFromArgv(argv: string[]): string[] {
   const out: string[] = [];
   for (const arg of argv.slice(1)) {
@@ -196,6 +254,7 @@ function readForRenderer(p: string, also?: Set<string>): OpenedFile {
 }
 
 function registerIpc() {
+  loadKeptApprovals();
   ipcMain.handle('dialog:openFiles', async (_e, opts: { multi?: boolean; filters?: FileFilter[]; title?: string }) => {
     if (!win) return [];
     const res = await dialog.showOpenDialog(win, {
@@ -316,6 +375,13 @@ function registerIpc() {
     app.addRecentDocument(full);
     return true;
   });
+
+  ipcMain.handle('fs:keepApprovals', async (_e, files: unknown, dirs: unknown) => {
+    keepApprovals(files, dirs);
+    return true;
+  });
+
+  ipcMain.handle('fs:exportFolders', async (_e, targets: unknown) => (Array.isArray(targets) ? targets.slice(0, 256).map(exportFolderState) : []));
 
   ipcMain.handle('clipboard:readImage', async () => {
     for (const it of await clipboard.read()) {

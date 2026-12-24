@@ -11,6 +11,10 @@ const api = {
     ipcRenderer.invoke('dialog:save', opts),
   writeFile: (path: string, data: Uint8Array) => ipcRenderer.invoke('fs:writeFile', path, data),
   pickFolder: (opts: { title?: string; defaultPath?: string }) => ipcRenderer.invoke('dialog:pickFolder', opts),
+  /** Keeps the approvals to write these files and folders for later sessions (exports repeated on save). */
+  keepApprovals: (files: string[], dirs: string[]) => ipcRenderer.invoke('fs:keepApprovals', files, dirs),
+  /** Whether each export's folder is there and may be written to: 'ok', 'missing' or 'denied'. */
+  exportFolders: (targets: { path: string; folder: boolean }[]) => ipcRenderer.invoke('fs:exportFolders', targets),
   openFolderImages: (opts: { title?: string }) => ipcRenderer.invoke('dialog:openFolderImages', opts),
   lospecPalette: (slug: string) => ipcRenderer.invoke('net:lospec', slug),
   clipboardReadImage: () => ipcRenderer.invoke('clipboard:readImage'),

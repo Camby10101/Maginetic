@@ -361,6 +361,8 @@ export function exportAseprite(doc: Doc, o: AseExportOptions): { bytes: Uint8Arr
   if (palette.length > 256) warnings.add('Only the first 256 colors were saved as the palette.');
   // Grayscale and Indexed Color documents keep their mode in the file
   const indexed = indexedAse(doc, cels, tilesets, warnings);
+  // Aseprite's file format has no published way to store them (its specification has a flat list of tags)
+  if (doc.tagGroups.length) warnings.add('Tag groups were left out (the tags are kept; .mgn files keep their groups).');
   const bytes = writeAseprite({
     width: doc.width,
     height: doc.height,

@@ -5,6 +5,7 @@ import { Emitter, uid } from './events';
 import { intersect, type Mat, type Rect } from './geom';
 import type { Lighting } from './lighting';
 import { blockRange, placeAbove } from './groups';
+import type { RememberedExport } from './repeatexports';
 import { mirrorSliceFrames, remapSlices, slicesAfterDelete, slicesAfterInsert, type Slice } from './slices';
 import type { Guide } from './guides';
 import {
@@ -132,6 +133,17 @@ export interface Tag {
   dir: TagDir;
   /** How many times the tag plays before it stops, as in Aseprite: 0 or missing loops forever, 1 plays once. */
   repeat?: number;
+  /** The id of the tag group the tag is in; a tag is in one group at most. */
+  group?: string;
+}
+
+/** A named set of tags (all of one direction's moves, say) that folds into one row of the timeline. */
+export interface TagGroup {
+  id: string;
+  name: string;
+  color: string;
+  /** Folded, the timeline shows one bar over the group's frames in place of its tags. */
+  folded: boolean;
 }
 
 export const TAG_COLORS = ['#e0565b', '#f2a541', '#f7e26b', '#5fcf80', '#4fa3e0', '#9a6bd8', '#e86fb3', '#8a8f9e'];
@@ -152,6 +164,22 @@ export function tagsAfterDelete(tags: Tag[], i: number): Tag[] {
     if (to >= from) out.push({ ...t, from, to });
   }
   return out;
+}
+
+/**
+ * Tags and tag groups tidied after tags change: a tag whose group is gone leaves it, and a group left with no tags
+ * goes too, as it has no frames to show over in the timeline (undo brings both back).
+ */
+export function settleTagGroups(tags: Tag[], groups: TagGroup[]): { tags: Tag[]; groups: TagGroup[] } {
+  const ids = new Set(groups.map((g) => g.id));
+  const out = tags.map((t) => {
+    if (!('group' in t) || (t.group && ids.has(t.group))) return t;
+    const n = { ...t };
+    delete n.group;
+    return n;
+  });
+  const used = new Set(out.map((t) => t.group));
+  return { tags: out, groups: groups.filter((g) => used.has(g.id)) };
 }
 
 interface LayerSnapshot {
@@ -180,6 +208,7 @@ export interface DocState {
   frames: Frame[];
   frameIndex: number;
   tags: Tag[];
+  tagGroups: TagGroup[];
   slices: Slice[];
   /** The colour mode and the palette (see indexed.ts). */
   palette: string[] | null;
@@ -269,10 +298,14 @@ export class Doc {
   frames: Frame[] = [{ id: uid('F'), duration: 100 }];
   frameIndex = 0;
   tags: Tag[] = [];
+  /** Groups of tags, each a folding row in the timeline. Every group has at least one tag. */
+  tagGroups: TagGroup[] = [];
   /** Named boxes a game reads back: hitboxes, hurtboxes, pivots, 9-slice panels. Their keys follow the frames. */
   slices: Slice[] = [];
   /** Guides across the canvas (see guides.ts): the document's, not a frame's. Change them through setGuides. */
   guides: Guide[] = [];
+  /** Exports run again each time the user saves the document ("Export again when saving"), with their settings. */
+  exports: RememberedExport[] = [];
   /** The frame whose cels the layers hold right now (it differs from the current one only inside withFrame). */
   private loaded: string;
   /** True while the layers hold another frame for a moment (rendering thumbnails, onion skins, exports). */
@@ -445,11 +478,31 @@ export class Doc {
   }
 
   /** Sets the frames of a document being built (opening a file). Not undoable. */
-  initFrames(frames: Frame[], index: number, tags: Tag[]) {
+  initFrames(frames: Frame[], index: number, tags: Tag[], groups: TagGroup[] = []) {
     this.frames = frames.length ? frames : [{ id: uid('F'), duration: 100 }];
     this.frameIndex = Math.max(0, Math.min(this.frames.length - 1, index));
     this.tags = tags;
+    this.tagGroups = groups;
+    this.settleGroups();
     this.loaded = this.frame.id;
+  }
+
+  /** Drops tag groups left with no tags, and group ids that name no group (see settleTagGroups). */
+  settleGroups() {
+    const s = settleTagGroups(this.tags, this.tagGroups);
+    this.tags = s.tags;
+    this.tagGroups = s.groups;
+  }
+
+  /** The tag group named `name`, made (at the end of the list) if there is none yet. For use inside structural. */
+  private groupNamed(name: string): TagGroup {
+    let g = this.tagGroups.find((x) => x.name === name);
+    if (!g) {
+      const used = new Set(this.tagGroups.map((x) => x.color));
+      g = { id: uid('G'), name, color: TAG_COLORS.find((c) => !used.has(c)) ?? TAG_COLORS[this.tagGroups.length % TAG_COLORS.length], folded: false };
+      this.tagGroups.push(g);
+    }
+    return g;
   }
 
   /** Makes frame i current. Refused (false) while a live edit (a stroke, a transform) is in progress. */
@@ -664,6 +717,8 @@ export class Doc {
           this.frames.splice(i, 1);
           this.tags = tagsAfterDelete(this.tags, i);
         }
+        // a group whose tags all went goes with them
+        this.settleGroups();
         let idx = this.frames.indexOf(cur);
         if (idx < 0) idx = Math.max(0, Math.min(this.frames.length - 1, list[list.length - 1] - 1));
         this.frameIndex = idx;
@@ -741,9 +796,10 @@ export class Doc {
   /**
    * Adds animations after the last frame, as the character creator does: for each, `frames` new frames of `ms`
    * each under a tag of its own. Animated layers get empty cels, or copies of frame `copyFrom`'s drawing so
-   * every move starts from that pose. Goes to the first new frame. One undoable step.
+   * every move starts from that pose. Goes to the first new frame. One undoable step. An animation with a `group`
+   * goes into the tag group of that name, which is made if there is none.
    */
-  appendAnimations(anims: { name: string; frames: number; ms: number; dir?: TagDir; repeat?: number }[], copyFrom: number | null = null, label = 'Add Character Moves') {
+  appendAnimations(anims: { name: string; frames: number; ms: number; dir?: TagDir; repeat?: number; group?: string }[], copyFrom: number | null = null, label = 'Add Character Moves') {
     const total = anims.reduce((s, a) => s + Math.max(0, a.frames), 0);
     if (!total) return;
     this.stash();
@@ -773,6 +829,7 @@ export class Doc {
           }
           const t: Tag = { id: uid('T'), name: a.name, from, to: this.frames.length - 1, color: TAG_COLORS[this.tags.length % TAG_COLORS.length], dir: a.dir ?? 'forward' };
           if (a.repeat && a.repeat > 0) t.repeat = a.repeat;
+          if (a.group) t.group = this.groupNamed(a.group).id;
           this.tags.push(t);
         }
         // the new frames have the slice boxes of the pose they start from (or of the last frame)
@@ -790,8 +847,10 @@ export class Doc {
    * Copies a tag's frames to the end of the animation mirrored, left to right ('h') or top to bottom ('v'), under a
    * new tag that plays the same way: walk-right becomes walk-left. Layers shared by every frame stay as they are;
    * slice boxes on the frames are mirrored too. Goes to the first copy. One undoable step; null if there is no such tag.
+   * The new tag goes into `group`: the source tag's group when left out, none for null, a group by its id, or a new
+   * group (or the one already of that name) for { name }.
    */
-  mirrorTag(id: string, name: string, axis: 'h' | 'v' = 'h'): Tag | null {
+  mirrorTag(id: string, name: string, axis: 'h' | 'v' = 'h', group?: string | null | { name: string }): Tag | null {
     const src = this.tags.find((t) => t.id === id);
     if (!src) return null;
     this.stash();
@@ -827,6 +886,8 @@ export class Doc {
           }
           this.frames.push(copy);
         }
+        const g = group === undefined ? src.group : group === null ? undefined : typeof group === 'string' ? group : this.groupNamed(group.name).id;
+        if (g && this.tagGroups.some((x) => x.id === g)) tag.group = g;
         this.tags.push(tag);
         this.slices = mirrorSliceFrames(this.slices, src.from, src.to, first, axis, this.width, this.height);
         this.frameIndex = first;
@@ -838,8 +899,11 @@ export class Doc {
     return tag;
   }
 
-  /** Adds a tag over frames from..to (one undo step) and returns it. */
-  addTag(from: number, to: number, name?: string, o: { color?: string; dir?: TagDir; repeat?: number } = {}): Tag {
+  /**
+   * Adds a tag over frames from..to (one undo step) and returns it. `o.group` puts it in a tag group by id; `newGroup`
+   * is a group made in the same step (the tag's `o.group` then names it).
+   */
+  addTag(from: number, to: number, name?: string, o: { color?: string; dir?: TagDir; repeat?: number; group?: string } = {}, newGroup?: TagGroup): Tag {
     const lo = Math.max(0, Math.min(from, to));
     const hi = Math.min(this.frames.length - 1, Math.max(from, to));
     const used = new Set(this.tags.map((t) => t.color));
@@ -847,7 +911,17 @@ export class Doc {
     const t: Tag = { id: uid('T'), name: name ?? this.nextTagName(), from: lo, to: hi, color, dir: o.dir ?? 'forward' };
     const repeat = Math.round(o.repeat ?? 0);
     if (repeat > 0) t.repeat = Math.min(65535, repeat);
-    this.structural('New Tag', () => this.tags.push(t), 'tag', 0);
+    if (o.group) t.group = o.group;
+    this.structural(
+      'New Tag',
+      () => {
+        if (newGroup) this.tagGroups.push(newGroup);
+        this.tags.push(t);
+        this.settleGroups();
+      },
+      'tag',
+      0,
+    );
     return t;
   }
 
@@ -856,7 +930,8 @@ export class Doc {
     for (let i = 1; ; i++) if (!names.has(`Tag ${i}`)) return `Tag ${i}`;
   }
 
-  updateTag(id: string, patch: Partial<Omit<Tag, 'id'>>, label = 'Tag Properties') {
+  /** Changes a tag (one undo step). `newGroup` is a tag group made in the same step, for `patch.group` to name. */
+  updateTag(id: string, patch: Partial<Omit<Tag, 'id'>>, label = 'Tag Properties', newGroup?: TagGroup) {
     const t = this.tags.find((x) => x.id === id);
     if (!t) return;
     this.structural(
@@ -867,6 +942,9 @@ export class Doc {
         n.from = Math.max(0, Math.min(this.frames.length - 1, Math.min(n.from, n.to)));
         n.to = Math.max(n.from, Math.min(this.frames.length - 1, Math.max(patch.from ?? t.from, patch.to ?? t.to)));
         this.tags[i] = n;
+        if (newGroup) this.tagGroups.push(newGroup);
+        // a tag leaving its group may leave the group empty
+        this.settleGroups();
       },
       'tag',
       0,
@@ -875,7 +953,15 @@ export class Doc {
 
   removeTag(id: string) {
     if (!this.tags.some((t) => t.id === id)) return;
-    this.structural('Delete Tag', () => (this.tags = this.tags.filter((t) => t.id !== id)), 'tag', 0);
+    this.structural(
+      'Delete Tag',
+      () => {
+        this.tags = this.tags.filter((t) => t.id !== id);
+        this.settleGroups();
+      },
+      'tag',
+      0,
+    );
   }
 
   /** The tag the current frame is in (the innermost one when tags overlap). */
@@ -1176,6 +1262,7 @@ export class Doc {
       frames: this.frames.map((f) => ({ ...f })),
       frameIndex: this.frameIndex,
       tags: this.tags.map((t) => ({ ...t })),
+      tagGroups: this.tagGroups.map((g) => ({ ...g })),
       slices: cloneSlices(this.slices),
       palette: this.palette,
       colorMode: this.colorMode,
@@ -1217,6 +1304,7 @@ export class Doc {
     this.frames = s.frames.map((f) => ({ ...f }));
     this.frameIndex = s.frameIndex;
     this.tags = s.tags.map((t) => ({ ...t }));
+    this.tagGroups = s.tagGroups.map((g) => ({ ...g }));
     this.slices = cloneSlices(s.slices);
     this.palette = s.palette;
     this.colorMode = s.colorMode;

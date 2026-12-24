@@ -94,6 +94,8 @@ import { lightCommands, lightItems } from './lighting';
 import { keyboardShortcutsDialog } from '../ui/dialogs/keymap';
 import { canvasCommands } from './shortcuts';
 import { terrainCommands, terrainWhyOff } from './terrain';
+import { tagGroupCommands, tagGroupItems, tagGroupWhyOff } from './taggroups';
+import { exportCommands, exportItems } from './exports';
 
 /** Filled in by the shell so commands can reach the panels. */
 export const shellHooks = {
@@ -129,6 +131,8 @@ const whyOff = (e: { label: string; path: string }): string | null => {
   if (tiles) return tiles;
   const terrain = terrainWhyOff(d, e);
   if (terrain) return terrain;
+  const groups = tagGroupWhyOff(d, e);
+  if (groups) return groups;
   return null;
 };
 const hasSel = () => !!app.doc?.selection.active;
@@ -880,6 +884,8 @@ export function registerCommands() {
   list.push(...canvasCommands());
   list.push(...terrainCommands(() => shellHooks.showPanel('tileset')));
   list.push(...colorModeCommands(), ...livePaletteCommands(app));
+  list.push(...tagGroupCommands());
+  list.push(...exportCommands());
 
   defineCommands(list);
 }
@@ -968,6 +974,7 @@ export const MENUS: MenuDef[] = [
       item('file.place'),
       item('file.export'),
       item('file.quickExport'),
+      { label: 'Export', icon: 'export', submenu: exportItems },
       sep,
       item('file.showInFolder', { hidden: !isElectron }),
       item('file.recover'),
@@ -1195,6 +1202,7 @@ export const MENUS: MenuDef[] = [
       item('anim.newTag'),
       item('anim.tagProps'),
       item('anim.mirrorTag'),
+      { label: 'Tag Group', icon: 'tag-group', submenu: tagGroupItems },
       item('anim.playTag'),
       sep,
       item('anim.onion'),

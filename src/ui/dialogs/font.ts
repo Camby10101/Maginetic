@@ -1,9 +1,11 @@
 // Pixel › Export Bitmap Font: turns a grid of hand-drawn characters into a BMFont (.fnt or XML) and its image, with a
 // live sample of the text set in the font.
 import { app } from '../../app/app';
-import { saveSettings, settings } from '../../app/settings';
+import { registerExportRunner, rememberAfterExport } from '../../app/reexport';
+import { DEFAULT_SETTINGS, saveSettings, settings } from '../../app/settings';
 import { checkerPattern, cloneCanvas } from '../../core/canvas';
 import type { Doc } from '../../core/doc';
+import { lastPart, settingsFrom } from '../../core/repeatexports';
 import { ASCII, bmfontText, bmfontXml, cutGlyphs, layoutText, type FontCut } from '../../io/bmfont';
 import { encodePNG } from '../../io/formats';
 import { isElectron, platform, stripExt } from '../../platform';
@@ -11,6 +13,7 @@ import { Dialog, row } from '../dialog';
 import { cssVar, h } from '../dom';
 import { toast } from '../feedback';
 import { NumberField, segmented } from '../widgets';
+import { repeatOption } from './reexport';
 
 const quoteList = (cs: string[]) => cs.map((c) => (c === ' ' ? 'space' : c)).join(' ');
 
@@ -108,6 +111,7 @@ export async function bitmapFontDialog(d: Doc) {
     (v) => (o.format = v),
   );
   const sample = h('input', { class: 'input wide', type: 'text', value: o.sample, spellcheck: false });
+  const again = repeatOption();
   sample.addEventListener('input', () => {
     o.sample = sample.value;
     drawSample();
@@ -121,6 +125,7 @@ export async function bitmapFontDialog(d: Doc) {
     sampleBox,
     info,
     warn,
+    again.el,
   );
   dlg.button('Cancel', false);
   exportBtn = dlg.button('Export…', true, { primary: true });
@@ -139,17 +144,43 @@ export async function bitmapFontDialog(d: Doc) {
     companions: ['png'],
   });
   if (!target) return;
+  const job: FontJob = { ...o, frame: d.frameIndex };
   document.body.classList.add('busy');
   try {
-    const png = platform.companion(target, 'png');
-    await platform.writeTo(png, await encodePNG(page));
-    const meta = { face: stripExt(target.name) || base, image: png.name, imageW: page.width, imageH: page.height, lineHeight: o.cellH, base: o.cellH };
-    const text = o.format === 'xml' ? bmfontXml(c.glyphs, meta) : bmfontText(c.glyphs, meta);
-    await platform.writeTo(target, new TextEncoder().encode(text));
-    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} and ${png.name} (${c.glyphs.length} characters)`, 'ok', 5000);
+    const files = await writeFont(d, job, target);
+    toast(`${isElectron ? 'Exported' : 'Downloaded'} ${target.name} and ${files[0].name} (${c.glyphs.length} characters)`, 'ok', 5000);
+    if (target.path) await rememberAfterExport(d, { kind: 'font', path: target.path, folder: false, settings: job }, again.value(), { files: files.map((f) => f.path).filter((p): p is string => !!p), dirs: [] });
   } catch (err) {
     toast(`Export failed: ${(err as Error).message}`, 'error', 6000);
   } finally {
     document.body.classList.remove('busy');
   }
 }
+
+/** An Export Bitmap Font as it repeats on save: the dialog's options and the frame the characters are drawn on. */
+type FontJob = typeof settings.font & { frame: number };
+
+/** Writes the font's image and its BMFont file (`target`) from frame `s.frame`. Returns the files, the image first. */
+async function writeFont(d: Doc, s: FontJob, target: { path: string | null; name: string }) {
+  if (s.frame >= d.frames.length) throw new Error(`its frame ${s.frame + 1} is gone`);
+  const page = cloneCanvas(d.renderFrame(s.frame)).canvas;
+  const c = cutGlyphs(page.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, page.width, page.height), s);
+  if (!c.glyphs.some((g) => g.width > 0)) throw new Error('its cells are empty');
+  const png = platform.companion(target, 'png');
+  const image = await encodePNG(page);
+  await platform.writeTo(png, image);
+  const meta = { face: stripExt(target.name) || 'font', image: png.name, imageW: page.width, imageH: page.height, lineHeight: s.cellH, base: s.cellH };
+  const text = new TextEncoder().encode(s.format === 'xml' ? bmfontXml(c.glyphs, meta) : bmfontText(c.glyphs, meta));
+  await platform.writeTo(target, text);
+  return [
+    { name: png.name, path: png.path, size: image.length },
+    { name: target.name, path: target.path, size: text.length },
+  ];
+}
+
+// Export Bitmap Font again on save, to the file it was remembered with.
+registerExportRunner('font', async (d, e) => {
+  const defaults: FontJob = { ...DEFAULT_SETTINGS.font, frame: 0 };
+  const s = settingsFrom(e.settings, defaults, { cellW: [1, 256], cellH: [1, 256], spacing: [-8, 32], spaceWidth: [0, 64], frame: [0, 1_000_000] }, { format: ['text', 'xml'] });
+  await writeFont(d, s, { path: e.path, name: lastPart(e.path) });
+});
