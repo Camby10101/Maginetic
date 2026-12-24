@@ -62,10 +62,13 @@
 //      a hidden, a faded and a locked group, Pass Through against Normal with a Multiply layer, clipping by Alt+click
 //      and a clipped adjustment layer, nested and empty groups, a group's pixels as a selection, the Move tool on a
 //      group over two frames, folding in the Layers panel and the timeline, and .mgn, Aseprite and PSD round trips.
+//   21. Pixel aspect ratio: Image › Pixel Aspect Ratio's checks, double-wide pixels as one undo step, the view (fit,
+//      100%, the pointer, the status bar, the brush outline, guides from the rulers), .mgn and Aseprite round trips,
+//      Export As and Export Animation with Apply pixel ratio, double-high pixels and square pixels again.
 // Needs a build first: `npm run build && npm run test:e2e`.
 // `node tests/e2e/smoke.mjs core`, `... recovery`, `... animation`, `... gameart`, `... sprites`, `... tutorials`,
 // `... drawing`, `... cels`, `... files`, `... tilemaps`, `... ramps`, `... shading`, `... brushes`, `... light`,
-// `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides` or `... groups` runs one scenario.
+// `... wheel`, `... keys`, `... autotile`, `... palette`, `... guides`, `... groups` or `... ratio` runs one scenario.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7812,6 +7815,315 @@ async function groups() {
   }
 }
 
+// ---------- 21. pixel aspect ratio ----------
+async function pixelRatio() {
+  console.log('\npixel aspect ratio');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'maginetic-e2e-'));
+  const { app, page } = await launch(profile);
+  const part = async (what, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      check(false, `${what} stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+    }
+    for (const k of ['Control', 'Alt', 'Shift']) await page.keyboard.up(k);
+    for (let i = 0; i < 4 && (await page.locator('.dialog, .menu, .cmdp-layer').count()); i++) await page.keyboard.press('Escape');
+  };
+  /** An item of the open menus, by its whole label. */
+  const menuItem = (name) => page.locator('.menu .menu-item', { has: page.locator('.mi-label', { hasText: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }) }).first();
+  /** Clicks a menu of the menu bar, then each item in turn (a submenu opens on its click). */
+  const menu = async (top, ...names) => {
+    await page.locator('.menu-btn', { hasText: top }).click();
+    for (const name of names) await menuItem(name).click();
+  };
+  const dialogButton = (name) => page.locator('.dialog').getByRole('button', { name, exact: true });
+  const steps = () => page.evaluate(() => window.__maginetic.doc.history.index);
+  const lastStep = () =>
+    page.evaluate(() => {
+      const h = window.__maginetic.doc.history;
+      return h.entries[h.index - 1]?.label ?? null;
+    });
+  /** The document's pixel ratio as "w:h". */
+  const ratio = () =>
+    page.evaluate(() => {
+      const r = window.__maginetic.doc?.pixelRatio;
+      return r ? `${r.w}:${r.h}` : null;
+    });
+  /** Waits (up to 5 s) for the ratio to be `want`. */
+  const ratioIs = async (want) => (await until(page, async () => ((await ratio()) === want ? want : null))) || ratio();
+  /** Waits for the view to stop moving (a panel or the options bar changing size shifts the canvas). */
+  const settle = async () => {
+    const where = () =>
+      page.evaluate(() => {
+        const r = document.querySelector('.viewport').getBoundingClientRect();
+        const v = window.__maginetic.view;
+        return JSON.stringify([r.x, r.y, r.width, r.height, v.toScreen(0, 0), v.toScreen(1, 1)]);
+      });
+    for (let i = 0, last = '', still = 0; i < 40; i++) {
+      const now = await where();
+      still = now === last ? still + 1 : 0;
+      if (still >= 2) break;
+      last = now;
+      await page.waitForTimeout(60);
+    }
+  };
+  /** Screen pixels a document pixel takes across and down. */
+  const cell = async () => {
+    await settle();
+    return page.evaluate(() => {
+      const v = window.__maginetic.view;
+      const a = v.toScreen(0, 0);
+      const b = v.toScreen(1, 1);
+      // (to a thousandth: the pan adds a little rounding)
+      return [Math.round((b.x - a.x) * 1000) / 1000, Math.round((b.y - a.y) * 1000) / 1000];
+    });
+  };
+  /** Waits (up to 5 s) for a document pixel to show `w` times as wide as it is high. */
+  const shapeIs = async (w, h) => (await until(page, async () => {
+    const [x, y] = await cell();
+    return Math.abs(x * h - y * w) < 1e-6 ? [x, y] : null;
+  })) || cell();
+  /** Where a document point is on screen. */
+  const screen = async (x, y) => {
+    await settle();
+    const box = await page.locator('.viewport').boundingBox();
+    const p = await page.evaluate(([x, y]) => window.__maginetic.view.toScreen(x, y), [x, y]);
+    return { x: box.x + p.x, y: box.y + p.y };
+  };
+  /** Whether a menu item shows its check. */
+  const ticked = (name) => menuItem(name).locator('.mi-check svg').count().then((n) => n > 0);
+  const saveAs = async (file) => {
+    await answerSave(app, file);
+    await page.keyboard.press('Control+Shift+s');
+    const bytes = await waitForFile(page, file);
+    await page.waitForFunction(() => window.__maginetic.doc?.dirty === false);
+    return bytes;
+  };
+  const closeDoc = async () => {
+    await page.keyboard.press('Control+w');
+    await page.waitForFunction(() => window.__maginetic.docs.length === 0);
+  };
+  const openFile = async (file) => {
+    await answerOpen(app, file);
+    await page.keyboard.press('Control+o');
+    await until(page, async () => (await docInfo(page))?.name === path.basename(file));
+  };
+  /** A file's bytes out of a zip (a .mgn), found by its local header. */
+  const zipEntry = (bytes, name) => {
+    for (let i = bytes.indexOf(name); i >= 0; i = bytes.indexOf(name, i + 1)) {
+      const p = i - 30;
+      if (p < 0 || bytes.readUInt32LE(p) !== 0x04034b50 || bytes.readUInt16LE(p + 26) !== name.length) continue;
+      const start = p + 30 + name.length + bytes.readUInt16LE(p + 28);
+      const data = bytes.subarray(start, start + bytes.readUInt32LE(p + 18));
+      return bytes.readUInt16LE(p + 8) === 8 ? zlib.inflateRawSync(data) : data;
+    }
+    return null;
+  };
+  const pngSize = (b) => (b?.subarray(1, 4).toString() === 'PNG' ? `${b.readUInt32BE(16)} x ${b.readUInt32BE(20)}` : 'no PNG');
+
+  try {
+    await page.waitForSelector('.welcome', { timeout: 20000 });
+    await page.locator('.welcome .btn.preset').first().click();
+    await until(page, () => docInfo(page));
+
+    await part('the menu', async () => {
+      check((await ratio()) === '1:1', 'a new sprite has square pixels');
+      const [x0, y0] = await cell();
+      check(x0 === y0, `and its pixels show square (${x0} x ${y0})`);
+      await page.locator('.menu-btn', { hasText: 'Image' }).click();
+      await menuItem('Pixel Aspect Ratio').click();
+      check((await ticked('Square Pixels (1:1)')) && !(await ticked('Double-wide Pixels (2:1)')), 'Image › Pixel Aspect Ratio has a check on Square Pixels');
+      const s0 = await steps();
+      await menuItem('Double-wide Pixels (2:1)').click();
+      check((await ratioIs('2:1')) === '2:1', 'Double-wide Pixels (2:1) sets the ratio');
+      check((await steps()) === s0 + 1 && (await lastStep()) === 'Pixel Aspect Ratio', 'as one undo step');
+      check(await page.evaluate(() => window.__maginetic.doc.dirty), 'which marks the document changed');
+      const [x, y] = await shapeIs(2, 1);
+      check(x === 2 * y, `each pixel shows twice as wide as it is high (${x} x ${y})`);
+      await menu('Image', 'Pixel Aspect Ratio');
+      check((await ticked('Double-wide Pixels (2:1)')) && !(await ticked('Square Pixels (1:1)')), 'and the check moves to it');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      const size = (await page.locator('.statusbar').textContent()).match(/\d+ × \d+ px( · [\w: ]+ pixels)?/)?.[0] ?? '';
+      check(size === '32 × 32 px · 2:1 pixels', `the status bar keeps the size in document pixels and names the ratio (${size})`);
+      await page.keyboard.press('Control+z');
+      check((await ratioIs('1:1')) === '1:1', 'Ctrl+Z puts square pixels back');
+      const [ux, uy] = await shapeIs(1, 1);
+      check(ux === uy, `and the view shows them square again (${ux} x ${uy})`);
+      await page.keyboard.press('Control+Shift+z');
+      check((await ratioIs('2:1')) === '2:1', 'Ctrl+Shift+Z sets 2:1 again');
+    });
+
+    await part('fit and 100%', async () => {
+      await page.keyboard.press('Control+0');
+      await settle();
+      const fit = await page.evaluate(() => {
+        const v = window.__maginetic.view;
+        const d = window.__maginetic.doc;
+        const r = document.querySelector('.viewport').getBoundingClientRect();
+        const a = v.toScreen(0, 0);
+        const b = v.toScreen(d.width, d.height);
+        return { zoom: v.zoom, w: Math.round(b.x - a.x), h: Math.round(b.y - a.y), vw: r.width, vh: r.height, left: a.x, right: r.width - b.x };
+      });
+      // a whole zoom, the largest at which 64 x 32 screen pixels a zoom step fit inside the view's 40 px margins
+      const next = (fit.zoom + 1) * 64 > fit.vw - 80 || (fit.zoom + 1) * 32 > fit.vh - 80;
+      check(Number.isInteger(fit.zoom) && fit.w === 2 * fit.h && fit.w <= fit.vw - 80 && fit.h <= fit.vh - 80 && next, `Fit on Screen fits the stretched picture at a whole zoom (${fit.zoom}×, ${fit.w} x ${fit.h} in ${Math.round(fit.vw)} x ${Math.round(fit.vh)})`);
+      check(Math.abs(fit.left - fit.right) <= 1, `in the middle of the view (${fit.left} | ${fit.right})`);
+      await page.keyboard.press('Control+1');
+      await until(page, () => page.evaluate(() => window.__maginetic.view.zoom === 1));
+      const [x, y] = await cell();
+      check(x === 2 && y === 1, `100% shows each pixel 2 screen pixels wide and 1 high (${x} x ${y})`);
+      await page.keyboard.press('Control+0');
+      await settle();
+    });
+
+    await part('drawing and the pointer', async () => {
+      await page.evaluate(() => window.__maginetic.setTool('pencil'));
+      const p = await screen(20.5, 10.5);
+      await page.mouse.move(p.x - 4, p.y);
+      await page.mouse.move(p.x, p.y);
+      const pos = await until(page, async () => {
+        const t = (await page.locator('.statusbar .pos').textContent()) ?? '';
+        return /X 20\s+Y 10/.test(t) ? t : null;
+      });
+      check(!!pos, `the status bar shows the document pixel under the pointer (${pos ?? await page.locator('.statusbar .pos').textContent()})`);
+      await page.mouse.down();
+      await page.mouse.up();
+      const px = await until(page, async () => {
+        const l = await layerPixels(page);
+        return l.length ? l : null;
+      });
+      const where = (px ?? []).map(([x, y]) => `${x},${y}`).join(' ');
+      check(where === '20,10', `a click with the pencil paints the pixel under the pointer (${where || 'none'})`);
+      const brush = await page.evaluate(() => {
+        const c = document.querySelector('.view-over');
+        return c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v > 0);
+      });
+      check(brush, 'the brush outline shows on the stretched canvas');
+    });
+
+    await part('rulers and guides', async () => {
+      await page.keyboard.press('Control+r');
+      await until(page, async () => (await page.locator('.ruler-left').isVisible()) && (await page.locator('.ruler-top').isVisible()));
+      await settle();
+      const left = await page.locator('.ruler-left').boundingBox();
+      const top = await page.locator('.ruler-top').boundingBox();
+      const a = await screen(12.3, 16);
+      await page.mouse.move(left.x + left.width / 2, a.y);
+      await page.mouse.down();
+      await page.mouse.move(a.x, a.y, { steps: 12 });
+      await page.mouse.up();
+      const b = await screen(16, 6.3);
+      await page.mouse.move(b.x, top.y + top.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(b.x, b.y, { steps: 12 });
+      await page.mouse.up();
+      const g = await until(page, async () => {
+        const s = await page.evaluate(() => window.__maginetic.doc.guides.map((g) => `${g.dir}${g.pos}`).join(' '));
+        return s === 'v12 h6' ? s : null;
+      });
+      check(g === 'v12 h6', `guides dragged from the rulers land on the document pixels under the pointer (${g ?? await page.evaluate(() => window.__maginetic.doc.guides.map((g) => `${g.dir}${g.pos}`).join(' '))})`);
+      // the ruler along the top counts document pixels: a stretched pixel spaces its ticks out twice as far
+      const sx = await page.evaluate(() => {
+        const v = window.__maginetic.view;
+        return [v.zx, v.zy];
+      });
+      check(sx[0] === 2 * sx[1], `the rulers' scales follow the ratio, twice as many screen pixels a document pixel across (${sx.join(' x ')})`);
+      await page.keyboard.press('Control+r');
+    });
+
+    await part('a .mgn round trip', async () => {
+      const file = path.join(profile, 'wide.mgn');
+      await saveAs(file);
+      await closeDoc();
+      await openFile(file);
+      check((await ratioIs('2:1')) === '2:1', 'the .mgn keeps the pixel ratio');
+      const [x, y] = await shapeIs(2, 1);
+      check(x === 2 * y, `and opens with its pixels stretched (${x} x ${y})`);
+      check((await layerPixels(page)).length === 1, 'and its pixel');
+    });
+
+    await part('an Aseprite round trip', async () => {
+      const file = path.join(profile, 'wide.aseprite');
+      const bytes = await saveAs(file);
+      check(bytes?.readUInt16LE(4) === 0xa5e0 && bytes[34] === 2 && bytes[35] === 1, `Save As writes an Aseprite file whose header has pixel width 2 and height 1 (${bytes ? `${bytes[34]}, ${bytes[35]}` : 'no file'})`);
+      await closeDoc();
+      await openFile(file);
+      check((await ratioIs('2:1')) === '2:1', 'and opening it gives the pixel ratio back');
+      const warned = await page.locator('.toast', { hasText: 'Non-square' }).count();
+      check(warned === 0, 'with no warning about non-square pixels');
+    });
+
+    await part('exports', async () => {
+      // Export As keeps document pixels unless Apply pixel ratio is ticked
+      const plain = path.join(profile, 'plain.png');
+      await answerSave(app, plain);
+      await page.keyboard.press('Control+Alt+Shift+w');
+      await page.waitForSelector('.dialog');
+      const box = page.locator('.dialog label.check', { hasText: 'Apply pixel ratio (2:1)' });
+      check((await box.count()) === 1, 'Export As offers Apply pixel ratio (2:1)');
+      await dialogButton('Export…').click();
+      check(pngSize(await waitForFile(page, plain)) === '32 x 32', `and keeps the document's pixels without it (${pngSize(await waitForFile(page, plain))})`);
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      const wide = path.join(profile, 'wide.png');
+      await answerSave(app, wide);
+      await page.keyboard.press('Control+Alt+Shift+w');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog label.check', { hasText: 'Apply pixel ratio (2:1)' }).click();
+      check(/64 × 32/.test(await page.locator('.dialog').textContent()), 'with it the size shown doubles across');
+      await dialogButton('Export…').click();
+      const png = await waitForFile(page, wide);
+      check(pngSize(png) === '64 x 32', `and the PNG is stretched to 64 x 32 (${pngSize(png)})`);
+      await page.waitForSelector('.dialog', { state: 'detached' });
+      // the stretched PNG has the painted pixel twice, side by side
+      await openFile(wide);
+      const opened = (await layerPixels(page)).map(([x, y]) => `${x},${y}`).join(' ');
+      check(opened === '40,10 41,10', `each pixel becomes two, as hard pixels (${opened})`);
+      await page.keyboard.press('Control+w');
+      await until(page, async () => (await docInfo(page))?.name === 'wide.aseprite');
+
+      const gifFile = path.join(profile, 'wide.gif');
+      await answerSave(app, gifFile);
+      await page.keyboard.press('Control+Alt+g');
+      await page.waitForSelector('.dialog');
+      await page.locator('.dialog label.check', { hasText: 'Apply pixel ratio (2:1)' }).click();
+      await dialogButton('Export…').click();
+      const gif = await waitForFile(page, gifFile);
+      const gs = gif ? `${gif.readUInt16LE(6)} x ${gif.readUInt16LE(8)}` : 'no file';
+      check(gs === '64 x 32', `Export Animation stretches the GIF too, when asked (${gs})`);
+      await page.waitForSelector('.dialog', { state: 'detached' });
+    });
+
+    await part('double-high and square pixels', async () => {
+      await menu('Image', 'Pixel Aspect Ratio', 'Double-high Pixels (1:2)');
+      check((await ratioIs('1:2')) === '1:2', 'Double-high Pixels (1:2) sets the ratio');
+      const [x, y] = await shapeIs(1, 2);
+      check(y === 2 * x, `each pixel shows twice as high as it is wide (${x} x ${y})`);
+      const p = await screen(20.5, 10.5);
+      await page.mouse.move(p.x, p.y);
+      const pos = await until(page, async () => {
+        const t = (await page.locator('.statusbar .pos').textContent()) ?? '';
+        return /X 20\s+Y 10/.test(t) ? t : null;
+      });
+      check(!!pos, 'the pointer still finds the right document pixel');
+      await menu('Image', 'Pixel Aspect Ratio', 'Square Pixels (1:1)');
+      check((await ratioIs('1:1')) === '1:1', 'Square Pixels (1:1) puts them back');
+      const [sx, sy] = await shapeIs(1, 1);
+      check(sx === sy, `square on screen (${sx} x ${sy})`);
+      const file = path.join(profile, 'square.mgn');
+      const bytes = await saveAs(file);
+      const json = bytes && zipEntry(bytes, 'document.json');
+      const meta = json ? JSON.parse(json.toString()) : null;
+      check(!!meta && !('pixelRatio' in meta), `a .mgn with square pixels leaves pixelRatio out (${meta ? Object.keys(meta).length : 'no'} keys)`);
+    });
+  } catch (err) {
+    check(false, `pixel aspect ratio stopped: ${process.env.E2E_VERBOSE ? err.message : err.message.split('\n')[0]}`);
+  } finally {
+    await shutdown(app);
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (!only || only === 'core') await coreFlow();
 if (!only || only === 'recovery') await crashRecovery();
 if (!only || only === 'animation') await animation();
@@ -7832,6 +8144,7 @@ if (!only || only === 'autotile') await autotile();
 if (!only || only === 'palette') await palette();
 if (!only || only === 'guides') await guides();
 if (!only || only === 'groups') await groups();
+if (!only || only === 'ratio') await pixelRatio();
 
 for (const e of errors) check(false, e);
 console.log(failures ? `\n${failures} problem(s)` : '\nall good');
