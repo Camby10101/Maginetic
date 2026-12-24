@@ -8077,7 +8077,7 @@ async function exportsFlow() {
       const msg = await toastWith('exported again');
       const second = fs.existsSync(againSheet) ? fs.readFileSync(againSheet) : null;
       // when there is no message, what the document and the window show says why
-      const why = msg ? '' : await page.evaluate(() => `; unsaved ${window.__maginetic.doc?.dirty}, file ${window.__maginetic.doc?.filePath}, busy ${document.body.classList.contains('busy')}, last step ${window.__maginetic.doc?.history.entries.at(-1)?.label}, tool ${window.__maginetic.tool?.id}, dialog "${document.querySelector('.dialog')?.textContent ?? ''}", messages "${[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')}"`);
+      const why = msg ? '' : await page.evaluate(() => `; unsaved ${window.__maginetic.doc?.dirty}, file ${window.__maginetic.doc?.filePath}, busy ${document.body.classList.contains('busy')}, last step ${window.__maginetic.doc?.history.entries.at(-1)?.label}, tool ${window.__maginetic.tool?.id}${window.__maginetic.tool?.pressed ? ' (pressed)' : ''}, focus ${document.activeElement?.tagName}.${document.activeElement?.className}, dialog "${document.querySelector('.dialog')?.textContent ?? ''}", messages "${[...document.querySelectorAll('.toast')].map((t) => t.textContent).join(' | ')}"`);
       check(!!msg && msg.includes('Saved hero.mgn') && msg.includes('hero-sheet.png') && !!second && !second.equals(first), `Ctrl+S saves and exports the sheet again, in one message (${msg}${why})`);
       // its folder gone: the export is skipped and named, the save still happens and no folder is made
       fs.rmSync(againDir, { recursive: true, force: true });
