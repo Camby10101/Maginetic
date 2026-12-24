@@ -11,7 +11,7 @@ import { mirrorTagDialog } from './dialogs/character';
 import { cssVar, drag, h } from './dom';
 import { icon } from './icons';
 import { contextMenu, type MenuItem } from './menu';
-import { celChipMenu, celLinkMarks, copyFramesDrop, dragCels, focusTimeline, frameClipItems, installTimelineDrop, installTimelineKeys, markLinkedCel, showLinkPartners } from './timelinecels';
+import { celChipMenu, celLinkMarks, copyFramesDrop, copyKey, dragCels, focusTimeline, frameClipItems, installTimelineDrop, installTimelineKeys, markLinkedCel, showLinkPartners } from './timelinecels';
 import { iconButton, toggleButton } from './widgets';
 
 /** Width of one frame cell, gap included. */
@@ -500,7 +500,7 @@ export class Timeline {
         const r = this.cellRow.getBoundingClientRect();
         target = Math.max(0, Math.min(d.frames.length, Math.round((ev.clientX - r.left) / CELL)));
         marker.style.left = `${target * CELL - 2}px`;
-        marker.classList.toggle('copy', ev.altKey);
+        marker.classList.toggle('copy', copyKey(ev));
         const sr = this.strip.getBoundingClientRect();
         if (ev.clientX < sr.left + 20) this.strip.scrollLeft -= 10;
         else if (ev.clientX > sr.right - 20) this.strip.scrollLeft += 10;
@@ -508,8 +508,8 @@ export class Timeline {
       (ev) => {
         marker.remove();
         for (const c of cells) c.classList.remove('dragging');
-        if (dragging && ev.altKey) {
-          // Alt copies the frames to the gap instead, as in Aseprite (inside the run too)
+        if (dragging && copyKey(ev)) {
+          // Alt or Ctrl copies the frames to the gap instead, as in Aseprite (inside the run too)
           if (target >= 0) copyFramesDrop(d, a, b, target);
           return;
         }

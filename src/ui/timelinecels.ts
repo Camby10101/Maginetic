@@ -1,6 +1,7 @@
 // The timeline's cels and frames as Aseprite has them: linked cels drawn joined (their partners light up with the
 // current one), copy, cut and paste of frames and cels while the timeline has focus, cels dragged to other frames or
-// onto a layer in the Layers panel (Alt copies), frames copied by Alt+drag, and image files dropped on the timeline.
+// onto a layer in the Layers panel (Alt or Ctrl copies), frames copied by dragging them with Alt or Ctrl, and image
+// files dropped on the timeline.
 import '../styles/cellinks.css';
 import { player, selectedFrames, selectFrames } from '../app/animation';
 import { app } from '../app/app';
@@ -104,6 +105,12 @@ export function installTimelineKeys(strip: HTMLElement) {
 
 // ---------- dragging ----------
 
+/**
+ * Whether frames or cels dragged in the timeline are copied rather than moved: Alt or Ctrl held as they drop (Cmd too
+ * on a Mac). Aseprite takes either key, since Ctrl is the usual one on Windows and Alt on a Mac.
+ */
+export const copyKey = (e: MouseEvent) => e.altKey || e.ctrlKey || e.metaKey;
+
 /** The layer row of the Layers panel under the pointer, if any. */
 function layerUnder(d: Doc, x: number, y: number): RasterLayer | null {
   const row = document.elementFromPoint(x, y)?.closest<HTMLElement>('.layer-row[data-id]');
@@ -113,7 +120,7 @@ function layerUnder(d: Doc, x: number, y: number): RasterLayer | null {
 
 /**
  * Dragging the active layer's cel chips: along the row they move the selected run of cels to other frames, and onto a
- * layer in the Layers panel they move them to that layer. Holding Alt when they drop copies them instead.
+ * layer in the Layers panel they move them to that layer. Holding Alt or Ctrl when they drop copies them instead.
  */
 export function dragCels(e: PointerEvent, d: Doc, row: HTMLElement, track: HTMLElement, strip: HTMLElement, done: () => void) {
   if (e.button !== 0 || e.shiftKey) return;
@@ -155,7 +162,7 @@ export function dragCels(e: PointerEvent, d: Doc, row: HTMLElement, track: HTMLE
       marker.style.left = `${to * CELL}px`;
       marker.style.width = `${n * CELL - 4}px`;
       marker.style.top = `${row.offsetTop}px`;
-      marker.classList.toggle('copy', ev.altKey);
+      marker.classList.toggle('copy', copyKey(ev));
       marker.classList.toggle('away', !!onto && onto !== l);
       const sr = strip.getBoundingClientRect();
       if (ev.clientX < sr.left + 20 && ev.clientY > sr.top) strip.scrollLeft -= 10;
@@ -171,7 +178,8 @@ export function dragCels(e: PointerEvent, d: Doc, row: HTMLElement, track: HTMLE
       player.stop();
       app.finishTool();
       attempt(() => {
-        const landed = dest === l ? moveCels(d, l, a, b, to, ev.altKey) : moveCels(d, l, a, b, a, ev.altKey, dest);
+        const copy = copyKey(ev);
+        const landed = dest === l ? moveCels(d, l, a, b, to, copy) : moveCels(d, l, a, b, a, copy, dest);
         if (!landed.length) return;
         if (dest !== l) d.setActive(dest.id);
         selectFrames(d, landed[0], landed[landed.length - 1]);
@@ -182,7 +190,7 @@ export function dragCels(e: PointerEvent, d: Doc, row: HTMLElement, track: HTMLE
   );
 }
 
-/** Frames a..b dropped with Alt at gap `gap`: copies of them there (Aseprite's Alt+drag). */
+/** Frames a..b dropped with Alt or Ctrl at gap `gap`: copies of them there (Aseprite's copy on drop). */
 export function copyFramesDrop(d: Doc, a: number, b: number, gap: number) {
   player.stop();
   app.finishTool();

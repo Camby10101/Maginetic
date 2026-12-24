@@ -4598,16 +4598,17 @@ async function linkedCels() {
     await page.mouse.click(box.x + p.x, box.y + p.y);
   };
   /** Drags from the middle of one element to the middle of another (moved dx to the right), holding Alt when asked. */
-  const dragTo = async (from, to, { alt = false, dx = 0 } = {}) => {
+  const dragTo = async (from, to, { alt = false, ctrl = false, dx = 0 } = {}) => {
     // (the timeline draws its cels again a frame after a change, so an element can be gone for a moment)
     const a = await until(page, () => from.boundingBox());
     const b = await until(page, () => to.boundingBox());
+    const key = alt ? 'Alt' : ctrl ? 'Control' : null;
     await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
     await page.mouse.down();
-    if (alt) await page.keyboard.down('Alt');
+    if (key) await page.keyboard.down(key);
     await page.mouse.move(b.x + b.width / 2 + dx, b.y + b.height / 2, { steps: 12 });
     await page.mouse.up();
-    if (alt) await page.keyboard.up('Alt');
+    if (key) await page.keyboard.up(key);
   };
   try {
     await page.waitForSelector('.welcome', { timeout: 20000 });
@@ -4854,6 +4855,30 @@ async function linkedCels() {
       check(again && again.frames === 3, 'an image copied after the frames is what Ctrl+V in the timeline pastes');
       await page.keyboard.press('Control+z');
       await until(page, async () => (await docInfo(page)).layers.length === layers);
+      // and so is an image copied in another app: frames copied and pasted (so the copy is done), then a picture copied
+      await toFrame(0);
+      await page.keyboard.press('Control+c');
+      await page.keyboard.press('Control+v');
+      const pasted = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.frames === 4 && x;
+      });
+      check(pasted && pasted.layers.length === layers, 'frames copied after the image are what Ctrl+V in the timeline pastes then');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await docInfo(page)).frames === 3);
+      await app.evaluate(async ({ clipboard, ClipboardItem, nativeImage }) => {
+        const png = nativeImage.createFromBitmap(Buffer.alloc(4 * 4 * 4, 200), { width: 4, height: 4 }).toPNG();
+        await clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]);
+      });
+      await toFrame(0);
+      await page.keyboard.press('Control+v');
+      const outside = await until(page, async () => {
+        const x = await docInfo(page);
+        return x.layers.length === layers + 1 && x;
+      });
+      check(outside && outside.frames === 3, 'an image copied in another app after the frames is what it pastes next');
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await docInfo(page)).layers.length === layers);
     });
 
     await part('cels dragged in the timeline', async () => {
@@ -4871,6 +4896,14 @@ async function linkedCels() {
         return same(x.links, [null, 1, 1]) && x;
       });
       check(s && same(await paintedAt(20, 10), [false, true, true]), `Alt+dragging frame 3's cel to frame 2 copies it, linked as the layer links new cels (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => same((await cels()).links, [0, 0, null]));
+      await dragTo(chip(2), chip(1), { ctrl: true });
+      s = await until(page, async () => {
+        const x = await cels();
+        return same(x.links, [null, 1, 1]) && x;
+      });
+      check(!!s, `and so does Ctrl+dragging it, as Aseprite takes either key (${show(s?.links)})`);
       await page.keyboard.press('Control+z');
       await until(page, async () => same((await cels()).links, [0, 0, null]));
       // onto another layer in the Layers panel
@@ -4891,13 +4924,21 @@ async function linkedCels() {
       await until(page, async () => (await docInfo(page)).layers.length === 1);
     });
 
-    await part('frames copied by Alt+drag', async () => {
+    await part('frames copied by dragging with Alt or Ctrl', async () => {
       await dragTo(cell(0), cell(2), { alt: true, dx: 24 });
-      const s = await until(page, async () => {
+      let s = await until(page, async () => {
         const x = await cels();
         return x.frames === 4 && x;
       });
       check(s && same(s.links, [0, 0, null, 0]) && s.index === 3, `Alt+dragging frame 1 past the last frame copies it there, linked as the layer links new frames (${show(s?.links)})`);
+      await page.keyboard.press('Control+z');
+      await until(page, async () => (await cels()).frames === 3);
+      await dragTo(cell(2), cell(0), { ctrl: true, dx: -24 });
+      s = await until(page, async () => {
+        const x = await cels();
+        return x.frames === 4 && x;
+      });
+      check(s && same(s.links, [0, 1, 1, 0]) && s.index === 0 && same(await paintedAt(20, 10), [true, false, false, true]), `Ctrl+dragging frame 3 before the first frame copies it there, linked with it (${show(s?.links)})`);
       await page.keyboard.press('Control+z');
       await until(page, async () => (await cels()).frames === 3);
     });

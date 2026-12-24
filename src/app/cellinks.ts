@@ -6,6 +6,7 @@ import { continuousWhy, framesPhrase, layerLinks, linkCels, linkWhy, parseFrameL
 import type { Doc } from '../core/doc';
 import { isRaster, type RasterLayer } from '../core/layer';
 import { OpError } from '../core/ops';
+import { platform } from '../platform';
 import { Dialog, row } from '../ui/dialog';
 import { h } from '../ui/dom';
 import { toast } from '../ui/feedback';
@@ -120,10 +121,40 @@ let clip: TimelineClip | null = null;
  * an image copied since is what Mod+V in the timeline pastes.
  */
 let clipStamp = 0;
+/** The image on the system clipboard when the frames or cels were copied (see systemImage), to tell a later one. */
+let clipSystem: Promise<string> = Promise.resolve('');
+
+/**
+ * A fingerprint of the image on the system clipboard ('' when it holds none), so an image copied in another app after
+ * the frames or cels is found too. Only the bytes' length and a hash are kept, and the hash takes about a million of a
+ * big image's bytes, so a screenshot on the clipboard doesn't hold up the app.
+ */
+async function systemImage(): Promise<string> {
+  try {
+    const blob = await platform.clipboardReadImage();
+    if (!blob) return '';
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const step = Math.max(1, Math.floor(bytes.length / 1_000_000));
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < bytes.length; i += step) hash = Math.imul(hash ^ bytes[i], 0x01000193);
+    return `${bytes.length}:${hash >>> 0}`;
+  } catch {
+    return '';
+  }
+}
 
 function keep(c: TimelineClip) {
   clip = c;
   clipStamp = app.clipboard?.stamp ?? 0;
+  clipSystem = systemImage();
+}
+
+/** Whether an image was copied after the frames or cels, here or in another app, or nothing was copied here at all. */
+async function imageCopiedSince(): Promise<boolean> {
+  if (!clip || (app.clipboard?.stamp ?? 0) !== clipStamp) return true;
+  // copying text elsewhere since leaves no image, and pastes the frames or cels still
+  const now = await systemImage();
+  return !!now && now !== (await clipSystem);
 }
 
 function copyFramesCmd(d: Doc, cut: boolean) {
@@ -230,16 +261,25 @@ export function framesAndCelsMenu(): MenuItem {
   };
 }
 
+/** Mod+V in the timeline: the frames or cels copied there, or an image copied after them (the last copy wins). */
+async function timelinePaste() {
+  const id = (await imageCopiedSince()) ? 'edit.paste' : 'anim.pasteFrames';
+  if (isEnabled(id)) await runCommand(id);
+}
+
 /**
  * Runs the timeline's Copy, Cut or Paste for a Mod+C / Mod+X / Mod+V pressed while it has focus on frames or cels.
- * Mod+V pastes an image instead when nothing was copied in the timeline, or an image was copied after it.
+ * Mod+V pastes an image instead when nothing was copied in the timeline, or an image was copied after it, here or in
+ * another app.
  */
 export function timelineKey(combo: string, what: 'frames' | 'cels'): boolean {
-  const imageLater = !clip || (app.clipboard?.stamp ?? 0) !== clipStamp;
+  if (combo === 'Mod+V') {
+    void timelinePaste();
+    return true;
+  }
   const id =
     combo === 'Mod+C' ? (what === 'frames' ? 'anim.copyFrames' : 'anim.copyCels')
     : combo === 'Mod+X' ? (what === 'frames' ? 'anim.cutFrames' : 'anim.cutCels')
-    : combo === 'Mod+V' ? (imageLater ? 'edit.paste' : 'anim.pasteFrames')
     : null;
   if (!id) return false;
   if (isEnabled(id)) void runCommand(id);

@@ -249,9 +249,9 @@ export function moveCels(doc: Doc, l: RasterLayer, a: number, b: number, to: num
 }
 
 /**
- * Copies frames a..b to the gap before frame `gap` (0 to the frame count), as one undo step, as Alt+dragging frames in
- * Aseprite's timeline does, and goes to the first copy. Each layer's new cel is a copy of the one it comes from, or on
- * a continuous layer the same cel, linked (see Doc.celCopy). Returns the frames made.
+ * Copies frames a..b to the gap before frame `gap` (0 to the frame count), as one undo step, as dragging frames with Alt
+ * or Ctrl in Aseprite's timeline does, and goes to the first copy. Each layer's new cel is a copy of the one it comes
+ * from, or on a continuous layer the same cel, linked (see Doc.celCopy). Returns the frames made.
  */
 export function copyFramesTo(doc: Doc, a: number, b: number, gap: number): number[] {
   if (a > b) [a, b] = [b, a];
