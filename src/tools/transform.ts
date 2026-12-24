@@ -72,6 +72,9 @@ export type TransformMode = 'free' | 'skew' | 'distort' | 'perspective';
 /** What a drag does, and from which handle; `along` keeps a skewed side sliding along itself. */
 type XHit = { kind: 'move' | 'scale' | 'rotate' | 'skew' | 'slide' | 'distort' | 'perspective'; hx: number; hy: number; along?: boolean };
 
+/** Why a group's corners won't distort: it goes through one matrix (see transformGroup). */
+const GROUP_NO_DISTORT = 'A group can be scaled, turned and skewed, but Distort and Perspective work on one layer at a time. Ctrl-drag a side to skew the group.';
+
 /** Skew stops short of lying flat (89°). */
 const MAX_SKEW = Math.tan((89 * Math.PI) / 180);
 const clampSkew = (k: number) => Math.max(-MAX_SKEW, Math.min(MAX_SKEW, Number.isFinite(k) ? k : 0));
@@ -310,8 +313,8 @@ export class TransformTool extends Tool {
     this.artMask = null;
     this.warpSrc = null;
     // a group goes through one matrix (see transformGroup): it scales, turns and skews, but doesn't distort
-    if (mode !== 'free') toast('Skew, Distort and Perspective work on one layer at a time. Ctrl-drag a side to skew the group.');
-    this.setMode('free');
+    if (mode === 'distort' || mode === 'perspective') toast(GROUP_NO_DISTORT);
+    this.setMode(mode === 'skew' ? 'skew' : 'free');
     this.live = { kind: 'group-float', layer: g, matrix: [1, 0, 0, 1, 0, 0], smooth: true };
     this.cox = this.ox = rect.x;
     this.coy = this.oy = rect.y;
@@ -536,8 +539,6 @@ export class TransformTool extends Tool {
     const side = hx === 0 || hy === 0;
     let mode = this.mode;
     if (mode === 'free' && k.ctrl) mode = side ? 'skew' : k.alt && k.shift ? 'perspective' : 'distort';
-    // a group skews by its sides, but its corners can't be pulled about (see startGroup)
-    if (this.groupLayer && !side) mode = 'free';
     if (mode === 'free') return 'scale';
     if (side) return 'skew';
     return mode === 'skew' ? 'slide' : mode;
@@ -572,6 +573,11 @@ export class TransformTool extends Tool {
     let along = false;
     if (t.kind === 'scale') {
       kind = this.handleKind(t.hx, t.hy, p);
+      // a group skews by its sides, but its corners can't be pulled about (see startGroup): say so, and change nothing
+      if (this.groupLayer && (kind === 'distort' || kind === 'perspective' || kind === 'slide')) {
+        toast(GROUP_NO_DISTORT);
+        return;
+      }
       // Skew and Perspective slide a side along itself, as Ctrl+Shift does in Free Transform
       along = kind === 'skew' && (this.mode === 'skew' || this.mode === 'perspective' || (this.mode === 'free' && p.shift));
     }

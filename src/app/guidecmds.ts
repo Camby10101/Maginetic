@@ -1,6 +1,6 @@
 // Commands for rulers, guides and snapping (the View menu), and Free Transform's Skew, Distort and Perspective (Edit ›
 // Transform).
-import { isRaster } from '../core/layer';
+import { isGroup, isRaster } from '../core/layer';
 import { clearGuides } from '../core/guideops';
 import type { TransformMode, TransformTool } from '../tools/transform';
 import { newGuideDialog } from '../ui/dialogs/guides';
@@ -48,6 +48,8 @@ function transformAs(mode: TransformMode) {
 export function guideCommands(): Command[] {
   const hasDoc = () => !!app.doc;
   const transformable = () => isRaster(app.doc?.active ?? null);
+  // a group skews as a whole (one matrix), but only single layers distort
+  const skewable = () => transformable() || isGroup(app.doc?.active ?? null);
   return [
     toggle('view.rulers', 'Rulers', 'rulers', { key: 'Mod+R', icon: 'ruler' }),
     toggle('view.guides', 'Show Guides', 'showGuides', { key: 'Mod+;', icon: 'guide' }),
@@ -59,7 +61,7 @@ export function guideCommands(): Command[] {
     toggle('view.snapGrid', 'Grid', 'snapGrid'),
     toggle('view.snapEdges', 'Document Edges', 'snapEdges'),
     toggle('view.snapSlices', 'Slices', 'snapSlices'),
-    { id: 'edit.skew', label: 'Skew', icon: 'skew', enabled: transformable, run: () => transformAs('skew') },
+    { id: 'edit.skew', label: 'Skew', icon: 'skew', enabled: skewable, run: () => transformAs('skew') },
     { id: 'edit.distort', label: 'Distort', icon: 'distort', enabled: transformable, run: () => transformAs('distort') },
     { id: 'edit.perspective', label: 'Perspective', icon: 'perspective', enabled: transformable, run: () => transformAs('perspective') },
   ];
